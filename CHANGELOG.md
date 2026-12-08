@@ -34,6 +34,14 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.1 (fantuz fork)
+
+- Upgrade the offline capture reader to `pcap-file` 3.0, use native per-interface
+  pcapng timestamp decoding, and remove the duplicate `thiserror` 1.x dependency
+  ([#6](https://github.com/fantuz/prolink/issues/6)).
+- Cover both byte orders, timestamp resolutions, pcapng section transitions,
+  unsupported link layers, and partial records/blocks. No wire protocol change.
+
 ## 0.5.0
 
 Plain sticks both ways, and a medium's size ([work log 034](work_log/034-plain-sticks-both-ways.md)).
