@@ -1,10 +1,32 @@
 # prolink
 
-[![CI](https://github.com/usr-ein/prolink/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/usr-ein/prolink/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/prolink.svg?logo=rust)](https://crates.io/crates/prolink)
-[![docs.rs](https://img.shields.io/docsrs/prolink?logo=docsdotrs&label=docs.rs)](https://docs.rs/prolink)
-[![MSRV 1.97](https://img.shields.io/badge/MSRV-1.97-blue.svg?logo=rust)](Cargo.toml)
-[![licence GPL-3.0-only](https://img.shields.io/badge/licence-GPL--3.0--only-blue.svg)](LICENSE)
+<!-- project-badges:start -->
+<p align="center">
+  <a href="https://github.com/fantuz/prolink/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Fork CI on main" height="20"></a>
+  <a href="https://github.com/usr-ein/prolink/actions/workflows/ci.yml"><img src="https://github.com/usr-ein/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Original upstream CI" height="20"></a>
+  <a href="https://crates.io/crates/prolink"><img src="https://img.shields.io/crates/v/prolink?logo=rust&amp;label=upstream%20crate" alt="Upstream crate version on crates.io" height="20"></a>
+  <a href="https://docs.rs/prolink"><img src="https://img.shields.io/docsrs/prolink?logo=docsdotrs&amp;label=upstream%20docs.rs" alt="Upstream API documentation on docs.rs" height="20"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/built%20with-Rust-555555?logo=rust" alt="Built with Rust" height="20"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/MSRV-1.97-blue?logo=rust" alt="Minimum supported Rust version: 1.97" height="20"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="GPL-3.0-only license" height="20"></a>
+  <a href="deny.toml"><img src="https://img.shields.io/badge/dependencies-license%20policy-507269" alt="Dependency license policy" height="20"></a>
+</p>
+
+<p align="center">
+  <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
+  <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/pull/1"><img src="https://img.shields.io/badge/Windows%20offline-draft%20PR-8250df" alt="Windows offline CLI draft pull request" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/stargazers"><img src="https://img.shields.io/github/stars/fantuz/prolink?style=flat" alt="Stars on the fork" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/forks"><img src="https://img.shields.io/github/forks/fantuz/prolink?style=flat" alt="Forks of this repository" height="20"></a>
+</p>
+<!-- project-badges:end -->
+
+This is [Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink) of
+[usr-ein/prolink](https://github.com/usr-ein/prolink). The crates.io package and
+API documentation linked above are maintained upstream.
 
 A Pioneer **Pro DJ Link** implementation in Rust, both directions:
 

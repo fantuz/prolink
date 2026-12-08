@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Publish verified CLI packages
+
+on:
+  workflow_run:
+    workflows: [Package Rust CLI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: prolink-release-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'fantuz/prolink' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      PACKAGE_RUN: ${{ github.event.workflow_run.id }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Verify exact source and identify an unpublished release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          if [[ ! -f VERSION ]]; then exit 0; fi
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-fantuz\.[1-9][0-9]*$ ]]
+          tag="v$version"
+          test -s "releases/$tag.md"
+          # Do not move a tag or overwrite a published release, even on a rerun.
+          matches=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq "map(select(.ref == \"refs/tags/$tag\")) | length")
+          if [[ "$matches" == 1 ]]; then exit 0; fi
+          test "$matches" = 0
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Wait for successful same-commit checks
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for workflow in ci.yml offline-cli.yml windows-link-experiment.yml; do
+            for attempt in {1..75}; do
+              row=$(gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?head_sha=$RELEASE_SHA&branch=main&event=push&per_page=1" \
+                --jq '.workflow_runs[0] | [.status, .conclusion] | join(":")')
+              if [[ "$row" == "completed:success" ]]; then break; fi
+              if [[ "$row" == completed:* ]]; then
+                echo "::error::$workflow concluded $row for $RELEASE_SHA"; exit 1
+              fi
+              sleep 20
+            done
+            test "$row" = "completed:success"
+          done
+      - name: Download and verify the five packages
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh run download "$PACKAGE_RUN" --pattern "prolink-*-$RELEASE_SHA" --dir incoming
+          python3 packaging/verify_release.py "$RELEASE_SHA" "$RELEASE_TAG" incoming outgoing
+      - name: Stage and verify downloads before publishing
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          gh release create "$RELEASE_TAG" outgoing/*.zip outgoing/SHA256SUMS \
+            --target "$RELEASE_SHA" --notes-file outgoing/NOTES.md \
+            --title "prolink $RELEASE_TAG" --draft --prerelease
+          gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$RELEASE_TAG\" and .draft == true)" > staged.json
+          python3 packaging/verify_release.py --verify-assets staged.json outgoing/SHA256SUMS
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" --jq "map(select(.ref == \"refs/tags/$RELEASE_TAG\")) | .[0].object.sha // \"\"")
+          test -z "$existing" || test "$existing" = "$RELEASE_SHA"
+          gh release edit "$RELEASE_TAG" --draft=false
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_SHA"
+          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > published.json
+          python3 packaging/verify_release.py --verify-assets published.json outgoing/SHA256SUMS

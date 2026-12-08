@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Build and smoke-test one native CLI archive from a specific Git commit."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+import zipfile
+from pathlib import Path, PurePosixPath
+
+TARGETS = {
+    "x86_64-unknown-linux-gnu": "live",
+    "aarch64-unknown-linux-gnu": "live",
+    "x86_64-apple-darwin": "live",
+    "aarch64-apple-darwin": "live",
+    "x86_64-pc-windows-msvc": "offline",
+    "aarch64-pc-windows-msvc": "offline",
+}
+SOURCE_PATHS = (
+    "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "CHANGELOG.md",
+    "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml",
+    "crates", "packaging", ".github/workflows/package-cli.yml",
+)
+
+
+def run(args, cwd, *, capture=False, env=None):
+    return subprocess.run(
+        [str(part) for part in args], cwd=cwd, env=env, check=True,
+        capture_output=capture,
+    ).stdout
+
+
+def stage_source(repo: Path, commit: str, source: Path):
+    # Archive tracked build inputs from the checkout SHA, not arbitrary local
+    # files, target directories, or upstream hardware/audio captures.
+    data = run(["git", "archive", "--format=tar", commit, "--", *SOURCE_PATHS],
+               repo, capture=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        for member in archive:
+            rel = PurePosixPath(member.name)
+            if rel.is_absolute() or ".." in rel.parts or "\\" in member.name:
+                raise ValueError(f"Unexpected Git archive path: {member.name}")
+            dst = source.joinpath(*rel.parts)
+            if member.isdir():
+                dst.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as src, dst.open("xb") as target:
+                    shutil.copyfileobj(src, target)
+                dst.chmod(member.mode & 0o755)
+            elif member.issym() and rel.name == "LICENSE" and member.linkname == "../../LICENSE":
+                # Resolve the existing per-crate link to the tracked top-level
+                # license so Windows can extract and rebuild without symlink support.
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((source / "LICENSE").read_bytes())
+            else:
+                raise ValueError(f"Unexpected Git archive entry: {member.name}")
+
+
+def smoke(exe: Path, stage: Path, *, offline: bool):
+    version = run([exe, "--version"], stage, capture=True).decode().strip()
+    if not re.fullmatch(r"prolink(?:-offline)? \S+", version):
+        raise ValueError(f"Unrecognized executable version: {version!r}")
+    help_text = run([exe, "--help"], stage, capture=True).decode()
+    commands = {line.split()[0] for line in help_text.splitlines() if line.startswith("  ") and line.split()}
+    if not {"tracks", "pcap"} <= commands:
+        raise ValueError("Missing offline CLI commands")
+    if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db"}:
+        raise ValueError("Windows offline artifact exposes live network operations")
+    if not offline and not {"devices", "serve"} <= commands:
+        raise ValueError("Live artifact lacks device discovery or serving help")
+    fixture = stage / "smoke.pcap"
+    # Empty synthetic Ethernet capture (pcap v2.4), no socket, driver or CDJ.
+    fixture.write_bytes(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+    report = run([exe, "pcap", fixture], stage, capture=True)
+    if b"packets by destination port:" not in report:
+        raise ValueError("Built executable did not parse the synthetic capture")
+    return version
+
+
+def add_file(zip_file, path: Path, name: str, *, executable: bool = False):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Unexpected nonregular archive file: {path}")
+    entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    entry.create_system = 3
+    entry.external_attr = (stat.S_IFREG | (0o755 if executable else 0o644)) << 16
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    with zip_file.open(entry, "w") as dst, path.open("rb") as src:
+        shutil.copyfileobj(src, dst)
+
+
+def check_archive(path: Path, stage: Path, exe: Path, *, offline: bool):
+    with zipfile.ZipFile(path) as package:
+        expected = {"bin/" + exe.name, "LICENSE", "BUILD.json", "source/Cargo.lock",
+                    "source/.cargo/config.toml", "source/packaging/package_cli.py"}
+        if not expected.issubset(package.namelist()) or package.testzip() is not None:
+            raise ValueError("Artifact contents or CRC verification failed")
+        smoke_dir = stage / "extracted"
+        smoke_dir.mkdir()
+        copy = smoke_dir / exe.name
+        copy.write_bytes(package.read("bin/" + exe.name))
+        copy.chmod(0o755)
+        smoke(copy, smoke_dir, offline=offline)
+
+
+def build(repo: Path, target: str, mode: str, out: Path, install: bool):
+    if TARGETS[target] != mode:
+        raise ValueError("Windows is offline-only; Linux and macOS use the live baseline")
+    commit = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], repo,
+                 capture=True).decode().strip()
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="prolink-package-") as tmp:
+        stage = Path(tmp)
+        source = stage / "source"
+        source.mkdir()
+        stage_source(repo, commit, source)
+        version_pin = tomllib.loads((source / "rust-toolchain.toml").read_text("utf-8"))["toolchain"]["channel"]
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version_pin):
+            raise ValueError("Packaging requires a pinned numeric Rust toolchain")
+        # Runner rustup may itself be an x64 executable under emulation.
+        # Select the actual native compiler rather than its default host.
+        toolchain = f"{version_pin}-{target}"
+        if install:
+            run(["rustup", "toolchain", "install", toolchain, "--profile", "minimal", "--no-self-update"], stage)
+        compiler = run(["rustc", f"+{toolchain}", "-vV"], stage, capture=True).decode()
+        if f"host: {target}\n" not in compiler.replace("\r\n", "\n"):
+            raise ValueError(f"Expected a native {target} runner, got:\n{compiler}")
+        cargo = ["cargo", f"+{toolchain}"]
+        env = dict(os.environ)
+        env["CARGO_TARGET_DIR"] = str(stage / "target")
+        vendor = run([*cargo, "vendor", "--locked", "--versioned-dirs", "vendor"],
+                     source, capture=True, env=env)
+        config = source / ".cargo" / "config.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_bytes(vendor)
+        vendor_cfg = tomllib.loads(vendor.decode())
+        if vendor_cfg["source"]["vendored-sources"]["directory"] != "vendor":
+            raise ValueError("Corresponding source must use a relocatable vendor directory")
+        args = ["--locked", "--offline", "--target", target, "-p", "prolink-cli"]
+        run([*cargo, "test", *args, "--no-default-features", "--test", "offline"], source, env=env)
+        offline = mode == "offline"
+        stem = "prolink-offline" if offline else "prolink"
+        build_args = ["build", *args, "--release", "--bin", stem]
+        if offline:
+            build_args.append("--no-default-features")
+        run([*cargo, *build_args], source, env=env)
+        exe = stage / "target" / target / "release" / (stem + (".exe" if offline else ""))
+        version = smoke(exe, stage, offline=offline)
+        build_info = stage / "BUILD.json"
+        build_info.write_text(json.dumps({
+            "source_commit": commit, "target": target, "mode": mode, "version": version,
+            "rustc": compiler, "rebuild_argv_in_source": [*cargo, *build_args],
+            "offline_tests": [*cargo, "test", *args, "--no-default-features", "--test", "offline"],
+        }, indent=2) + "\n", encoding="utf-8")
+        label = f"prolink-{target}-{mode}-{commit[:12]}.zip"
+        archive = stage / label
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            add_file(zip_file, exe, "bin/" + exe.name, executable=True)
+            add_file(zip_file, source / "LICENSE", "LICENSE")
+            add_file(zip_file, build_info, "BUILD.json")
+            for path in sorted(source.rglob("*")):
+                if path.is_file() or path.is_symlink():
+                    add_file(zip_file, path, "source/" + path.relative_to(source).as_posix(),
+                             executable=(os.name != "nt" and bool(path.stat().st_mode & 0o111)))
+        check_archive(archive, stage, exe, offline=offline)
+        with archive.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        shutil.copyfile(archive, out / label)
+        (out / "SHA256SUMS").write_bytes(f"{digest}  {label}\n".encode("ascii"))
+        print(f"{version}: {target} {mode} {digest} {label}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", choices=TARGETS, required=True)
+    parser.add_argument("--mode", choices=("live", "offline"), required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--install-toolchain", action="store_true")
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parent.parent
+    build(repo, args.target, args.mode, args.out.resolve(), args.install_toolchain)
+
+
+if __name__ == "__main__":
+    main()
