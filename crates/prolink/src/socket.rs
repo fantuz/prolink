@@ -91,7 +91,7 @@ pub(crate) fn send_once(interface: &Interface, to: SocketAddr, datagram: &[u8]) 
     socket
         .bind(&SocketAddr::V4(SocketAddrV4::new(interface.ip, 0)).into())
         .map_err(Error::io("binding a UDP socket"))?;
-    pin_to_interface(&socket, interface)?;
+    pin_to_interface(&socket, interface, true)?;
     socket
         .send_to(datagram, &to.into())
         .map_err(Error::io("sending a datagram"))?;
@@ -130,6 +130,10 @@ fn bind_sharing(
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .map_err(Error::io("creating a UDP socket"))?;
 
+    #[cfg(windows)]
+    if sharing == Sharing::Exclusive {
+        prolink_win_net::exclusive(&socket).map_err(Error::io("SO_EXCLUSIVEADDRUSE"))?;
+    }
     if sharing == Sharing::Shared {
         socket
             .set_reuse_address(true)
@@ -146,13 +150,19 @@ fn bind_sharing(
         .set_nonblocking(true)
         .map_err(Error::io("O_NONBLOCK"))?;
 
+    if let Some(interface) = interface {
+        pin_to_interface(&socket, interface, true)?;
+    }
+    #[cfg(windows)]
+    let address = if sharing == Sharing::Exclusive && address.is_unspecified() {
+        interface.map_or(address, |interface| interface.ip)
+    } else {
+        address
+    };
+
     socket
         .bind(&SocketAddr::V4(SocketAddrV4::new(address, port)).into())
         .map_err(Error::io("binding a UDP socket"))?;
-
-    if let Some(interface) = interface {
-        pin_to_interface(&socket, interface)?;
-    }
 
     UdpSocket::from_std(socket.into()).map_err(Error::io("registering a UDP socket with tokio"))
 }
@@ -182,9 +192,13 @@ pub(crate) fn listen(
         .map_err(Error::io("SO_REUSEADDR"))?;
     // Before the bind, so it is the interface's port that is taken, not every
     // interface's.
+    #[cfg(windows)]
+    prolink_win_net::exclusive(&socket).map_err(Error::io("SO_EXCLUSIVEADDRUSE"))?;
     if let Some(interface) = interface {
-        pin_to_interface(&socket, interface)?;
+        pin_to_interface(&socket, interface, false)?;
     }
+    #[cfg(windows)]
+    let address = interface.map_or(address, |interface| interface.ip);
     socket
         .bind(&SocketAddr::V4(SocketAddrV4::new(address, port)).into())
         .map_err(Error::io(what))?;
@@ -201,7 +215,16 @@ pub(crate) fn listen(
 /// index through `IP_BOUND_IF`. `socket2` exposes both, and which one is
 /// available is a compile-time fact, so this is a `cfg` rather than a runtime
 /// probe.
-fn pin_to_interface(socket: &Socket, interface: &Interface) -> Result<()> {
+fn pin_to_interface(socket: &Socket, interface: &Interface, _datagram: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if _datagram {
+            prolink_win_net::restrict_udp(socket, interface.index)
+        } else {
+            prolink_win_net::restrict_outgoing(socket, interface.index)
+        }
+        .map_err(Error::io("enforcing the selected Windows IPv4 interface"))?;
+    }
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
     {
         socket
@@ -223,6 +246,7 @@ fn pin_to_interface(socket: &Socket, interface: &Interface) -> Result<()> {
             .map_err(Error::io("IP_BOUND_IF"))?;
     }
     #[cfg(not(any(
+        windows,
         target_os = "android",
         target_os = "fuchsia",
         target_os = "linux",

@@ -7,6 +7,10 @@
 //! to know what it has, and there is no event for that worth waiting on — so
 //! this is a scan, cheap enough to run every couple of seconds forever.
 //!
+//! Windows supports explicitly selected export folders, not automatic volume
+//! discovery. A drive letter alone cannot identify a USB medium: fixed disks,
+//! network shares and other mapped drives must never be advertised implicitly.
+//!
 //! # Why the label is not the mount point
 //!
 //! On macOS the mount point *is* the label, so the two agree. On Linux they do
@@ -93,6 +97,7 @@ pub fn rekordbox_volumes() -> Vec<Volume> {
 ///
 /// Ordered by path, as [`rekordbox_volumes`] is.
 #[must_use]
+#[cfg(unix)]
 pub fn local_volumes() -> Vec<Volume> {
     // Read once per scan, not once per candidate. Unreadable, it names no USB
     // disk, and no plain stick is offered: better than the system as one.
@@ -118,8 +123,17 @@ pub fn local_volumes() -> Vec<Volume> {
     found
 }
 
+/// Automatic local volume discovery is unavailable on Windows. Pass a
+/// selected export folder directly when opening a medium instead.
+#[cfg(windows)]
+#[must_use]
+pub fn local_volumes() -> Vec<Volume> {
+    Vec::new()
+}
+
 /// Whether a directory is where a filesystem is mounted: on another device
 /// than its parent, and not reached through a link.
+#[cfg(unix)]
 fn is_mount_point(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let (Ok(own), Some(parent)) = (std::fs::symlink_metadata(path), path.parent()) else {
@@ -132,6 +146,7 @@ fn is_mount_point(path: &Path) -> bool {
 /// disk mounted at `mount_point`: a `/dev/sd*` device, for the reasons the
 /// module documentation gives. A card's own partitions (`/dev/mmcblk0p5`), a
 /// tmpfs and an overlay are not; nor is a directory nothing is mounted on.
+#[cfg(unix)]
 fn is_usb_disk_mount(table: &str, mount_point: &Path) -> bool {
     let Some(source) = mount_source(table, mount_point) else {
         return false;
@@ -153,6 +168,7 @@ fn is_usb_disk_mount(table: &str, mount_point: &Path) -> bool {
 /// What the mount table `table` has mounted at `mount_point`, as it names it:
 /// a device's path, or a name such as `tmpfs-root`. The last entry for the
 /// path is the one that counts, since a mount stacked on another hides it.
+#[cfg(unix)]
 fn mount_source(table: &str, mount_point: &Path) -> Option<String> {
     table.lines().rev().find_map(|line| {
         let mut fields = line.split(' ');
@@ -167,6 +183,7 @@ fn mount_source(table: &str, mount_point: &Path) -> Option<String> {
 /// **Immediate children only.** An automounter puts a stick at
 /// `/media/DJ_USB_1` or `/media/<user>/NHK`, never deeper, and recursing would
 /// walk the contents of every stick looking for another stick.
+#[cfg(unix)]
 fn candidates() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/media"), PathBuf::from("/Volumes")];
     if let Ok(user) = std::env::var("USER")
@@ -190,14 +207,17 @@ fn candidates() -> Vec<PathBuf> {
     volumes
 }
 
+#[cfg(windows)]
+fn candidates() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// The filesystem label of whatever is mounted at `mount_point`, resolved as
 /// the module documentation describes; the mount point's own name when there
 /// is none to find.
+#[cfg(unix)]
 pub fn label_of(mount_point: &Path) -> String {
-    let fallback = mount_point
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let fallback = folder_label(mount_point);
 
     let Some(device) = device_at(mount_point) else {
         return fallback;
@@ -221,11 +241,24 @@ pub fn label_of(mount_point: &Path) -> String {
     fallback
 }
 
+/// Label an explicitly selected Windows export folder using its name.
+#[cfg(windows)]
+pub fn label_of(mount_point: &Path) -> String {
+    folder_label(mount_point)
+}
+
+fn folder_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// A mounted volume's total and free bytes, or `None` if the filesystem will
 /// not say.
 ///
 /// Free as an unprivileged user sees it, as `df` reports it. The volume is
 /// read once, when it is offered: a deck mounts its sticks read-only.
+#[cfg(unix)]
 pub fn size_of(mount_point: &Path) -> Option<(u64, u64)> {
     let stats = rustix::fs::statvfs(mount_point).ok()?;
     let block = stats.f_frsize;
@@ -235,7 +268,17 @@ pub fn size_of(mount_point: &Path) -> Option<(u64, u64)> {
     ))
 }
 
+/// On Windows an explicit export folder need not be the root of a drive.
+/// Query the underlying filesystem through the safe Win32 wrapper, using the
+/// caller's quota-limited available bytes, not the filesystem-wide free bytes.
+#[cfg(windows)]
+pub fn size_of(mount_point: &Path) -> Option<(u64, u64)> {
+    let stats = fs4::statvfs(mount_point).ok()?;
+    Some((stats.total_space(), stats.available_space()))
+}
+
 /// The block device mounted at a path, from the kernel's mount table.
+#[cfg(unix)]
 fn device_at(mount_point: &Path) -> Option<PathBuf> {
     let table = std::fs::read_to_string("/proc/self/mounts").ok()?;
     Path::new(&mount_source(&table, mount_point)?)
@@ -248,6 +291,7 @@ fn device_at(mount_point: &Path) -> Option<PathBuf> {
 /// A stick called `MY SET` appears as `MY\040SET`, and comparing the escaped
 /// form against a real path never matches — silently, and the symptom is a
 /// stick that is found but shows the wrong name.
+#[cfg(unix)]
 fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
@@ -277,6 +321,7 @@ fn unescape(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn octal_escapes_are_decoded() {
         assert_eq!(unescape("/media/MY\\040SET"), "/media/MY SET");
@@ -286,6 +331,7 @@ mod tests {
         assert_eq!(unescape("trailing\\"), "trailing\\");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_directory_is_a_mount_point_only_on_a_device_of_its_own() {
         // The root is on its own device and has no parent to compare with; a
@@ -305,6 +351,7 @@ mod tests {
     /// A TriMixxx deck's mount table on its 1.0.1 release card, with a stick
     /// in (an emulated deck's, the lines that matter): overlayroot's two layers
     /// under /media, beside the stick dj-usb mounted.
+    #[cfg(unix)]
     const DECK_MOUNTS: &str = "\
 /dev/mmcblk0p5 /media/root-ro squashfs ro,relatime,errors=continue 0 0
 tmpfs-root /media/root-rw tmpfs rw,relatime 0 0
@@ -313,11 +360,13 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
 /dev/sda1 /media/DJ_USB_1 vfat ro,nosuid,nodev,noexec,noatime,uid=1000,gid=1000,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro 0 0
 ";
 
+    #[cfg(unix)]
     #[test]
     fn a_stick_dj_usb_mounted_is_a_usb_disk() {
         assert!(is_usb_disk_mount(DECK_MOUNTS, Path::new("/media/DJ_USB_1")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_release_cards_own_root_is_not_a_stick() {
         // The squashfs on the card and the tmpfs over it: served as a stick
@@ -328,6 +377,7 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
         assert!(!is_usb_disk_mount(DECK_MOUNTS, Path::new("/data")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_directory_nothing_is_mounted_on_is_not_a_stick() {
         // The slot dj-usb left behind when it could not remove it.
@@ -338,6 +388,7 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
         assert!(!is_usb_disk_mount("", Path::new("/media/DJ_USB_1")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn usb_disks_are_found_by_their_device_whatever_they_hold() {
         // A superfloppy (no partition table), and a label with a space, which
@@ -348,6 +399,7 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
         assert!(is_usb_disk_mount(table, Path::new("/media/MY SET")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn other_disks_are_not_sticks() {
         // A card in a built-in reader, an NVMe drive, a CD, a network share:
@@ -362,6 +414,7 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_mount_stacked_on_another_is_the_one_that_counts() {
         let over_a_stick = "/dev/sda1 /media/X vfat ro 0 0\ntmpfs /media/X tmpfs rw 0 0\n";
@@ -372,10 +425,15 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
 
     #[test]
     fn a_volumes_size_is_its_filesystems() {
-        let (total, free) = size_of(Path::new("/")).expect("the root filesystem has a size");
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (total, free) =
+            size_of(directory).expect("ordinary export folder has filesystem stats");
         assert!(total > 0);
         assert!(free <= total, "{free} free of {total}");
-        assert_eq!(size_of(Path::new("/nonexistent/volume")), None);
+        assert_eq!(
+            size_of(&directory.join("does-not-exist-volume-prolink")),
+            None
+        );
     }
 
     #[test]
@@ -384,6 +442,13 @@ overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-r
         // fallback is all there is. On a machine where /proc does not exist at
         // all this is also the only answer, which is why it is not an error.
         assert_eq!(label_of(Path::new("/nonexistent/NHK_2024")), "NHK_2024");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_does_not_implicitly_select_drives() {
+        assert!(local_volumes().is_empty());
+        assert!(rekordbox_volumes().is_empty());
     }
 
     #[test]
