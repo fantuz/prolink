@@ -71,7 +71,8 @@ auto-generated source ZIP.
   extracted folder. An X11/XWayland graphical session is required.
 
 Opening the app is offline. Select an active wired adapter, then click
-**Find decks** to listen without announcing. **Check USB export** runs locally
+**Scan once** or **Monitor decks** to listen without announcing.
+**Check USB export** runs locally
 and can save a JSON report. **Share export** requires explicit confirmation and
 serves only the selected classic export, not your entire desktop library.
 Use **Stop sharing** to eject. See [the Desktop guide](docs/DESKTOP.md) for

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import struct
@@ -27,6 +28,8 @@ TARGETS = {
 }
 APP_NAME = "ProlinkDesktop"
 MAC_APP = "Prolink Desktop.app"
+MAC_BUNDLE_ID = "com.github.fantuz.prolink-desktop"
+MAC_SMOKE_RESULT = b"PROLINK DESKTOP SMOKE OK\n"
 INSTALL_NAME = "Prolink Desktop"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktop"
 SCHEMA_VERSION = 1
@@ -144,6 +147,114 @@ def smoke(executable):
     # The app's exit status is the actual result of creating a Tk window and
     # invoking the bundled helper versions, with no network.
     run(executable, "--smoke-test", cwd=executable.parent, timeout=35)
+
+
+def bundle_tree(bundle):
+    """Read-only snapshot of regular files and symlink targets."""
+    rows = {}
+    for item in bundle.rglob("*"):
+        relative = item.relative_to(bundle).as_posix()
+        if item.is_symlink():
+            rows[relative] = ("link", os.readlink(item))
+        elif item.is_file():
+            rows[relative] = ("file", digest(item), item.stat().st_mode & 0o777)
+        elif item.is_dir():
+            rows[relative] = ("directory",)
+        else:
+            raise ValueError(f"Unexpected app bundle member: {relative}")
+    return rows
+
+
+def verify_macos_bundle(app, arch, version, helpers):
+    plist = app / "Contents" / "Info.plist"
+    run("/usr/bin/plutil", "-lint", plist)
+    with plist.open("rb") as stream:
+        info = plistlib.load(stream)
+    expected = {
+        "CFBundleIdentifier": MAC_BUNDLE_ID,
+        "CFBundleExecutable": APP_NAME,
+        "CFBundlePackageType": "APPL",
+        "CFBundleName": "Prolink Desktop",
+        "CFBundleDisplayName": "Prolink Desktop",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+    }
+    if any(info.get(key) != value for key, value in expected.items()):
+        raise ValueError("Unexpected Finder bundle identity or version")
+    launcher = app / "Contents" / "MacOS" / APP_NAME
+    helper_dir = app / "Contents" / "Resources" / "helpers"
+    helper_link = app / "Contents" / "Frameworks" / "helpers"
+    if not helper_link.is_symlink() or helper_link.resolve(strict=True) != helper_dir.resolve(strict=True):
+        raise ValueError("Unexpected Finder helper link")
+    check_helper_bytes(helper_dir, helpers)
+    for executable in (launcher, *(helper_dir / name for name in helpers)):
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError(f"Missing Finder executable: {executable}")
+        if run("/usr/bin/lipo", "-archs", executable, capture=True).decode().split() != [arch]:
+            raise ValueError(f"Wrong native architecture: {executable}")
+        run("/usr/bin/codesign", "--verify", "--strict", executable)
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+    signature = subprocess.run(
+        ["/usr/bin/codesign", "--display", "--verbose=4", str(app)],
+        capture_output=True, check=True, timeout=30,
+    ).stderr.decode("utf-8")
+    if (f"Identifier={MAC_BUNDLE_ID}\n" not in signature or "Signature=adhoc" not in signature
+            or "Sealed Resources version=" not in signature):
+        raise ValueError(f"Unexpected Finder bundle signature metadata:\n{signature}")
+    return launcher
+
+
+def finder_smoke(app, result):
+    """Do not trust `open`'s status alone; require the app's own evidence."""
+    result.parent.mkdir(mode=0o700)
+    stdout = result.parent / "finder.stdout"
+    stderr = result.parent / "finder.stderr"
+    stdout.touch(mode=0o600)
+    stderr.touch(mode=0o600)
+    subprocess.run([
+        "/usr/bin/open", "-n", "-W", "--stdout", str(stdout), "--stderr", str(stderr),
+        "-a", str(app), "--args", "--smoke-test", "--smoke-result", str(result),
+    ], check=True, timeout=45)
+    if result.is_symlink() or not result.is_file() or result.read_bytes() != MAC_SMOKE_RESULT:
+        raise RuntimeError(f"Finder did not complete desktop smoke: {stderr.read_text(errors='replace')[-4000:]}")
+
+
+def qualify_macos_archive(release, stage, arch, version, helpers):
+    # Drag-install semantics without modifying the real Applications folder.
+    extracted = stage / "Relocated Applications Folder"
+    run("/usr/bin/ditto", "-x", "-k", release, extracted)
+    alias = stage / "Current Applications"
+    alias.symlink_to(extracted, target_is_directory=True)
+    app = alias / MAC_APP
+    launcher = verify_macos_bundle(app, arch, version, helpers)
+    before = bundle_tree(app)
+    smoke(launcher)
+    finder_smoke(app, stage / "Finder Launch Evidence" / "completion.txt")
+    if bundle_tree(app) != before:
+        raise ValueError("The app bundle changed during direct or Finder launch")
+    verify_macos_bundle(app, arch, version, helpers)
+    # Download quarantine must not break the code seal. Do not try to bypass
+    # Gatekeeper: this is an ad-hoc build, not a notarized browser download.
+    quarantined = stage / "Quarantined Copy" / MAC_APP
+    quarantined.parent.mkdir()
+    run("/usr/bin/ditto", app, quarantined)
+    run("/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Prolink CI;", quarantined)
+    run("/usr/bin/xattr", "-p", "com.apple.quarantine", quarantined)
+    verify_macos_bundle(quarantined, arch, version, helpers)
+    # Negative control on the test copy only: a changed bundled data file
+    # must invalidate the resource seal; never re-sign the changed copy.
+    version_resource = quarantined / "Contents" / "Resources" / "VERSION"
+    if version_resource.is_symlink() or not version_resource.is_file():
+        raise ValueError("Expected a sealed VERSION resource")
+    with version_resource.open("ab") as stream:
+        stream.write(b"altered\n")
+    result = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(quarantined)],
+        capture_output=True, timeout=30,
+    )
+    if result.returncode == 0:
+        raise ValueError("macOS accepted a modified sealed resource")
+    print(f"{arch}: relocated Finder launch completed; signature and sealed content unchanged")
 
 
 def check_helper_bytes(directory, helpers):
@@ -270,7 +381,7 @@ def build(target, cli_dir, out, compiler):
         ]
         if sys.platform == "darwin":
             args += ["--windowed", "--target-arch", arch,
-                     "--osx-bundle-identifier", "com.github.fantuz.prolink-desktop"]
+                     "--osx-bundle-identifier", MAC_BUNDLE_ID]
         elif sys.platform == "win32":
             args += ["--windowed"]
         run(*args, ROOT / "desktop" / "prolink_desktop.py", cwd=stage, timeout=300)
@@ -284,18 +395,21 @@ def build(target, cli_dir, out, compiler):
             # sign the outer bundle without re-signing nested executables.
             shutil.copytree(helpers, app / "Contents" / "Resources" / "helpers")
             (app / "Contents" / "Frameworks" / "helpers").symlink_to("../Resources/helpers", target_is_directory=True)
-            run("codesign", "--force", "--sign", "-", app)
-            run("codesign", "--verify", "--deep", "--strict", app)
-            run("ditto", "-c", "-k", "--keepParent", app, release)
-            extracted = stage / "unpacked"
-            run("ditto", "-x", "-k", release, extracted)
-            app = extracted / MAC_APP
-            run("codesign", "--verify", "--deep", "--strict", app)
-            launcher = app / "Contents" / "MacOS" / APP_NAME
-            if run("lipo", "-archs", launcher, capture=True).decode().split() != [arch]:
-                raise ValueError("App binary has the wrong macOS architecture")
-            check_helper_bytes(app / "Contents" / "Resources" / "helpers", hashes)
-            smoke(launcher)
+            plist = app / "Contents" / "Info.plist"
+            with plist.open("rb") as stream:
+                info = plistlib.load(stream)
+            info.update({
+                "CFBundleName": "Prolink Desktop",
+                "CFBundleDisplayName": "Prolink Desktop",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": version,
+            })
+            with plist.open("wb") as stream:
+                plistlib.dump(info, stream)
+            run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
+            verify_macos_bundle(app, arch, version, hashes)
+            run("/usr/bin/ditto", "-c", "-k", "--keepParent", app, release)
+            qualify_macos_archive(release, stage, arch, version, hashes)
         else:
             app = stage / "dist" / APP_NAME
             shutil.copytree(helpers, app / "_internal" / "helpers")
@@ -321,6 +435,8 @@ def build(target, cli_dir, out, compiler):
         }
         if mode == "wired":
             manifest["windows_install_upgrade_uninstall_verified"] = True
+        if suffix == ".zip":
+            manifest["macos_finder_launch_verified"] = True
         shutil.copyfile(release, out / published_name)
         (out / "DESKTOP-BUILD.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (out / "SHA256SUMS").write_bytes(f"{sha256}  {published_name}\n".encode("ascii"))

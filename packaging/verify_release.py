@@ -52,6 +52,9 @@ def verify_desktop(folder, sha, version, target, helpers):
     if "windows" in target:
         require(build.get("windows_install_upgrade_uninstall_verified") is True,
                 f"Missing Windows installer lifecycle evidence: {target}")
+    if "darwin" in target:
+        require(build.get("macos_finder_launch_verified") is True,
+                f"Missing macOS Finder launch evidence: {target}")
     require(build.get("helpers") == helpers, f"Desktop did not bundle the same CLI helper(s): {target}")
     return archive, line, sha256, size
 

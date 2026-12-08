@@ -73,9 +73,13 @@ enum Command {
         #[arg(long, short)]
         watch: bool,
 
-        /// Print a versioned JSON snapshot instead of a terminal table.
-        #[arg(long, conflicts_with = "watch")]
+        /// Print a versioned JSON snapshot, or JSON Lines with --watch.
+        #[arg(long)]
         json: bool,
+
+        /// Stop a JSON watch when the supervising input pipe closes.
+        #[arg(long, requires_all = ["watch", "json"])]
+        stop_on_stdin_eof: bool,
 
         /// How long to listen for before reporting, in seconds.
         #[arg(long, default_value_t = SCAN_DURATION.as_secs_f32())]
@@ -382,15 +386,10 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             watch,
             seconds,
             json,
+            stop_on_stdin_eof,
         } => {
             let interface = choose_interface(cli.interface.as_deref())?;
-            watch_devices(
-                interface,
-                watch,
-                Duration::try_from_secs_f32(seconds)?,
-                json,
-            )
-            .await
+            devices(interface, watch, seconds, json, stop_on_stdin_eof).await
         }
         Command::Status {
             watch,
@@ -892,37 +891,70 @@ fn list_interfaces(json: bool) -> Result<(), BoxedError> {
     Ok(())
 }
 
-async fn watch_devices(
+async fn devices(
     interface: Interface,
     watch: bool,
-    duration: Duration,
+    seconds: f32,
     json: bool,
+    stop_on_stdin_eof: bool,
 ) -> Result<(), BoxedError> {
+    let duration = Duration::try_from_secs_f32(seconds)?;
     eprintln!("listening on {interface} (transmitting nothing)");
     let discovery = Discovery::start(interface).await?;
+    if json {
+        if watch {
+            watch_device_snapshots(&discovery, stdin_owner(stop_on_stdin_eof)?).await?;
+        } else {
+            tokio::time::sleep(duration).await;
+            println!("{}", device_snapshot(&discovery));
+        }
+    } else {
+        watch_devices(&discovery, watch, duration).await?;
+    }
+    Ok(())
+}
 
+fn device_snapshot(discovery: &Discovery) -> serde_json::Value {
+    let rows: Vec<_> = discovery
+        .devices()
+        .iter()
+        .filter(|device| !device.offline)
+        .map(|device| {
+            serde_json::json!({
+                "name": device.name.to_string(),
+                "number": device.number.get(),
+                "address": device.ip,
+                "mac": device.mac.to_string(),
+            })
+        })
+        .collect();
+    serde_json::json!({"schema_version": 1, "devices": rows})
+}
+
+async fn watch_device_snapshots(
+    discovery: &Discovery,
+    owner: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<(), BoxedError> {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut owner = std::pin::pin!(wait_for_owner(owner));
+    loop {
+        tokio::select! {
+            () = &mut owner => return Ok(()),
+            result = tokio::signal::ctrl_c() => return Ok(result?),
+            _ = tick.tick() => println!("{}", device_snapshot(discovery)),
+        }
+    }
+}
+
+async fn watch_devices(
+    discovery: &Discovery,
+    watch: bool,
+    duration: Duration,
+) -> Result<(), BoxedError> {
     if !watch {
         tokio::time::sleep(duration).await;
         let devices = discovery.devices();
-        if json {
-            let rows: Vec<_> = devices
-                .iter()
-                .filter(|device| !device.offline)
-                .map(|device| {
-                    serde_json::json!({
-                        "name": device.name.to_string(),
-                        "number": device.number.get(),
-                        "address": device.ip,
-                        "mac": device.mac.to_string(),
-                    })
-                })
-                .collect();
-            println!(
-                "{}",
-                serde_json::json!({"schema_version": 1, "devices": rows})
-            );
-            return Ok(());
-        }
         if devices.is_empty() {
             println!(
                 "nothing found in {:.1}s. A CDJ broadcasts every 2 s and takes about nine \
@@ -1363,6 +1395,31 @@ async fn announce(
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn only_an_opted_in_json_watch_accepts_an_owner_pipe() -> Result<(), clap::Error> {
+        assert!(Cli::try_parse_from(["prolink", "devices", "--stop-on-stdin-eof"]).is_err());
+        assert!(
+            Cli::try_parse_from(["prolink", "devices", "--watch", "--stop-on-stdin-eof"]).is_err()
+        );
+        let options = Cli::try_parse_from([
+            "prolink",
+            "devices",
+            "--watch",
+            "--json",
+            "--stop-on-stdin-eof",
+        ])?;
+        assert!(matches!(
+            options.command,
+            Command::Devices {
+                watch: true,
+                json: true,
+                stop_on_stdin_eof: true,
+                ..
+            }
+        ));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn device_watch_resyncs_after_lag_and_only_stops_when_closed() {

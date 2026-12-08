@@ -19,9 +19,11 @@ existing file when saving a JSON report.
 
 Use a dedicated wired DJ LAN. Connect the decks and computer by Ethernet,
 usually through a switch. In **Find decks**, click **Refresh adapters**, choose
-the connected wired adapter, then click **Find decks (listen only)**. It sends
-nothing and waits for announcements. If a deck just powered on, try again after
-it finishes booting. No LINK service starts when the application opens.
+the connected wired adapter, then click **Scan once** or **Monitor decks**.
+Both listen for announcements without transmitting. Monitoring updates a
+single list as decks appear or time out; **Stop listening** clears the old
+results. If a deck just powered on, give it time to finish booting. Stop the
+monitor before you start sharing. No LINK service starts when the app opens.
 
 Windows requires an active physical Ethernet adapter with a `169.254.x.x/16`
 address and the helper's strong-host checks. On Linux and macOS the selector
@@ -51,7 +53,10 @@ not configure the firewall or start background services.
 ## Test and build
 
 The release tests check native package startup, the offline checker and, on
-Windows, setup, an upgrade rehearsal and uninstall. They do not exercise physical
+Windows, setup, an upgrade rehearsal and uninstall. The macOS package test
+also launches a relocated app via Launch Services (the same launch mechanism
+Finder uses) and confirms its ad-hoc signature. That is not a Gatekeeper or
+notarization approval. These checks do not exercise physical
 decks. On a real rig, verify discovery, browse and load, disconnect/reconnect
 and eject using [the deck qualification checklist](DECK-QUALIFICATION.md).
 

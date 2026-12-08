@@ -4,9 +4,13 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
-from package_desktop import asset_name, digest, get_helpers, windows_machine, write_windows_includes
+from package_desktop import (
+    MAC_SMOKE_RESULT, asset_name, bundle_tree, digest, finder_smoke, get_helpers,
+    windows_machine, write_windows_includes,
+)
 
 
 SHA = "a" * 40
@@ -98,6 +102,36 @@ class PackageDesktopTest(unittest.TestCase):
         target.write_bytes(image)
         with self.assertRaisesRegex(ValueError, "PE signature"):
             windows_machine(target)
+
+    def test_clean_launchservices_exit_without_app_evidence_fails(self):
+        result = self.base / "Private Test" / "completion.txt"
+        app = self.base / "Relocated Apps" / "Prolink Desktop.app"
+        with patch("package_desktop.subprocess.run") as launch:
+            with self.assertRaisesRegex(RuntimeError, "did not complete"):
+                finder_smoke(app, result)
+        arguments = launch.call_args.args[0]
+        self.assertEqual(arguments[:3], ["/usr/bin/open", "-n", "-W"])
+        self.assertIn(str(app), arguments)
+        self.assertEqual(arguments[-4:], ["--args", "--smoke-test", "--smoke-result", str(result)])
+
+    def test_launchservices_accepts_only_exact_app_evidence(self):
+        app = self.base / "Prolink Desktop.app"
+        result = self.base / "Good Evidence" / "completion.txt"
+        with patch("package_desktop.subprocess.run", side_effect=lambda *a, **kw: result.write_bytes(MAC_SMOKE_RESULT)):
+            finder_smoke(app, result)
+        bad = self.base / "Bad Evidence" / "completion.txt"
+        with patch("package_desktop.subprocess.run", side_effect=lambda *a, **kw: bad.write_bytes(b"not completed")):
+            with self.assertRaisesRegex(RuntimeError, "did not complete"):
+                finder_smoke(app, bad)
+
+    def test_bundle_inventory_detects_a_changed_sealed_file(self):
+        app = self.base / "Prolink Desktop.app"
+        app.mkdir()
+        child = app / "VERSION"
+        child.write_text("0.5.2", encoding="ascii")
+        before = bundle_tree(app)
+        child.write_text("0.5.3", encoding="ascii")
+        self.assertNotEqual(bundle_tree(app), before)
 
     def test_asset_names_are_platform_specific(self):
         self.assertEqual(asset_name(VER, WIN), f"Prolink-Desktop-{VER}-{WIN}-setup.exe")

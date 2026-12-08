@@ -232,13 +232,87 @@ def discover(helpers, selected):
     raw = capture((helpers.live, "--interface", selected.name, "devices",
                    "--seconds", str(SCAN_SECONDS), "--json"), SCAN_SECONDS + 8)
     check_selected(helpers, selected)
+    return parse_decks(raw)
+
+
+def parse_decks(raw):
     rows = []
-    for row in envelope(raw, "devices"):
-        if not isinstance(row, dict) or type(row.get("number")) is not int:
+    seen = set()
+    entries = envelope(raw, "devices")
+    if len(entries) > 512:
+        raise ValueError("Too many LINK device rows.")
+    for row in entries:
+        if (not isinstance(row, dict) or type(row.get("number")) is not int
+                or not 1 <= row["number"] <= 255 or not isinstance(row.get("name"), str)
+                or not isinstance(row.get("mac"), str)):
             raise ValueError("Unexpected device entry.")
-        rows.append((row["number"], clean(row["name"], 120), str(ipaddress.IPv4Address(row["address"])),
-                     clean(row["mac"], 18)))
+        mac = row["mac"].lower()
+        if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or mac in seen:
+            raise ValueError("Invalid or duplicate LINK device identity.")
+        seen.add(mac)
+        rows.append((row["number"], clean(row["name"], 120), str(ipaddress.IPv4Address(row["address"])), mac))
     return sorted(rows)
+
+
+class DeckMonitor:
+    """Bounded passive snapshots from one persistent helper/socket."""
+    def __init__(self, helpers, selected):
+        self.proc = spawn((helpers.live, "--interface", selected.name,
+                           "devices", "--watch", "--json", "--stop-on-stdin-eof"), owner=True)
+        self.error_log = deque(maxlen=4)
+        self.snapshot = None
+        self.invalid = False
+        self.requested = False
+        self.stopping = False
+        self.stale = False
+        self.started = time.monotonic()
+        self.deadline = self.started + 8
+        self.readers = [
+            threading.Thread(target=self.read_rows, daemon=True),
+            threading.Thread(target=self.read_errors, daemon=True),
+        ]
+        for reader in self.readers:
+            reader.start()
+
+    def read_rows(self):
+        with self.proc.stdout as pipe:
+            while line := pipe.readline(128 * 1024):
+                try:
+                    if not line.endswith(b"\n"):
+                        raise ValueError("Incomplete LINK snapshot.")
+                    rows = parse_decks(line)
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    self.invalid = True
+                    break
+                self.snapshot = (time.monotonic(), rows)
+
+    def read_errors(self):
+        with self.proc.stderr as pipe:
+            while line := pipe.readline(2048):
+                self.error_log.append(clean(line.decode("utf-8", "replace").strip()))
+
+    def stop(self, requested=True):
+        if self.stopping:
+            return
+        self.requested = requested
+        self.stopping = True
+        self.deadline = time.monotonic() + 3
+        self.proc.stdin.close()
+
+    def tick(self):
+        if self.proc.poll() is None:
+            now = time.monotonic()
+            if self.stopping and now > self.deadline:
+                self.proc.kill()
+            elif not self.stopping:
+                last = self.snapshot[0] if self.snapshot else self.started
+                if self.invalid or now - last > 8:
+                    self.stale = not self.invalid
+                    self.stop(requested=False)
+        if self.proc.poll() is not None and not any(reader.is_alive() for reader in self.readers):
+            self.proc.stdin.close()
+            return True
+        return False
 
 
 def doctor(helpers, root, analysis=False):
@@ -266,11 +340,22 @@ def doctor(helpers, root, analysis=False):
     return report, raw
 
 
+def share_args(helpers, selected, root, preferred=None, cdj3000=False):
+    argv = [helpers.live, "--interface", selected.name, "serve", "--usb", root, "--stop-on-stdin-eof"]
+    if preferred is not None:
+        if preferred not in ("1", "2", "3", "4"):
+            raise ValueError("Use Auto or a preferred player number from 1 to 4.")
+        argv.extend(("--number", preferred))
+    if cdj3000:
+        argv.extend(("--generation", "0x64"))
+    return argv
+
+
 class Share:
     """One owned helper. EOF requests graceful eject, even if the GUI dies."""
-    def __init__(self, helpers, selected, root):
-        self.proc = spawn((helpers.live, "--interface", selected.name, "serve", "--usb", root,
-                           "--stop-on-stdin-eof"), owner=True)
+    def __init__(self, helpers, selected, root, preferred=None, cdj3000=False):
+        self.proc = spawn(share_args(helpers, selected, root, preferred, cdj3000), owner=True)
+        self.number = None
         self.log = deque(maxlen=MAX_LOG_LINES)
         self.ready = False
         self.ejected = False
@@ -286,6 +371,8 @@ class Share:
         with pipe:
             while line := pipe.readline(4096):
                 line = line.rstrip(b"\r\n")
+                if trusted and (number := re.fullmatch(rb"announcing as device ([1-4])", line)):
+                    self.number = number[1].decode("ascii")
                 if trusted and line == READY:
                     self.ready = True
                 if trusted and line == EJECTED:
@@ -315,11 +402,14 @@ class Desktop:
     def __init__(self, root, helpers):
         self.root, self.helpers = root, helpers
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prolink-desktop")
-        self.job = self.share = self.last_report = None
+        self.job = self.share = self.monitor = self.last_report = None
         self.closing = False
         self.last_log = None
         self.cancel_start = threading.Event()
         self.rows = []
+        self.deck_rows = []
+        self.preferred = tk.StringVar(value="Auto")
+        self.cdj3000 = tk.BooleanVar()
         self.adapter = tk.StringVar()
         self.path = tk.StringVar()
         self.analysis = tk.BooleanVar()
@@ -347,8 +437,14 @@ class Desktop:
         self.selector.bind("<<ComboboxSelected>>", self.adapter_changed)
         self.refresh_button = ttk.Button(controls, text="Refresh adapters", command=self.refresh)
         self.refresh_button.pack(side="left", padx=(8, 0))
-        self.scan_button = ttk.Button(lan, text="Find decks (listen only)", command=self.scan)
-        self.scan_button.pack(anchor="w")
+        discover_buttons = ttk.Frame(lan)
+        discover_buttons.pack(anchor="w")
+        self.scan_button = ttk.Button(discover_buttons, text="Scan once", command=self.scan)
+        self.scan_button.pack(side="left")
+        self.monitor_button = ttk.Button(discover_buttons, text="Monitor decks", command=self.start_monitor)
+        self.monitor_button.pack(side="left", padx=6)
+        self.stop_monitor_button = ttk.Button(discover_buttons, text="Stop listening", command=self.stop_monitor)
+        self.stop_monitor_button.pack(side="left")
         ttk.Label(lan, textvariable=self.lan_status, wraplength=520).pack(anchor="w", pady=8)
         body = ttk.Frame(lan)
         body.pack(fill="both", expand=True)
@@ -387,6 +483,15 @@ class Desktop:
                   "This is not rekordbox computer LINK Export.", wraplength=520).pack(anchor="w", pady=8)
         ttk.Label(share, textvariable=self.adapter, wraplength=520).pack(anchor="w")
         ttk.Label(share, textvariable=self.path, wraplength=520).pack(anchor="w")
+        options = ttk.Frame(share)
+        options.pack(anchor="w", pady=(8, 0))
+        ttk.Label(options, text="Preferred player:").pack(side="left")
+        self.number_picker = ttk.Combobox(options, textvariable=self.preferred, values=("Auto", "1", "2", "3", "4"),
+                                          width=6, state="readonly")
+        self.number_picker.pack(side="left", padx=8)
+        self.generation_toggle = ttk.Checkbutton(
+            options, text="CDJ-3000 players numbered 5 or 6", variable=self.cdj3000)
+        self.generation_toggle.pack(side="left")
         actions = ttk.Frame(share)
         actions.pack(fill="x", pady=8)
         self.start_button = ttk.Button(actions, text="Start sharing…", command=self.start)
@@ -423,10 +528,14 @@ class Desktop:
 
     def sync_controls(self):
         free = self.job is None and not self.closing
-        network_free = free and self.share is None
+        network_free = free and self.share is None and self.monitor is None
         self.selector.configure(state="readonly" if network_free and self.rows else "disabled")
         self.refresh_button.configure(state="normal" if network_free else "disabled")
         self.scan_button.configure(state="normal" if network_free and self.selected() else "disabled")
+        self.monitor_button.configure(state="normal" if network_free and self.selected() else "disabled")
+        self.stop_monitor_button.configure(state="normal" if self.monitor and not self.monitor.stopping else "disabled")
+        self.number_picker.configure(state="readonly" if network_free else "disabled")
+        self.generation_toggle.configure(state="normal" if network_free else "disabled")
         self.start_button.configure(state="normal" if network_free and self.selected() and self.path.get() else "disabled")
         self.stop_button.configure(state="normal" if self.share and not self.share.stopping else "disabled")
         folder_free = free and self.share is None
@@ -447,14 +556,14 @@ class Desktop:
             self.sync_controls()
 
     def adapter_changed(self, _event=None):
-        self.deck_list.delete(*self.deck_list.get_children())
+        self.display_decks([])
         self.lan_status.set("Ready to listen. Prolink will send no discovery packets.")
         self.sync_controls()
 
     def refresh(self):
         self.rows = []
         self.adapter.set("")
-        self.deck_list.delete(*self.deck_list.get_children())
+        self.display_decks([])
         self.lan_status.set("Checking local Ethernet adapters…")
 
         def done(result):
@@ -467,15 +576,75 @@ class Desktop:
         selected = self.selected()
         if selected is None:
             return
-        self.deck_list.delete(*self.deck_list.get_children())
+        self.display_decks([])
         self.lan_status.set(f"Listening on {selected.label} for {SCAN_SECONDS} seconds. Nothing is sent.")
 
         def done(rows):
-            for row in rows:
-                self.deck_list.insert("", "end", values=row)
+            self.display_decks(rows)
             self.lan_status.set(f"Found {len(rows)} LINK device(s)." if rows else
                                 "No decks seen. Check deck power, cable and switch, then try again.")
         self.submit(self.lan_status, lambda: discover(self.helpers, selected), done)
+
+    def display_decks(self, rows):
+        if rows == self.deck_rows:
+            return
+        selected = set(self.deck_list.selection())
+        self.deck_rows = rows
+        self.deck_list.delete(*self.deck_list.get_children())
+        for row in rows:
+            self.deck_list.insert("", "end", iid=row[3], values=row)
+        self.deck_list.selection_set([row[3] for row in rows if row[3] in selected])
+
+    def start_monitor(self):
+        selected = self.selected()
+        if not selected:
+            return
+        self.display_decks([])
+        self.cancel_start.clear()
+        self.lan_status.set(f"Starting a listen-only monitor on {selected.label}…")
+
+        def start_checked():
+            check_selected(self.helpers, selected)
+            if self.cancel_start.is_set():
+                raise ValueError("Listening was cancelled.")
+            return DeckMonitor(self.helpers, selected)
+
+        def done(monitor):
+            self.monitor = monitor
+            if self.closing:
+                self.stop_monitor()
+
+        self.submit(self.lan_status, start_checked, done)
+
+    def stop_monitor(self):
+        if self.monitor:
+            self.monitor.stop()
+            self.lan_status.set("Stopping listen-only monitor…")
+            self.sync_controls()
+
+    def poll_monitor(self):
+        monitor = self.monitor
+        if monitor is None:
+            return
+        if monitor.tick():
+            self.display_decks([])
+            if monitor.invalid or monitor.stale:
+                self.lan_status.set("Device updates ended or were invalid. Refresh adapters and try again.")
+            elif monitor.requested:
+                self.lan_status.set("Not listening. Previous device results cleared.")
+            else:
+                diagnostics = next((line for line in reversed(monitor.error_log)
+                                    if line.startswith("error:")), "")
+                self.lan_status.set(diagnostics or "The monitor exited. Check the cable and refresh adapters.")
+            self.monitor = None
+            self.sync_controls()
+        elif not monitor.stopping and monitor.snapshot:
+            _, rows = monitor.snapshot
+            self.display_decks(rows)
+            status = (f"Listening only · {len(rows)} LINK device(s) online." if rows else
+                      "Listening only · no decks seen yet. Check deck power, cable and switch.")
+            if self.lan_status.get() != status:
+                self.lan_status.set(status)
 
     def choose(self):
         path = filedialog.askdirectory(parent=self.root, title="Choose the folder containing PIONEER",
@@ -544,6 +713,8 @@ class Desktop:
         except ValueError as error:
             self.share_status.set(str(error))
             return
+        preferred = None if self.preferred.get() == "Auto" else self.preferred.get()
+        cdj3000 = self.cdj3000.get()
         if not messagebox.askyesno(
             "Share this export?", f"Publish the classic library in:\n{path}\n\n"
             f"Over {selected.label}. Decks on the wired network can browse and load the export. "
@@ -560,7 +731,7 @@ class Desktop:
             check_selected(self.helpers, selected)
             if self.cancel_start.is_set():
                 raise ValueError("Sharing was cancelled.")
-            return Share(self.helpers, selected, path)
+            return Share(self.helpers, selected, path, preferred, cdj3000)
 
         def done(share):
             self.share = share
@@ -580,6 +751,8 @@ class Desktop:
     def close(self):
         self.closing = True
         self.cancel_start.set()
+        if self.monitor is not None:
+            self.stop_monitor()
         if self.share is not None:
             self.stop()
         if self.job is not None:
@@ -596,6 +769,7 @@ class Desktop:
                 except Exception as error:
                     status.set(clean(error) or type(error).__name__)
                 self.sync_controls()
+        self.poll_monitor()
         if self.share is not None:
             share = self.share
             finished = share.tick()
@@ -615,9 +789,10 @@ class Desktop:
                 self.share = None
                 self.sync_controls()
             elif not share.stopping:
-                self.share_status.set("Sharing. Press LINK on your deck and choose this source." if share.ready
+                identity = f" as player {share.number}" if share.number else ""
+                self.share_status.set(f"Sharing{identity}. Press LINK on your deck and choose this source." if share.ready
                                       else "Waiting for Prolink to start sharing…")
-        if self.closing and self.job is None and self.share is None:
+        if self.closing and self.job is None and self.share is None and self.monitor is None:
             self.pool.shutdown(wait=False)
             self.root.destroy()
         else:
@@ -630,7 +805,10 @@ def main():
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--self-test", action="store_true", help="Verify bundled helper identities without display")
     tests.add_argument("--smoke-test", action="store_true", help="Check helper and launch the UI without LINK traffic")
+    parser.add_argument("--smoke-result", type=Path, help="Exclusive result file for the packaged smoke test")
     args = parser.parse_args()
+    if args.smoke_result and not args.smoke_test:
+        parser.error("--smoke-result requires --smoke-test")
     try:
         helpers = Helpers(args.helper_dir)
         helpers.validate()
@@ -646,10 +824,18 @@ def main():
                 report, _ = doctor(helpers, Path(fixture))
                 if report["classic_inspected"] or report["counts"]["errors"] != 1:
                     raise ValueError("The offline helper did not report the missing test catalog.")
-            root.update_idletasks()
-            assert app.share is None and app.job is None
+            root.deiconify()
+            deadline = time.monotonic() + 2
+            while not root.winfo_viewable() and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.02)
+            if not root.winfo_viewable() or app.share or app.monitor or app.job:
+                raise ValueError("Desktop window or offline-at-launch invariant failed.")
             app.close()
         root.mainloop()
+        if args.smoke_result:
+            with args.smoke_result.open("x", encoding="utf-8", newline="\n") as result:
+                result.write("PROLINK DESKTOP SMOKE OK\n")
         return 0
     except (OSError, ValueError, tk.TclError, TimeoutError, subprocess.TimeoutExpired) as error:
         if args.self_test or args.smoke_test or sys.stderr is not None:

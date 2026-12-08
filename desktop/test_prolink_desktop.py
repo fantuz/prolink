@@ -125,6 +125,53 @@ class ShareTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("helper did not reach expected state")
 
+    def test_announcement_settings_do_not_change_the_default_protocol(self):
+        selected = desktop.parse_adapters(output("interfaces", [adapter()]))[0]
+        helper = SimpleNamespace(live="live")
+        root = Path("/local export")
+        ordinary = desktop.share_args(helper, selected, root)
+        self.assertNotIn("--generation", ordinary)
+        self.assertNotIn("--number", ordinary)
+        special = desktop.share_args(helper, selected, root, "3", True)
+        self.assertEqual(special[-4:], ["--number", "3", "--generation", "0x64"])
+        with self.assertRaises(ValueError):
+            desktop.share_args(helper, selected, root, "5")
+
+    def test_announcement_status_waits_for_full_readiness(self):
+        share = self.fake_share("import sys; print('announcing as device 3'); sys.stdin.read()")
+        self.wait(lambda: share.number == "3")
+        self.assertFalse(share.ready)
+        share.stop()
+        self.wait(share.tick)
+
+    def test_passive_monitor_replaces_snapshot_and_stops_on_eof(self):
+        name = "Wired USB NIC"
+        selected = desktop.parse_adapters(output("interfaces", [adapter(name)]))[0]
+        row = {"number":2, "name":"CDJ", "address":"169.254.1.2", "mac":"aa:bb:cc:dd:ee:ff"}
+        first, second = output("devices", [row]), output("devices", [])
+        code = ("import sys,time; "
+                f"sys.stdout.buffer.write({first!r}+b'\\n'); sys.stdout.flush(); time.sleep(.2); "
+                f"sys.stdout.buffer.write({second!r}+b'\\n'); sys.stdout.flush(); sys.stdin.read()")
+        real_spawn = desktop.spawn
+        with patch.object(desktop, "spawn", side_effect=lambda argv, **opts: real_spawn(
+            (sys.executable, "-u", "-c", code), **opts)) as spawn:
+            monitor = desktop.DeckMonitor(SimpleNamespace(live="live"), selected)
+        self.addCleanup(self.finalize, monitor.proc)
+        self.assertEqual(spawn.call_args.args[0],
+                         ("live", "--interface", name, "devices", "--watch", "--json", "--stop-on-stdin-eof"))
+        self.wait(lambda: monitor.snapshot is not None and bool(monitor.snapshot[1]))
+        self.assertEqual(monitor.snapshot[1][0][:2], (2, "CDJ"))
+        self.wait(lambda: monitor.snapshot is not None and not monitor.snapshot[1])
+        monitor.stop()
+        self.wait(monitor.tick)
+        self.assertTrue(monitor.requested)
+        self.assertFalse(monitor.invalid)
+
+    def test_invalid_monitor_rows_cannot_persist_as_live_devices(self):
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            device = {"number":2, "name":"CDJ", "address":"169.254.1.2", "mac":"aa:bb:cc:dd:ee:ff"}
+            desktop.parse_decks(output("devices", [device, device]))
+
     def test_stdin_eof_requests_graceful_eject(self):
         share = self.fake_share(f"import sys; print({desktop.READY.decode()!r}); "
                                 f"sys.stdin.read(); print({desktop.EJECTED.decode()!r})")

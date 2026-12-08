@@ -58,6 +58,8 @@ class ReleaseTests(unittest.TestCase):
             }
             if mode == "wired":
                 build["windows_install_upgrade_uninstall_verified"] = True
+            if "darwin" in target:
+                build["macos_finder_launch_verified"] = True
             (folder / "DESKTOP-BUILD.json").write_text(json.dumps(build))
             (folder / "SHA256SUMS").write_bytes(f"{digest(app)}  {filename}\n".encode("ascii"))
 
@@ -105,6 +107,15 @@ class ReleaseTests(unittest.TestCase):
         evidence.pop("windows_install_upgrade_uninstall_verified")
         record.write_text(json.dumps(evidence))
         with self.assertRaisesRegex(ValueError, "installer lifecycle"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
+
+    def test_desktop_rejects_missing_mac_finder_evidence(self):
+        self.desktop_artifacts()
+        record = next(self.incoming.glob("prolink-desktop-*darwin*/DESKTOP-BUILD.json"))
+        data = json.loads(record.read_bytes())
+        data.pop("macos_finder_launch_verified")
+        record.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "Finder launch"):
             prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
 
     def test_exact_set_and_uploaded_digests(self):
