@@ -33,3 +33,21 @@ The actual packaged executable is smoke-tested from a temporary directory
 using a synthetic PCAP and USB library; none of the smoke cases needs a CDJ. On Unix,
 if an extraction tool discards executable permissions, restore them only
 after verifying the archive checksum.
+
+## Choose an installation
+
+- **Recordbox:** prefer its bundled, pinned helper from the platform ZIP or
+  binary macOS cask. It needs no separate installation or PATH change.
+  Source-formula installs do not build that companion.
+- **Standalone CLI:** verify and extract the matching release ZIP; there is
+  no installer, background service or automatic network start. On Windows,
+  use `prolink-offline.exe` for local checks and `prolink.exe` only for
+  wired LINK; on macOS/Linux one executable covers both.
+- **Library Workbench:** install the optional offline helper in a trusted
+  local directory and configure its absolute path and executable SHA-256.
+  The ZIP checksum verifies the download, not the extracted executable pin.
+
+A deck can only browse a running share if both UDP 111 and TCP 12523 are
+available to the helper. Do not elevate the whole GUI, or change global
+firewall or port policy to work around a clash. Check actual deck firmware
+with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).

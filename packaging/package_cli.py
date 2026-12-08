@@ -36,10 +36,10 @@ SOURCE_PATHS = (
 )
 
 
-def run(args, cwd, *, capture=False, env=None):
+def run(args, cwd, *, capture=False, env=None, timeout=None):
     return subprocess.run(
         [str(part) for part in args], cwd=cwd, env=env, check=True,
-        capture_output=capture,
+        capture_output=capture, timeout=timeout,
     ).stdout
 
 
@@ -71,10 +71,10 @@ def stage_source(repo: Path, commit: str, source: Path):
 
 
 def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
-    version = run([exe, "--version"], stage, capture=True).decode().strip()
+    version = run([exe, "--version"], stage, capture=True, timeout=15).decode().strip()
     if not re.fullmatch(r"prolink(?:-offline)? \S+", version):
         raise ValueError(f"Unrecognized executable version: {version!r}")
-    help_text = run([exe, "--help"], stage, capture=True).decode()
+    help_text = run([exe, "--help"], stage, capture=True, timeout=15).decode()
     commands = {line.split()[0] for line in help_text.splitlines() if line.startswith("  ") and line.split()}
     if not {"tracks", "pcap", "doctor"} <= commands:
         raise ValueError("Missing offline CLI commands")
@@ -97,10 +97,20 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
             failure = subprocess.run([exe, *argv], cwd=stage, capture_output=True, timeout=10)
             if failure.returncode != 1 or marker not in failure.stderr:
                 raise ValueError(f"Windows wired CLI did not reject {argv!r}: {failure.stderr!r}")
+    if not offline:
+        stop_marker = stage / "already-stopped"
+        stop_marker.touch()
+        stale = subprocess.run(
+            [exe, "serve", "--interface", "__prolink_nonexistent_adapter__",
+             "--usb", "unused", "--stop-file", stop_marker],
+            cwd=stage, capture_output=True, timeout=15,
+        )
+        if stale.returncode != 1 or b"The --stop-file already exists" not in stale.stderr:
+            raise ValueError("Sharing helper did not reject a stale stop marker before setup")
     fixture = stage / "smoke.pcap"
     # Empty synthetic Ethernet capture (pcap v2.4), no socket, driver or CDJ.
     fixture.write_bytes(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
-    report = run([exe, "pcap", fixture], stage, capture=True)
+    report = run([exe, "pcap", fixture], stage, capture=True, timeout=15)
     if b"packets by destination port:" not in report:
         raise ValueError("Built executable did not parse the synthetic capture")
     root = stage / "synthetic café USB"
@@ -111,7 +121,7 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     sentinel = catalog / "exportLibrary.db"
     sentinel.write_bytes(b"OneLibrary presence-only fixture")
     before = sentinel.read_bytes()
-    doctor = json.loads(run([exe, "doctor", root, "--json", "--check-analysis"], stage, capture=True))
+    doctor = json.loads(run([exe, "doctor", root, "--json", "--check-analysis"], stage, capture=True, timeout=15))
     if doctor.get("schema_version") != 1 or doctor.get("format") != "both" or sentinel.read_bytes() != before:
         raise ValueError("Built executable did not inspect the synthetic two-format export read-only")
     return version

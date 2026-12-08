@@ -1926,6 +1926,81 @@ async fn the_port_query_answers_with_the_port_we_are_serving_on() {
 }
 
 #[tokio::test]
+async fn stalled_browse_does_not_block_other_decks_and_eject_closes_connections() {
+    let start = || {
+        DbServer::start(
+            DbServerConfig {
+                port: 0,
+                query_port: Some(0),
+                ..DbServerConfig::default()
+            },
+            [],
+        )
+    };
+    let server = start().await.expect("start server");
+    let browse = ("127.0.0.1", server.port());
+    let lookup = ("127.0.0.1", server.query_port().expect("query listener"));
+    let mut stalled = TcpStream::connect(browse)
+        .await
+        .expect("first deck connects");
+    stalled
+        .write_all(&PREAMBLE[..2])
+        .await
+        .expect("partial preamble");
+
+    let mut silent_lookup = TcpStream::connect(lookup)
+        .await
+        .expect("silent lookup connects");
+    let mut other_lookup = TcpStream::connect(lookup)
+        .await
+        .expect("second deck looks up port");
+    other_lookup
+        .write_all(&dbserver::PORT_QUERY)
+        .await
+        .expect("complete lookup");
+    let mut answer = Vec::new();
+    read_exactly(&mut other_lookup, &mut answer, 2).await;
+    assert_eq!(
+        dbserver::decode_port_reply(&answer).expect("port reply"),
+        server.port()
+    );
+
+    let mut other = TcpStream::connect(browse)
+        .await
+        .expect("second deck browses");
+    other
+        .write_all(&PREAMBLE)
+        .await
+        .expect("complete handshake");
+    let mut answer = Vec::new();
+    read_exactly(&mut other, &mut answer, PREAMBLE.len()).await;
+    assert_eq!(answer, PREAMBLE);
+    drop(server);
+
+    for conn in [&mut stalled, &mut other, &mut silent_lookup] {
+        // Depending on when the OS notices the unread bytes, a clean EOF or
+        // ConnectionReset are both correct outcomes; no socket stays open.
+        let mut byte = [0];
+        let ended = tokio::time::timeout(Duration::from_secs(2), conn.read(&mut byte))
+            .await
+            .expect("server drop closes the client socket");
+        assert!(matches!(ended, Ok(0)) || ended.is_err());
+    }
+
+    let restarted = start().await.expect("start a fresh session");
+    let mut reconnected = TcpStream::connect(("127.0.0.1", restarted.port()))
+        .await
+        .expect("reconnect");
+    reconnected
+        .write_all(&PREAMBLE)
+        .await
+        .expect("handshake after reconnect");
+    let mut answer = Vec::new();
+    read_exactly(&mut reconnected, &mut answer, PREAMBLE.len()).await;
+    assert_eq!(answer, PREAMBLE);
+}
+
+#[tokio::test]
 async fn a_peer_that_is_not_speaking_the_protocol_is_dropped() {
     // A dbserver message is framed by nothing but its own contents, so there is
     // no boundary to resynchronise on and the only remedy is to hang up.
