@@ -79,9 +79,11 @@ fn valid_empty_device_library_works_on_a_unicode_path() -> std::io::Result<()> {
         "prolink-offline-{}-café mix.pdb",
         std::process::id()
     ));
-    let mut pdb = vec![0u8; 4096];
-    pdb[4..8].copy_from_slice(&4096u32.to_le_bytes());
-    pdb[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let pdb: Vec<u8> = [0u32, 4096, 1]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .chain(std::iter::repeat_n(0, 4096 - 12))
+        .collect();
     std::fs::write(&fixture, pdb)?;
     let result = Command::new(env!("CARGO_BIN_EXE_prolink-offline"))
         .args(["tracks", "--playlists", "--"])
