@@ -44,7 +44,7 @@ jobs:
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           if [[ ! -f VERSION ]]; then exit 0; fi
           version=$(cat VERSION)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-fantuz\.[1-9][0-9]*$ ]]
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           tag="v$version"
           test -s "releases/$tag.md"
           # Do not move a tag or overwrite a published release, even on a rerun.
@@ -89,12 +89,13 @@ jobs:
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           gh release create "$RELEASE_TAG" outgoing/*.zip outgoing/SHA256SUMS \
             --target "$RELEASE_SHA" --notes-file outgoing/NOTES.md \
-            --title "prolink $RELEASE_TAG" --draft --prerelease
+            --title "prolink $RELEASE_TAG" --draft
           gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$RELEASE_TAG\" and .draft == true)" > staged.json
           python3 packaging/verify_release.py --verify-assets staged.json outgoing/SHA256SUMS
           existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" --jq "map(select(.ref == \"refs/tags/$RELEASE_TAG\")) | .[0].object.sha // \"\"")
           test -z "$existing" || test "$existing" = "$RELEASE_SHA"
-          gh release edit "$RELEASE_TAG" --draft=false
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_SHA"
           gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > published.json
+          jq -e '.draft == false and .prerelease == false' published.json
           python3 packaging/verify_release.py --verify-assets published.json outgoing/SHA256SUMS

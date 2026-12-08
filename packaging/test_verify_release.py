@@ -11,7 +11,7 @@ from verify_release import MATRIX, digest, prepare, verify_assets
 
 class ReleaseTests(unittest.TestCase):
     sha = "a" * 40
-    tag = "v0.5.0-fantuz.1"
+    tag = "v0.5.0"
 
     def setUp(self):
         staging = tempfile.TemporaryDirectory()
@@ -52,6 +52,11 @@ class ReleaseTests(unittest.TestCase):
         result.write_text(json.dumps({"assets": assets}))
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             verify_assets(result, sums)
+
+    def test_refuses_non_release_tags(self):
+        for tag in ("v0.5.0-rc.1", "v0.5.0-fantuz.1", "v0.05.0", "0.5.0", "v0.5"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Invalid tag"):
+                prepare(self.sha, tag, self.incoming, self.outgoing)
 
     def test_refuses_incomplete_matrix(self):
         next(self.incoming.glob("*/SHA256SUMS")).unlink()

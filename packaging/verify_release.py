@@ -30,10 +30,10 @@ def digest(path):
 
 def prepare(sha, tag, incoming, outgoing):
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "Invalid commit SHA")
-    require(re.fullmatch(r"v\d+\.\d+\.\d+-fantuz\.[1-9]\d*", tag), "Invalid tag")
+    require(re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag), "Invalid tag")
     folders = {f"prolink-{target}-{mode}-{sha}" for _, target, mode in MATRIX}
     require({entry.name for entry in incoming.iterdir()} == folders, "Unexpected artifact set")
-    version = tag.removeprefix("v").split("-fantuz.", 1)[0]
+    version = tag.removeprefix("v")
     notes = Path("releases", f"{tag}.md").read_text(encoding="utf-8")
     links = ["", "## Downloads", "", "| Platform | Package |", "| --- | --- |"]
     entries = []

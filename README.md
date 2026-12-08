@@ -167,9 +167,16 @@ FAQ](https://rekordbox.com/en/support/faq/onelibrary-7/).
 
 For real players, use the [deck qualification procedure](docs/DECK-QUALIFICATION.md)
 to compare browse, load and seek timings on a disposable export. The report
-helper records observations without opening sockets; the Windows live build
-remains experimental and is not part of the standard Windows download.
+helper records observations without opening sockets. Windows downloads contain
+only the offline CLI.
 
+
+## Release versions
+
+The fork’s GitHub releases use `vMAJOR.MINOR.PATCH` tags, with the same
+number in `VERSION` and the packaged CLI. For example, `v0.5.0` in this
+repository is the fork’s release based on upstream 0.5.0, not the upstream
+tag or a crates.io publication. Use the fork release link when sharing a download.
 
 ## Why this exists
 
