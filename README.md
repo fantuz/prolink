@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
   <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
-  <a href="#offline"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
+  <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
@@ -41,32 +41,56 @@ It is written from captures of real hardware: two CDJ-2000NXS on firmware 1.44,
 preceded it. Where the published reverse-engineering literature disagrees with
 what the hardware does, the hardware wins and the doc comment says so.
 
-> **Status: working against real hardware.** Two CDJ-2000NXS browse this
-> server's media, load and play from it, search it, sort it, tag from it and
-> read its analysis, and 805 tests pass — including a corpus replay of 37
-> captures of real CDJ traffic and an end-to-end test of this library's servers
-> against its own clients. Several bugs that only hardware could find have been
-> fixed, each recorded in [`work_log/`](work_log/README.md) with the capture
-> that proved it.
+> **Hardware evidence:** [upstream prolink](https://github.com/usr-ein/prolink)
+> reports browse, load, playback, and analysis tests on two CDJ-2000NXS units
+> running firmware 1.44. The packaged fork runs native CI and loopback tests;
+> those do not qualify other models, firmware, or real rigs. See the
+> [deck qualification checklist](docs/DECK-QUALIFICATION.md).
 >
 > One known gap: the **key-matching indicator** does not light on a deck
 > browsing this server, and every field we send has been byte-compared against
 > a real CDJ serving the same medium without finding the difference. See
 > [`work_log/028`](work_log/028-the-key-matching-indicator.md).
 
-## Using it
+## Download and run
 
-```sh
-cargo install prolink-cli      # the binary is called `prolink`
-prolink interfaces             # which NIC faces the CDJs
-```
+The [latest Prolink release](https://github.com/fantuz/prolink/releases/latest)
+has ready-to-run ZIPs for this fork. **No Rust toolchain or Cargo installation
+is needed** to use them. Choose the ZIP for your OS and architecture, compare
+its SHA-256 against `SHA256SUMS` on the release page, then extract it into a local
+folder you control. Use the executables in `bin/`, not GitHub’s auto-generated
+source ZIP.
 
-Or as a library, `cargo add prolink` — see [docs.rs/prolink](https://docs.rs/prolink).
-From a clone, `cargo build --release` puts the same binary in
-`target/release/prolink`.
+| Platform | What to run after extraction |
+| --- | --- |
+| Windows x64 or Arm64 | `bin/prolink-offline.exe` for USB export checks and saved captures; `bin/prolink.exe` for live discovery and sharing on a selected wired adapter. |
+| macOS Intel or Apple Silicon | `bin/prolink` for offline checks and live LINK. |
+| Linux x64 | `bin/prolink` for offline checks and live LINK. |
 
-Everything except `announce`, `serve` and `status --announce` transmits nothing
-on any Pro DJ Link port, so it is safe beside a live rig.
+From the extracted folder, check `./bin/prolink --version` (PowerShell:
+`.\bin\prolink.exe --version`). On Windows, use `.\bin\prolink-offline.exe`
+for local work without a live LINK interface. These are portable tools,
+not installers or background services.
+
+**Recordbox users:** Use the helper included in compatible Recordbox binary
+packages. **Library Workbench users:** Follow the
+[optional offline-helper setup](https://github.com/fantuz/rekordbox-migration-helper/blob/main/docs/USB-EXPORT-INTEGRITY.md#set-up-the-optional-helper);
+it requires the hash of the extracted executable, not the ZIP.
+
+Adapter listing, `devices`, and `status` without `--announce` are passive.
+`doctor`, `tracks`, and `pcap` read local inputs. Announcing, sharing, and
+directly querying a deck can send traffic. Use a dedicated wired DJ network
+and start sharing only when you intend to expose the selected export.
+
+### Build this fork from source
+
+Use this path if you are developing Prolink or need a custom build. Clone
+this repository, use its pinned Rust toolchain, and run
+`cargo build --release --locked -p prolink-cli --bin prolink`.
+For the offline-only companion, select `--no-default-features --bin prolink-offline` instead.
+See [packaging and rebuild instructions](packaging/README.md). The crates.io
+package and [docs.rs API documentation](https://docs.rs/prolink) are maintained
+upstream and are not a substitute for these fork packages.
 
 ### Seeing what is on the network
 
