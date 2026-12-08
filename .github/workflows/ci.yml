@@ -71,6 +71,22 @@ jobs:
           # degrade silently rather than visibly.
           RUSTDOCFLAGS: -D warnings
 
+  audit:
+    name: RustSec audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+      - run: cargo install --locked cargo-audit --version 0.23.0
+      - run: cargo audit --file Cargo.lock
+
   msrv:
     name: minimum supported Rust version
     runs-on: ubuntu-24.04-arm

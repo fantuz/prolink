@@ -244,20 +244,28 @@ impl SettingsFile {
 /// `rekordcrate` has done the work of mapping the `0x80`-based enumerations to
 /// the labels on a deck's screen, and nothing else has. It is off by default
 /// because nothing in the Pro DJ Link protocol needs it — a player asks for the
-/// bytes and formats them itself — and because `rekordcrate` pins `binrw` 0.14
-/// where the rest of this workspace is on 0.15.
+/// bytes and formats them itself.
 ///
 /// Takes the whole file rather than a parsed [`SettingsFile`], deliberately:
-/// this is a **second, independent read** of the same bytes, so a disagreement
-/// about the container is visible rather than hidden behind a shared parse.
+/// after identifying the variant from its length and magic, rekordcrate
+/// independently decodes the fields from the original bytes.
 /// `None` when `rekordcrate` refuses the file, which it does more readily than
 /// this module — it asserts on several fields whose meaning is unknown.
 #[cfg(feature = "settings-detail")]
 #[cfg_attr(docsrs, doc(cfg(feature = "settings-detail")))]
 pub fn detail(data: &[u8]) -> Option<rekordcrate::setting::Setting> {
-    use binrw_014::BinRead as _;
+    use binrw::BinRead as _;
+    use rekordcrate::setting::{Setting, SettingType};
 
-    rekordcrate::setting::Setting::read(&mut binrw_014::io::Cursor::new(data)).ok()
+    let file = SettingsFile::parse(data).ok()?;
+    let kind = match (file.kind(), file.has_magic()) {
+        (SettingsKind::DEV_SETTING, true) => SettingType::DevSetting,
+        (SettingsKind::DJM_MY_SETTING, true) => SettingType::DJMMySetting,
+        (SettingsKind::MY_SETTING, true) => SettingType::MySetting,
+        (SettingsKind::MY_SETTING, false) => SettingType::MySetting2,
+        _ => return None,
+    };
+    Setting::read_args(&mut binrw::io::Cursor::new(data), (kind,)).ok()
 }
 
 /// The type-`0x36` settings bytes of a file, or empty for anything unusable.
@@ -437,10 +445,10 @@ mod tests {
     #[cfg(feature = "settings-detail")]
     #[test]
     fn a_file_another_implementation_wrote_reads_back_the_same_way() {
-        use binrw_014::BinWrite as _;
+        use binrw::BinWrite as _;
 
         let written = rekordcrate::setting::Setting::default_mysetting();
-        let mut raw = binrw_014::io::Cursor::new(Vec::new());
+        let mut raw = binrw::io::Cursor::new(Vec::new());
         written.write_args(&mut raw, (false,)).unwrap();
         let raw = raw.into_inner();
 
