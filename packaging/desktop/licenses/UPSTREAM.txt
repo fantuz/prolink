@@ -1,0 +1,8 @@
+Runtime license sources (unmodified upstream texts):
+CPython: https://github.com/python/cpython/blob/v3.13.18/LICENSE
+PyInstaller: https://github.com/pyinstaller/pyinstaller/blob/v6.22.3/COPYING.txt
+Tcl 8.6: https://github.com/tcltk/tcl/blob/core-8-6-14/license.terms
+Tk 8.6: https://github.com/tcltk/tk/blob/core-8-6-14/license.terms
+
+Windows Setup uses NSIS; the generated installer stub permits redistribution:
+https://nsis.sourceforge.io/License

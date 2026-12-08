@@ -55,11 +55,32 @@ what the hardware does, the hardware wins and the doc comment says so.
 ## Download and run
 
 The [latest Prolink release](https://github.com/fantuz/prolink/releases/latest)
-has ready-to-run ZIPs for this fork. **No Rust toolchain or Cargo installation
-is needed** to use them. Choose the ZIP for your OS and architecture, compare
-its SHA-256 against `SHA256SUMS` on the release page, then extract it into a local
-folder you control. Use the executables in `bin/`, not GitHub’s auto-generated
-source ZIP.
+offers **Prolink Desktop** for a graphical workflow and **portable CLI ZIPs**
+for scripting, library integrations and terminal use. Neither requires Cargo.
+Verify your selected installer or archive against `SHA256SUMS`, not GitHub’s
+auto-generated source ZIP.
+
+### Prolink Desktop
+
+- **Windows x64 or Arm64:** run the matching Prolink Desktop Setup for your
+  account from the release's Desktop column. Setup adds a Start menu shortcut
+  and uninstall entry. It does not add a system service or modify firewall rules.
+- **macOS Intel or Apple Silicon:** extract the matching ZIP, then open
+  **Prolink Desktop.app**. The application is ad-hoc signed, not notarized.
+- **Linux x64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the
+  extracted folder. An X11/XWayland graphical session is required.
+
+Opening the app is offline. Select an active wired adapter, then click
+**Find decks** to listen without announcing. **Check USB export** runs locally
+and can save a JSON report. **Share export** requires explicit confirmation and
+serves only the selected classic export, not your entire desktop library.
+Use **Stop sharing** to eject. See [the Desktop guide](docs/DESKTOP.md) for
+setup, limitations and physical-deck checks.
+
+### Portable command-line tools
+
+Extract the ZIP into a local folder you control. Use the executables in
+`bin/`.
 
 | Platform | What to run after extraction |
 | --- | --- |

@@ -29,8 +29,8 @@ TARGETS = {
 SOURCE_PATHS = (
     "Cargo.toml", "Cargo.lock", "VERSION", "LICENSE", "README.md", "CHANGELOG.md", "releases",
     "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml",
-    "crates", "packaging", ".github/workflows/package-cli.yml",
-    "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md",
+    "crates", "desktop", "packaging", ".github/workflows/package-cli.yml",
+    "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md", "docs/DESKTOP.md",
     "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md",
     "tools/deck_qualification.py", "tools/test_deck_qualification.py",
 )

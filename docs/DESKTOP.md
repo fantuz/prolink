@@ -1,0 +1,62 @@
+# Prolink Desktop
+
+Download the Desktop build for your OS and architecture from
+[Prolink Releases](https://github.com/fantuz/prolink/releases/latest). Verify its
+SHA-256 using the published `SHA256SUMS`. The application uses the same Rust CLI
+build as the portable ZIP for its platform; it does not download a helper.
+
+## Check an export offline
+
+In **Check USB export**, select the folder containing `PIONEER` and click
+**Check export**. The checker reads classic Device Library, reports missing
+audio and playlist references, and can optionally check ANLZ container framing.
+OneLibrary is detected by filename only. It does not edit exports, test audio
+decoding, contact players or check whether a saved playlist matches on a deck.
+Saved JSON may contain export-relative filenames. The app never overwrites an
+existing file when saving a JSON report.
+
+## Find decks and share an export
+
+Use a dedicated wired DJ LAN. Connect the decks and computer by Ethernet,
+usually through a switch. In **Find decks**, click **Refresh adapters**, choose
+the connected wired adapter, then click **Find decks (listen only)**. It sends
+nothing and waits for announcements. If a deck just powered on, try again after
+it finishes booting. No LINK service starts when the application opens.
+
+Windows requires an active physical Ethernet adapter with a `169.254.x.x/16`
+address and the helper's strong-host checks. On Linux and macOS the selector
+only lists adapters it can identify as active wired Ethernet; a USB adapter or
+virtual interface that does not report the required OS properties may not be
+listed. A configured IPv4 address needs to be on the decks' subnet. If adapters
+or addresses change, refresh rather than selecting another route automatically.
+
+To share, select a **disposable local classic export** in the USB tab, then
+open **Share export** and confirm the source folder and wired adapter. It checks
+for blocking classic-export findings first. It presents that export, including
+its playlists and media, to decks on the selected network. It is **not** an
+implementation of AlphaTheta's computer LINK Export and does not serve your
+live desktop database. Do not change the export while sharing. Only open the
+source on the decks after the app says it is sharing.
+
+Use **Stop sharing** and wait for **Media ejected** before unplugging the drive.
+Closing the app also requests shutdown; if the app is killed the helper sees the
+supervision pipe close and attempts the same eject. If it reports an unclean
+stop, leave time for decks to release the source before unplugging anything.
+
+If the helper cannot reserve a required port (including UDP 111 and TCP 12523),
+stop any competing Prolink share and check the log. Do not run the app elevated
+or change machine-wide networking to get past a bind error. The installer does
+not configure the firewall or start background services.
+
+## Test and build
+
+The release tests check native package startup, the offline checker and, on
+Windows, setup, an upgrade rehearsal and uninstall. They do not exercise physical
+decks. On a real rig, verify discovery, browse and load, disconnect/reconnect
+and eject using [the deck qualification checklist](DECK-QUALIFICATION.md).
+
+For development, with Python 3 and Tk installed, build the helper with
+`cargo build --locked --release -p prolink-cli --bins`, then run
+`python desktop/prolink_desktop.py`. Source checkouts can point at a different
+build directory with `--helper-dir`. Only version-matched helpers are accepted.
+Run `python -m unittest discover -s desktop` for offline controller tests.

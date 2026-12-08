@@ -28,10 +28,40 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def prepare(sha, tag, incoming, outgoing):
+def desktop_filename(version, target):
+    suffix = "-setup.exe" if "windows" in target else ".zip" if "darwin" in target else ".tar.gz"
+    return f"Prolink-Desktop-{version}-{target}{suffix}"
+
+
+def verify_desktop(folder, sha, version, target, helpers):
+    filename = desktop_filename(version, target)
+    require({entry.name for entry in folder.iterdir()} == {filename, "DESKTOP-BUILD.json", "SHA256SUMS"},
+            f"Unexpected Desktop package files: {target}")
+    archive = folder / filename
+    size = archive.stat().st_size
+    require(size > 0, f"Empty Desktop package: {target}")
+    sha256 = digest(archive)
+    line = f"{sha256}  {filename}\n"
+    require((folder / "SHA256SUMS").read_bytes() == line.encode("ascii"),
+            f"Desktop checksum mismatch: {target}")
+    build = json.loads((folder / "DESKTOP-BUILD.json").read_bytes())
+    require((build.get("schema_version"), build.get("source_commit"), build.get("version"), build.get("target"),
+             build.get("asset"), build.get("sha256"), build.get("size_bytes")) ==
+            (1, sha, version, target, filename, sha256, size), f"Unexpected Desktop build identity: {target}")
+    require(build.get("native_smoke_verified") is True, f"Missing native Desktop smoke evidence: {target}")
+    if "windows" in target:
+        require(build.get("windows_install_upgrade_uninstall_verified") is True,
+                f"Missing Windows installer lifecycle evidence: {target}")
+    require(build.get("helpers") == helpers, f"Desktop did not bundle the same CLI helper(s): {target}")
+    return archive, line, sha256, size
+
+
+def prepare(sha, tag, incoming, outgoing, *, desktop=False):
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "Invalid commit SHA")
     require(re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag), "Invalid tag")
     folders = {f"prolink-{target}-{mode}-{sha}" for _, target, mode in MATRIX}
+    if desktop:
+        folders.update(f"prolink-desktop-{target}-{sha}" for _, target, _ in MATRIX)
     require({entry.name for entry in incoming.iterdir()} == folders, "Unexpected artifact set")
     version = tag.removeprefix("v")
     notes_path = Path("releases", f"{tag}.md")
@@ -41,6 +71,9 @@ def prepare(sha, tag, incoming, outgoing):
     links = ["", "## Downloads", "", "| Platform | Package |", "| --- | --- |"]
     entries = []
     packages = []
+    desktops = []
+    if desktop:
+        links[-2:] = ["| Platform | Portable CLI | Desktop app |", "| --- | --- | --- |"]
     outgoing.mkdir()
     for label, target, mode in MATRIX:
         folder = incoming / f"prolink-{target}-{mode}-{sha}"
@@ -77,6 +110,11 @@ def prepare(sha, tag, incoming, outgoing):
                      build["version"]) == (sha, target, mode, binaries[binary]),
                     f"Unexpected build identity: {target}")
             require(build.get("binaries") == binaries, f"Unexpected binary versions: {target}")
+            if desktop:
+                helper_hashes = {}
+                for name in binaries:
+                    with package.open(f"bin/{name}") as stream:
+                        helper_hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
         shutil.copyfile(archive, outgoing / filename)
         entries.append(line)
         url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{filename}"
@@ -90,7 +128,21 @@ def prepare(sha, tag, incoming, outgoing):
             "size_bytes": (outgoing / filename).stat().st_size,
             "binaries": binaries,
         })
-        links.append(f"| {label} | [{mode} ZIP]({url}) |")
+        cli_link = f"| {label} | [{mode} ZIP]({url}) |"
+        if desktop:
+            folder = incoming / f"prolink-desktop-{target}-{sha}"
+            desktop_asset, line, desktop_hash, size = verify_desktop(
+                folder, sha, version, target, helper_hashes)
+            desktop_url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{desktop_asset.name}"
+            shutil.copyfile(desktop_asset, outgoing / desktop_asset.name)
+            entries.append(line)
+            kind = "Windows setup" if "windows" in target else "macOS app ZIP" if "darwin" in target else "Linux portable"
+            desktops.append({
+                "platform": label, "target": target, "asset": desktop_asset.name, "url": desktop_url,
+                "sha256": desktop_hash, "size_bytes": size, "helpers": helper_hashes,
+            })
+            cli_link += f" [{kind}]({desktop_url}) |"
+        links.append(cli_link)
     manifest = outgoing / "release-manifest.json"
     manifest.write_text(json.dumps({
         "schema_version": 1,
@@ -98,6 +150,7 @@ def prepare(sha, tag, incoming, outgoing):
         "version": version,
         "source_commit": sha,
         "packages": packages,
+        **({"desktop_packages": desktops} if desktop else {}),
     }, indent=2) + "\n", encoding="utf-8")
     entries.append(f"{digest(manifest)}  {manifest.name}\n")
     (outgoing / "SHA256SUMS").write_bytes("".join(entries).encode("ascii"))
@@ -122,5 +175,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--verify-assets":
         verify_assets(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
-        _, sha, tag, incoming, outgoing = sys.argv
-        prepare(sha, tag, Path(incoming), Path(outgoing))
+        args = sys.argv[1:]
+        desktop = args[:1] == ["--desktop"]
+        sha, tag, incoming, outgoing = args[1:] if desktop else args
+        prepare(sha, tag, Path(incoming), Path(outgoing), desktop=desktop)
