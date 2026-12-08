@@ -704,10 +704,11 @@ impl VirtualPlayer {
 
     /// Whether a real player can find us at all.
     ///
-    /// False means the portmapper is not on UDP/111, and no amount of correct
-    /// behaviour afterwards will be reached.
+    /// A deck needs both the standard portmapper and the fixed dbserver port
+    /// query to discover and browse this source.
     pub fn is_discoverable(&self) -> bool {
         self.nfs.ports().is_discoverable()
+            && self.dbserver.query_port() == Some(prolink_proto::dbserver::PORT_QUERY_PORT)
     }
 
     /// The media being served.

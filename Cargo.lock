@@ -548,7 +548,7 @@ checksum = "4ddcb8865ad3d9950f22f42ffa0ef0aecbfbf191867b3122413602b0a360b2a6"
 dependencies = [
  "cc",
  "libc",
- "thiserror 2.0.19",
+ "thiserror",
  "winapi",
 ]
 
@@ -621,13 +621,14 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pcap-file"
-version = "2.0.0"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fc1f139757b058f9f37b76c48501799d12c9aa0aa4c0d4c980b062ee925d1b2"
+checksum = "3900579bc38e335a54d52a21470bb62bf59609cd9dd45306573a3598320c0429"
 dependencies = [
  "byteorder_slice",
  "derive-into-owned",
- "thiserror 1.0.69",
+ "once_cell",
+ "thiserror",
 ]
 
 [[package]]
@@ -647,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "prolink"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "fs4",
  "lofty",
@@ -659,7 +660,7 @@ dependencies = [
  "rustix",
  "sha2",
  "socket2",
- "thiserror 2.0.19",
+ "thiserror",
  "tokio",
  "tracing",
  "unicode-normalization",
@@ -667,16 +668,16 @@ dependencies = [
 
 [[package]]
 name = "prolink-capture"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "etherparse",
  "pcap-file",
- "thiserror 2.0.19",
+ "thiserror",
 ]
 
 [[package]]
 name = "prolink-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "clap",
  "prolink",
@@ -692,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-cxx"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -706,25 +707,25 @@ dependencies = [
 
 [[package]]
 name = "prolink-proto"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "binrw",
  "prolink-capture",
- "thiserror 2.0.19",
+ "thiserror",
 ]
 
 [[package]]
 name = "prolink-rekordbox"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "binrw",
  "rekordcrate",
- "thiserror 2.0.19",
+ "thiserror",
 ]
 
 [[package]]
 name = "prolink-win-net"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "socket2",
  "windows-sys",
@@ -779,7 +780,7 @@ dependencies = [
  "glob",
  "modular-bitfield",
  "parse-display",
- "thiserror 2.0.19",
+ "thiserror",
 ]
 
 [[package]]
@@ -975,31 +976,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
-dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
 version = "2.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09a43598840e33d5b0331f38c5e30d13bb11c11210a4b58f0d9b18a5a5eefcd9"
 dependencies = [
- "thiserror-impl 2.0.19",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "thiserror-impl",
 ]
 
 [[package]]

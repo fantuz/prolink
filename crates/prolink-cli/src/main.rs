@@ -28,6 +28,7 @@ use prolink::{
     BeatInBar, BrowsableDeviceNumber, DeviceName, DeviceNumber, Discovery, Interface, Monitor,
     PeerSlot, PlayerState, Slot, VirtualCdj, discovery::SCAN_DURATION,
 };
+use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
 mod doctor;
@@ -208,9 +209,9 @@ enum Command {
     /// Serve local media to real CDJs, as a virtual player: a rekordbox
     /// medium, or a directory of plain music files, browsed by its folders.
     ///
-    /// **This transmits, and needs UDP/111.** That port is privileged: run as
-    /// root, or on Linux set `net.ipv4.ip_unprivileged_port_start=111`. Without
-    /// it a deck retries `GETPORT` once a second for ever and never finds us.
+    /// **This transmits.** Real decks need UDP 111 and TCP 12523 available to
+    /// the helper. Use a dedicated wired DJ network; do not elevate Recordbox
+    /// or alter host-wide port policy to get around a bind failure.
     Serve {
         /// The medium to present in the USB slot.
         #[arg(long, required_unless_present = "sd")]
@@ -664,10 +665,15 @@ async fn serve(
     );
     if server.is_discoverable() {
         println!("press LINK on a CDJ; we should be listed as a source");
+    } else if portmap_port == 111 {
+        // Recordbox uses the readiness line above. Do not report ready, or
+        // leave a half-started source on the LAN, when the browse port is busy.
+        server.shutdown().await;
+        return Err("LINK browse port TCP 12523 is unavailable; sharing stopped".into());
     } else {
         println!(
             "WARNING: the portmapper is not on 111, so no real player will find us. \
-             Run as root, or on Linux set net.ipv4.ip_unprivileged_port_start=111."
+             Use the standard port on a dedicated wired interface for real decks."
         );
     }
     println!("ctrl-c to stop");
@@ -829,15 +835,44 @@ async fn watch_devices(
     }
     loop {
         tokio::select! {
-            event = events.recv() => match event {
-                Ok(event) => println!("{:<12} {}", label(&event), event.device()),
-                Err(_) => return Ok(()),
+            update = next_watch_update(&mut events) => match update {
+                Some(WatchUpdate::Event(event)) => {
+                    println!("{:<12} {}", label(&event), event.device());
+                }
+                Some(WatchUpdate::Resync(skipped)) => {
+                    eprintln!("Device watch fell behind ({skipped} events missed); refreshing the list.");
+                    for device in discovery.devices() {
+                        println!("{:<12} {device}", "current");
+                    }
+                }
+                None => return Ok(()),
             },
             result = tokio::signal::ctrl_c() => {
                 result?;
                 return Ok(());
             }
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchUpdate<T> {
+    Event(T),
+    Resync(u64),
+}
+
+async fn next_watch_update<T: Clone>(
+    events: &mut broadcast::Receiver<T>,
+) -> Option<WatchUpdate<T>> {
+    match events.recv().await {
+        Ok(event) => Some(WatchUpdate::Event(event)),
+        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+            // Subscribe at the current tail before the caller takes a fresh device snapshot.
+            // Events retained from before the snapshot may describe superseded device state.
+            *events = events.resubscribe();
+            Some(WatchUpdate::Resync(skipped))
+        }
+        Err(broadcast::error::RecvError::Closed) => None,
     }
 }
 
@@ -1221,6 +1256,25 @@ async fn announce(
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn device_watch_resyncs_after_lag_and_only_stops_when_closed() {
+        let (tx, mut events) = broadcast::channel(2);
+        for value in 1..=3 {
+            tx.send(value).unwrap();
+        }
+        assert_eq!(
+            next_watch_update(&mut events).await,
+            Some(WatchUpdate::Resync(1))
+        );
+        tx.send(4).unwrap();
+        assert_eq!(
+            next_watch_update(&mut events).await,
+            Some(WatchUpdate::Event(4))
+        );
+        drop(tx);
+        assert_eq!(next_watch_update(&mut events).await, None);
+    }
 
     #[tokio::test]
     async fn stop_marker_safely_requests_shutdown_without_opening_a_socket() -> std::io::Result<()>

@@ -86,7 +86,7 @@ mod plain;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use prolink_proto::dbserver::{
     self, Descriptor, MAX_RENDER_BATCH, MenuItem, Message, MessageKind, PORT, PORT_QUERY_PORT,
@@ -95,7 +95,7 @@ use prolink_proto::dbserver::{
 use prolink_proto::{BrowsableDeviceNumber, Slot};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, info, warn};
 
 use crate::interface::Interface;
@@ -117,6 +117,14 @@ pub const MAX_PENDING_MENUS: usize = 32;
 
 /// How much of a connection is read at once.
 const READ_CHUNK: usize = 16 * 1024;
+
+/// A DJ may leave a complete browsing session idle. Only incomplete reads
+/// and blocked writes have a deadline.
+const IO_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Enough for all decks and their port lookups, without leaving an unbounded
+/// set of detached sockets after repeated disconnects.
+const MAX_CONNECTIONS_PER_LISTENER: usize = 32;
 
 /// How to present the dbserver.
 #[derive(Clone, Debug)]
@@ -428,44 +436,69 @@ fn local_port(listener: &TcpListener) -> Result<u16> {
 /// enough to arrive in one segment; reading it at all is politeness towards a
 /// peer that expects its bytes to be consumed.
 fn spawn_port_query(listener: TcpListener, port: u16) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, peer)) = listener.accept().await else {
-                return;
-            };
-            tokio::spawn(async move {
-                let mut request = [0u8; dbserver::PORT_QUERY.len()];
-                let _ = stream.read(&mut request).await;
-                if stream
-                    .write_all(&dbserver::encode_port_reply(port))
-                    .await
-                    .is_ok()
-                {
-                    debug!(%peer, port, "told a peer where our dbserver is");
-                }
-                let _ = stream.shutdown().await;
-            });
+    spawn_connections(listener, move |mut stream, peer| async move {
+        let mut request = [0u8; dbserver::PORT_QUERY.len()];
+        let read = bounded_io(stream.read(&mut request), "reading a dbserver port query").await;
+        if matches!(read, Ok(n) if n != 0)
+            && bounded_io(
+                stream.write_all(&dbserver::encode_port_reply(port)),
+                "answering a dbserver port query",
+            )
+            .await
+            .is_ok()
+        {
+            debug!(%peer, port, "told a peer where our dbserver is");
         }
     })
 }
 
 /// Accept dbserver connections, one task each.
 fn spawn_dbserver(listener: TcpListener, shared: Arc<Shared>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let Ok((stream, peer)) = listener.accept().await else {
-                return;
-            };
-            let shared = Arc::clone(&shared);
-            tokio::spawn(async move {
-                info!(%peer, "dbserver client connected");
-                if let Err(error) = serve(stream, &shared).await {
-                    debug!(%peer, %error, "dbserver connection ended");
-                }
-                info!(%peer, "dbserver client disconnected");
-            });
+    spawn_connections(listener, move |stream, peer| {
+        let shared = Arc::clone(&shared);
+        async move {
+            info!(%peer, "dbserver client connected");
+            if let Err(error) = serve(stream, &shared).await {
+                debug!(%peer, %error, "dbserver connection ended");
+            }
+            info!(%peer, "dbserver client disconnected");
         }
     })
+}
+
+fn spawn_connections<F, Fut>(listener: TcpListener, handle: F) -> JoinHandle<()>
+where
+    F: Fn(TcpStream, SocketAddr) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    tokio::spawn(async move {
+        // Dropping the listener task drops this JoinSet, aborting accepted
+        // sessions as well as the accept loop during eject or startup failure.
+        let mut clients = JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = clients.join_next(), if !clients.is_empty() => {}
+                accepted = listener.accept() => {
+                    let Ok((stream, peer)) = accepted else { return };
+                    if clients.len() < MAX_CONNECTIONS_PER_LISTENER {
+                        clients.spawn(handle(stream, peer));
+                    } else {
+                        debug!(%peer, "dbserver listener at connection limit");
+                    }
+                }
+            }
+        }
+    })
+}
+
+async fn bounded_io<T>(
+    operation: impl Future<Output = std::io::Result<T>>,
+    context: &'static str,
+) -> Result<T> {
+    tokio::time::timeout(IO_DEADLINE, operation)
+        .await
+        .map_err(|_| Error::io(context)(std::io::ErrorKind::TimedOut.into()))?
+        .map_err(Error::io(context))
 }
 
 /// One client conversation, from the preamble to the disconnect.
@@ -478,7 +511,7 @@ async fn serve(mut stream: TcpStream, shared: &Shared) -> Result<()> {
     // The five-byte preamble, exchanged in both directions before any message.
     // A decoder that goes straight for the first magic fails on byte zero.
     while buffer.len() < PREAMBLE.len() {
-        if read_more(&mut stream, &mut buffer).await? == 0 {
+        if read_more(&mut stream, &mut buffer, true).await? == 0 {
             return Ok(());
         }
     }
@@ -489,10 +522,11 @@ async fn serve(mut stream: TcpStream, shared: &Shared) -> Result<()> {
         }));
     }
     buffer.drain(..PREAMBLE.len());
-    stream
-        .write_all(&PREAMBLE)
-        .await
-        .map_err(Error::io("answering the dbserver preamble"))?;
+    bounded_io(
+        stream.write_all(&PREAMBLE),
+        "answering the dbserver preamble",
+    )
+    .await?;
 
     let mut session = Session::default();
     let mut out = Vec::new();
@@ -526,7 +560,8 @@ async fn serve(mut stream: TcpStream, shared: &Shared) -> Result<()> {
         }
         buffer.drain(..consumed);
         flush(&mut stream, &mut out).await?;
-        if closing || read_more(&mut stream, &mut buffer).await? == 0 {
+        let partial = !buffer.is_empty();
+        if closing || read_more(&mut stream, &mut buffer, partial).await? == 0 {
             return Ok(());
         }
     }
@@ -536,26 +571,27 @@ async fn flush(stream: &mut TcpStream, out: &mut Vec<u8>) -> Result<()> {
     if out.is_empty() {
         return Ok(());
     }
-    let result = stream
-        .write_all(out)
-        .await
-        .map_err(Error::io("writing a dbserver reply"));
+    let result = bounded_io(stream.write_all(out), "writing a dbserver reply").await;
     out.clear();
     result
 }
 
 /// Append whatever arrived, returning how many bytes that was.
-async fn read_more(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> Result<usize> {
+async fn read_more(stream: &mut TcpStream, buffer: &mut Vec<u8>, partial: bool) -> Result<usize> {
     let start = buffer.len();
     buffer.resize(start + READ_CHUNK, 0);
-    let read = match stream
-        .read(buffer.get_mut(start..).unwrap_or_default())
-        .await
-    {
+    let read = stream.read(buffer.get_mut(start..).unwrap_or_default());
+    let read = if partial {
+        bounded_io(read, "finishing a dbserver request").await
+    } else {
+        read.await
+            .map_err(Error::io("reading from a dbserver client"))
+    };
+    let read = match read {
         Ok(read) => read,
         Err(error) => {
             buffer.truncate(start);
-            return Err(Error::io("reading from a dbserver client")(error));
+            return Err(error);
         }
     };
     buffer.truncate(start + read);

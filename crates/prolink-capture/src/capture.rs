@@ -28,10 +28,8 @@
 //!
 //! **pcapng timestamp units.** A pcapng timestamp is a 64-bit counter in units
 //! the *interface* declares through its `if_tsresol` option, defaulting to
-//! microseconds. `pcap-file` 2.0 hands the raw counter back as a
-//! [`Duration`] of nanoseconds regardless, so every timestamp it produces for
-//! a `tcpdump` capture is a thousand times too small — 1970-01-21 instead of
-//! 2026. The option is re-read here and the scaling redone.
+//! microseconds. The reader resolves that counter to a duration using the
+//! packet's interface, so it must not be scaled again here.
 //!
 //! # IP fragmentation is not optional
 //!
@@ -49,12 +47,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use etherparse::{IpNumber, LaxNetSlice, LaxSlicedPacket, TcpSlice, UdpSlice};
-use pcap_file::PcapError;
-use pcap_file::pcap::PcapReader;
-use pcap_file::pcapng::blocks::interface_description::{
-    InterfaceDescriptionBlock, InterfaceDescriptionOption,
-};
-use pcap_file::pcapng::{Block, PcapNgReader};
+use pcap_file::pcap::{PcapReadError, PcapReader};
+use pcap_file::pcapng::{Block, PcapNgReadError, PcapNgReader};
 
 use crate::sparse::Sparse;
 use crate::{Error, Packet, Result, Transport};
@@ -72,9 +66,6 @@ const PCAP_MAGICS: [[u8; 4]; 4] = [
 
 /// Ethernet, the only link type dissected here.
 const LINKTYPE_ETHERNET: u32 = 1;
-
-/// pcapng's default timestamp resolution when an interface declares none.
-const DEFAULT_TS_DIVISOR: u64 = 1_000_000;
 
 /// How many part-assembled datagrams to hold before dropping the stalest.
 ///
@@ -104,8 +95,6 @@ enum Source<R: Read> {
 #[derive(Clone, Copy, Debug)]
 struct Interface {
     link_type: u32,
-    /// Timestamp counter ticks per second.
-    ts_divisor: u64,
     /// Whether an unsupported link type has already been reported for it, so
     /// a capture on the wrong interface costs one error and not one per frame.
     reported: bool,
@@ -200,21 +189,20 @@ impl<R: Read> Capture<R> {
 
         let rewound = BufReader::new(Cursor::new(magic).chain(reader));
         if magic == PCAPNG_SECTION_HEADER {
-            let reader = PcapNgReader::new(rewound).map_err(convert)?;
+            let reader = PcapNgReader::new(rewound).map_err(convert_pcapng)?;
             return Ok(Self::from_source(
                 Source::PcapNg(Box::new(reader)),
                 Vec::new(),
             ));
         }
         if PCAP_MAGICS.contains(&magic) {
-            let reader = PcapReader::new(rewound).map_err(convert)?;
+            let reader = PcapReader::new(rewound).map_err(convert_pcap)?;
             let link_type = u32::from(reader.header().datalink);
             if link_type != LINKTYPE_ETHERNET {
                 return Err(Error::UnsupportedLinkType { link_type });
             }
             let interface = Interface {
                 link_type,
-                ts_divisor: DEFAULT_TS_DIVISOR,
                 reported: false,
             };
             return Ok(Self::from_source(
@@ -297,14 +285,14 @@ impl<R: Read> Iterator for Capture<R> {
                             self.index = self.index.saturating_add(1);
                             dissect(
                                 &mut self.defragmenter,
-                                &frame.data,
+                                frame.data(),
                                 0,
                                 self.index,
-                                frame.timestamp,
+                                frame.timestamp(),
                             )
                             .map(Ok)
                         }
-                        Err(error) => Some(Err(convert(error))),
+                        Err(error) => Some(Err(convert_pcap(error))),
                     }
                 }
                 Source::PcapNg(reader) => {
@@ -313,13 +301,13 @@ impl<R: Read> Iterator for Capture<R> {
                         return None;
                     };
                     match block {
-                        Ok(block) => step_pcapng(
+                        Ok((block, _)) => step_pcapng(
                             block,
                             &mut self.interfaces,
                             &mut self.defragmenter,
                             &mut self.index,
                         ),
-                        Err(error) => Some(Err(convert(error))),
+                        Err(error) => Some(Err(convert_pcapng(error))),
                     }
                 }
             };
@@ -357,7 +345,6 @@ fn step_pcapng(
         Block::InterfaceDescription(idb) => {
             interfaces.push(Interface {
                 link_type: u32::from(idb.linktype),
-                ts_divisor: timestamp_divisor(&idb),
                 reported: false,
             });
             None
@@ -382,8 +369,7 @@ fn step_pcapng(
                     link_type: interface.link_type,
                 }));
             }
-            let timestamp = rescale(epb.timestamp, interface.ts_divisor);
-            dissect(defragmenter, &epb.data, interface_id, *index, timestamp).map(Ok)
+            dissect(defragmenter, &epb.data, interface_id, *index, epb.timestamp).map(Ok)
         }
         Block::SimplePacket(spb) => {
             // A simple packet block records no interface and no time; it
@@ -400,49 +386,6 @@ fn step_pcapng(
         }
         _ => None,
     }
-}
-
-/// Ticks per second for a pcapng interface, from its `if_tsresol` option.
-///
-/// The high bit of the option selects a power of two rather than of ten. An
-/// absent option means microseconds, which is what `tcpdump` writes and
-/// therefore what every capture in this project's corpus uses.
-fn timestamp_divisor(idb: &InterfaceDescriptionBlock<'_>) -> u64 {
-    for option in &idb.options {
-        if let InterfaceDescriptionOption::IfTsResol(resolution) = *option {
-            return if resolution & 0x80 == 0 {
-                10u64
-                    .checked_pow(u32::from(resolution))
-                    .unwrap_or(DEFAULT_TS_DIVISOR)
-            } else {
-                1u64.checked_shl(u32::from(resolution & 0x7f))
-                    .unwrap_or(DEFAULT_TS_DIVISOR)
-            };
-        }
-    }
-    DEFAULT_TS_DIVISOR
-}
-
-/// Undo `pcap-file`'s assumption that a pcapng timestamp counts nanoseconds.
-///
-/// It hands the raw 64-bit counter back as `Duration::from_nanos(counter)`, so
-/// the counter is recovered from the nanoseconds and rescaled by the interface's
-/// real resolution.
-fn rescale(raw: Duration, divisor: u64) -> Duration {
-    let ticks = raw.as_nanos();
-    let divisor = u128::from(divisor);
-    let Some(seconds) = ticks.checked_div(divisor) else {
-        return Duration::ZERO;
-    };
-    let nanos = ticks
-        .checked_rem(divisor)
-        .and_then(|fraction| fraction.checked_mul(1_000_000_000))
-        .and_then(|scaled| scaled.checked_div(divisor))
-        .unwrap_or(0);
-    Duration::new(
-        u64::try_from(seconds).unwrap_or(u64::MAX),
-        u32::try_from(nanos).unwrap_or(0),
-    )
 }
 
 /// Ethernet → IPv4 → UDP or TCP, or nothing.
@@ -637,24 +580,34 @@ impl<R: Read> Iterator for UdpTo<R> {
     }
 }
 
-/// Translate the reader's errors into this crate's, keeping the one
-/// distinction that matters.
-///
-/// A file that ends part-way through a record reaches us as an
-/// `UnexpectedEof`, not as `IncompleteBuffer`: the underlying reader asks for
-/// more bytes, gets none, and reports the read rather than the parse. Both
-/// mean the same thing here and both are [`Error::Truncated`], so a corpus
-/// walker can tell a `tcpdump` that was killed from a file that is not a
-/// capture at all.
-fn convert(error: PcapError) -> Error {
+/// Both readers report a partial record or block as an unexpected EOF.
+fn convert_io(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof {
+        Error::Truncated
+    } else {
+        Error::Io(error)
+    }
+}
+
+fn convert_pcap(error: PcapReadError) -> Error {
     match error {
-        PcapError::IncompleteBuffer => Error::Truncated,
-        PcapError::IoError(inner) if inner.kind() == std::io::ErrorKind::UnexpectedEof => {
-            Error::Truncated
-        }
-        PcapError::IoError(inner) => Error::Io(inner),
-        other => Error::Malformed {
-            reason: other.to_string(),
+        PcapReadError::Io(error) => convert_io(error),
+        PcapReadError::Validation(source) => Error::Malformed {
+            reason: source.to_string(),
         },
+    }
+}
+
+fn convert_pcapng(error: PcapNgReadError) -> Error {
+    match error {
+        PcapNgReadError::Io(error) => convert_io(error),
+        PcapNgReadError::InvalidFormat(source) => Error::Malformed {
+            reason: source.to_string(),
+        },
+        other @ (PcapNgReadError::BlockConversion(_) | PcapNgReadError::StateUpdate(_)) => {
+            Error::Malformed {
+                reason: other.to_string(),
+            }
+        }
     }
 }
