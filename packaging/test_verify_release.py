@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: GPL-3.0-only
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+from verify_release import MATRIX, digest, prepare, verify_assets
+
+
+class ReleaseTests(unittest.TestCase):
+    sha = "a" * 40
+    tag = "v0.5.0"
+
+    def setUp(self):
+        staging = tempfile.TemporaryDirectory()
+        self.addCleanup(staging.cleanup)
+        saved = Path.cwd()
+        self.addCleanup(os.chdir, saved)
+        os.chdir(staging.name)
+        Path("releases").mkdir()
+        Path("releases", self.tag + ".md").write_text("Curated notes.\n")
+        self.incoming, self.outgoing = Path("incoming"), Path("outgoing")
+        for _, target, mode in MATRIX:
+            folder = self.incoming / f"prolink-{target}-{mode}-{self.sha}"
+            folder.mkdir(parents=True)
+            archive = folder / f"prolink-{target}-{mode}-{self.sha[:12]}.zip"
+            binary = "prolink.exe" if mode == "wired" else "prolink"
+            binaries = {binary: "prolink 0.5.0"}
+            if mode == "wired":
+                binaries["prolink-offline.exe"] = "prolink-offline 0.5.0"
+            with zipfile.ZipFile(archive, "w") as package:
+                for entry in (*[f"bin/{name}" for name in binaries], "LICENSE", "source/Cargo.lock", "source/vendor/a/LICENSE"):
+                    package.writestr(entry, "fixture")
+                package.writestr("BUILD.json", json.dumps({
+                    "source_commit": self.sha, "target": target, "mode": mode,
+                    "version": binaries[binary], "binaries": binaries,
+                }))
+            (folder / "SHA256SUMS").write_bytes(f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+
+    def test_exact_set_and_uploaded_digests(self):
+        prepare(self.sha, self.tag, self.incoming, self.outgoing)
+        sums = self.outgoing / "SHA256SUMS"
+        self.assertEqual(5, len(sums.read_text().splitlines()))
+        self.assertIn("Windows Arm64", (self.outgoing / "NOTES.md").read_text())
+        assets = [
+            {"name": file.name, "digest": f"sha256:{digest(file)}", "state": "uploaded"}
+            for file in [*self.outgoing.glob("*.zip"), sums]
+        ]
+        result = Path("release.json")
+        result.write_text(json.dumps({"assets": assets}))
+        verify_assets(result, sums)
+        assets[0]["state"] = "new"
+        result.write_text(json.dumps({"assets": assets}))
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            verify_assets(result, sums)
+
+    def test_refuses_non_release_tags(self):
+        for tag in ("v0.5.0-rc.1", "v0.5.0-fantuz.1", "v0.05.0", "0.5.0", "v0.5"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Invalid tag"):
+                prepare(self.sha, tag, self.incoming, self.outgoing)
+
+    def test_refuses_incomplete_matrix(self):
+        next(self.incoming.glob("*/SHA256SUMS")).unlink()
+        with self.assertRaisesRegex(ValueError, "Unexpected package files"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def test_refuses_wrong_digest(self):
+        next(self.incoming.glob("*/*.zip")).write_bytes(b"different archive")
+        with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def test_refuses_windows_bundle_without_offline_companion(self):
+        archive = next(self.incoming.glob("*windows-msvc-wired-*/*.zip"))
+        with zipfile.ZipFile(archive) as package:
+            contents = {name: package.read(name) for name in package.namelist()
+                        if name != "bin/prolink-offline.exe"}
+        with zipfile.ZipFile(archive, "w") as package:
+            for name, data in contents.items():
+                package.writestr(name, data)
+        archive.with_name("SHA256SUMS").write_bytes(
+            f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+        with self.assertRaisesRegex(ValueError, "Missing or duplicate ZIP members"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def test_refuses_wrong_build_commit_with_valid_digest(self):
+        archive = next(self.incoming.glob("*/*.zip"))
+        with zipfile.ZipFile(archive) as package:
+            contents = {name: package.read(name) for name in package.namelist()}
+        build = json.loads(contents["BUILD.json"])
+        build["source_commit"] = "b" * 40
+        contents["BUILD.json"] = json.dumps(build)
+        with zipfile.ZipFile(archive, "w") as package:
+            for name, data in contents.items():
+                package.writestr(name, data)
+        archive.with_name("SHA256SUMS").write_bytes(f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+        with self.assertRaisesRegex(ValueError, "Unexpected build identity"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+
+if __name__ == "__main__":
+    unittest.main()

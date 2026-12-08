@@ -28,14 +28,15 @@ prolink-rekordbox = { version = "0.5.0", path = "crates/prolink-rekordbox" }
 binrw = "0.15"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
-etherparse = "0.19"
+etherparse = "0.19.1"
 # Reading a plain file's tags when a player asks for them. 0.24, not 0.25:
 # 0.25.3 and 0.25.4 do not build without their default feature (compressed
 # ID3v2 frames), and that one brings flate2 and four crates more.
 lofty = { version = "0.24", default-features = false }
 network-interface = "2"
 pcap-file = "2"
-rekordcrate = { version = "0.3", default-features = false }
+# This upstream revision makes XML optional; the settings helper never uses it.
+rekordcrate = { version = "=0.3.0", git = "https://github.com/Holzhaus/rekordcrate", rev = "82a6077bda95b072186aa551af27e2135217a30d", default-features = false }
 # statvfs, for the size a served medium is announced with: safe bindings,
 # where this workspace forbids `unsafe`.
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }

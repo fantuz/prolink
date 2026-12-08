@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Verify packages from an exact native run before exposing release downloads."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+import zipfile
+
+MATRIX = (
+    ("Linux x64", "x86_64-unknown-linux-gnu", "live"),
+    ("macOS Intel", "x86_64-apple-darwin", "live"),
+    ("macOS Apple Silicon", "aarch64-apple-darwin", "live"),
+    ("Windows x64", "x86_64-pc-windows-msvc", "wired"),
+    ("Windows Arm64", "aarch64-pc-windows-msvc", "wired"),
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def prepare(sha, tag, incoming, outgoing):
+    require(re.fullmatch(r"[0-9a-f]{40}", sha), "Invalid commit SHA")
+    require(re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag), "Invalid tag")
+    folders = {f"prolink-{target}-{mode}-{sha}" for _, target, mode in MATRIX}
+    require({entry.name for entry in incoming.iterdir()} == folders, "Unexpected artifact set")
+    version = tag.removeprefix("v")
+    notes = Path("releases", f"{tag}.md").read_text(encoding="utf-8")
+    links = ["", "## Downloads", "", "| Platform | Package |", "| --- | --- |"]
+    entries = []
+    outgoing.mkdir()
+    for label, target, mode in MATRIX:
+        folder = incoming / f"prolink-{target}-{mode}-{sha}"
+        filename = f"prolink-{target}-{mode}-{sha[:12]}.zip"
+        archive = folder / filename
+        require({entry.name for entry in folder.iterdir()} == {filename, "SHA256SUMS"},
+                f"Unexpected package files: {target}")
+        line = f"{digest(archive)}  {filename}\n"
+        require((folder / "SHA256SUMS").read_bytes() == line.encode("ascii"),
+                f"Checksum mismatch: {target}")
+        binary = "prolink.exe" if mode == "wired" else "prolink"
+        binaries = {binary: f"prolink {version}"}
+        if mode == "wired":
+            binaries["prolink-offline.exe"] = f"prolink-offline {version}"
+        executable_paths = {f"bin/{name}" for name in binaries}
+        with zipfile.ZipFile(archive) as package:
+            expected = executable_paths | {"LICENSE", "BUILD.json", "source/Cargo.lock"}
+            members = package.namelist()
+            require(expected <= set(members) and len(set(members)) == len(members),
+                    f"Missing or duplicate ZIP members: {target}")
+            require(any(member.startswith("source/vendor/") for member in members),
+                    f"Missing vendored dependencies: {target}")
+            require({member for member in members if member.startswith("bin/")} == executable_paths,
+                    f"Unexpected executable in package: {target}")
+            build = json.loads(package.read("BUILD.json"))
+            require((build["source_commit"], build["target"], build["mode"],
+                     build["version"]) == (sha, target, mode, binaries[binary]),
+                    f"Unexpected build identity: {target}")
+            require(build.get("binaries") == binaries, f"Unexpected binary versions: {target}")
+        shutil.copyfile(archive, outgoing / filename)
+        entries.append(line)
+        links.append(f"| {label} | [{mode} ZIP](https://github.com/fantuz/prolink/releases/download/{tag}/{filename}) |")
+    (outgoing / "SHA256SUMS").write_bytes("".join(entries).encode("ascii"))
+    links.extend(["", f"[SHA256SUMS](https://github.com/fantuz/prolink/releases/download/{tag}/SHA256SUMS)", ""])
+    (outgoing / "NOTES.md").write_text(notes.rstrip() + "\n" + "\n".join(links), encoding="utf-8")
+
+
+def verify_assets(response, checksums):
+    expected = dict(line.split("  ")[::-1] for line in checksums.read_text().splitlines())
+    expected[checksums.name] = digest(checksums)
+    assets = json.loads(response.read_text())["assets"]
+    actual = {item["name"]: item["digest"] for item in assets if item["state"] == "uploaded"}
+    require(len(assets) == len(expected), "Wrong release asset count")
+    require(actual == {name: f"sha256:{value}" for name, value in expected.items()},
+            "Uploaded release digest mismatch")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--verify-assets":
+        verify_assets(Path(sys.argv[2]), Path(sys.argv[3]))
+    else:
+        _, sha, tag, incoming, outgoing = sys.argv
+        prepare(sha, tag, Path(incoming), Path(outgoing))

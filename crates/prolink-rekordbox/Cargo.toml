@@ -22,25 +22,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = []
 # Turn the 32 opaque bytes of `PIONEER/MYSETTING.DAT` into named options
-# (jog ring brightness, auto cue level, ...). Off by default: `rekordcrate`
-# pins `binrw` 0.14 where the rest of this workspace is on 0.15, and nothing in
-# the Pro DJ Link protocol needs the settings interpreted -- a player asks for
-# the bytes and formats them itself. See `work_log/009`.
-settings-detail = ["dep:rekordcrate", "dep:binrw-014"]
+# (jog ring brightness, auto cue level, ...). The protocol only transports the
+# bytes, so settings-detail remains opt-in and does not enable rekordcrate XML.
+settings-detail = ["dep:rekordcrate"]
 
 [dependencies]
 binrw.workspace = true
 rekordcrate = { workspace = true, optional = true }
 thiserror.workspace = true
-
-# `rekordcrate` derives its readers from binrw 0.14 and re-exports neither the
-# trait nor a from-bytes helper, so calling them needs that version's `BinRead`
-# in scope beside the workspace's 0.15. Both are already in the lock file; this
-# only names the older one. Compiled only with `settings-detail`.
-[dependencies.binrw-014]
-package = "binrw"
-version = "0.14"
-optional = true
 
 [lints]
 workspace = true
