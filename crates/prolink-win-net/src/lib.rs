@@ -81,13 +81,14 @@ pub fn restrict_udp(sock: &Socket, index: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Pin the outgoing IPv4 interface. The Windows option uses network byte order.
+/// Pin the outgoing IPv4 interface. Winsock sets it in network byte order
+/// and returns the interface index in host byte order.
 pub fn restrict_outgoing(sock: &Socket, index: u32) -> io::Result<()> {
     if index == 0 {
         return Err(io::Error::other("Missing interface index"));
     }
     put(sock, IPPROTO_IP, IP_UNICAST_IF, index.to_be())?;
-    if get(sock, IP_UNICAST_IF)? != index.to_be() {
+    if get(sock, IP_UNICAST_IF)? != index {
         return Err(io::Error::other(
             "Winsock did not confirm the outgoing interface",
         ));
