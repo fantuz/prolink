@@ -226,6 +226,11 @@ enum Command {
         /// anything but 111 no real player will ever find us.
         #[arg(long, default_value_t = 111)]
         portmap_port: u16,
+
+        /// Optional NEW path in a caller-owned private directory. Creating a
+        /// regular file there requests graceful eject, like Ctrl-C.
+        #[arg(long, value_name = "NEW_FILE")]
+        stop_file: Option<PathBuf>,
     },
 
     /// Read a rekordbox `export.pdb` and list what is on it.
@@ -384,16 +389,19 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             name,
             generation,
             portmap_port,
+            stop_file,
         } => {
-            let interface = choose_interface(cli.interface.as_deref())?;
             serve(
-                interface,
+                cli.interface.as_deref(),
                 usb.as_deref(),
                 sd.as_deref(),
                 number,
                 &name,
                 generation,
-                portmap_port,
+                ServeOptions {
+                    portmap_port,
+                    stop_file: stop_file.as_deref(),
+                },
             )
             .await
         }
@@ -546,16 +554,34 @@ async fn browse(
     Ok(())
 }
 
+struct ServeOptions<'a> {
+    portmap_port: u16,
+    stop_file: Option<&'a std::path::Path>,
+}
+
 /// Serve local media to real CDJs.
 async fn serve(
-    interface: Interface,
+    interface_name: Option<&str>,
     usb: Option<&std::path::Path>,
     sd: Option<&std::path::Path>,
     number: Option<BrowsableDeviceNumber>,
     name: &str,
     generation: u8,
-    portmap_port: u16,
+    options: ServeOptions<'_>,
 ) -> Result<(), BoxedError> {
+    let ServeOptions {
+        portmap_port,
+        stop_file,
+    } = options;
+    check_stop_file(stop_file)?;
+    #[cfg(windows)]
+    if interface_name.is_none() || usb.is_none() || sd.is_some() {
+        return Err(
+            "Experimental Windows serving requires one explicit local --usb export and --interface"
+                .into(),
+        );
+    }
+    let interface = choose_interface(interface_name)?;
     let mut media = Vec::new();
     for (path, slot) in [(usb, ServedSlot::USB), (sd, ServedSlot::SD)] {
         let Some(path) = path else { continue };
@@ -608,7 +634,10 @@ async fn serve(
     }
     println!("ctrl-c to stop");
 
-    tokio::signal::ctrl_c().await?;
+    let stop = tokio::select! {
+        stop = tokio::signal::ctrl_c() => stop,
+        stop = wait_for_stop_file(stop_file) => stop,
+    };
 
     // Not a `drop`: a deck reading from us holds a mount, and the eject is what
     // tells it to let go. Two to three seconds when something is actually
@@ -622,7 +651,45 @@ async fn serve(
             eprintln!("stopping now; a player may be left holding a stale mount");
         }
     }
+    stop?;
     Ok(())
+}
+
+fn check_stop_file(path: Option<&std::path::Path>) -> std::io::Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if !path.is_absolute() || !path.parent().is_some_and(std::path::Path::is_dir) {
+        return Err(std::io::Error::other(
+            "Provide a new, absolute --stop-file path in a private directory",
+        ));
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(std::io::Error::other(
+            "The --stop-file already exists; nothing was started",
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+async fn wait_for_stop_file(path: Option<&std::path::Path>) -> std::io::Result<()> {
+    let Some(path) = path else {
+        return std::future::pending().await;
+    };
+    loop {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => return Ok(()),
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "The stop marker was not a regular file",
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
@@ -1084,4 +1151,36 @@ async fn announce(
 
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_marker_safely_requests_shutdown_without_opening_a_socket() -> std::io::Result<()>
+    {
+        let dir = std::env::temp_dir().join(format!("prolink-stop-test-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let file = dir.join("stop");
+        let result = async {
+            check_stop_file(Some(&file))?;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), wait_for_stop_file(Some(&file)))
+                    .await
+                    .is_err()
+            );
+            std::fs::write(&file, [])?;
+            assert!(
+                check_stop_file(Some(&file)).is_err(),
+                "stale marker must not start serving"
+            );
+            tokio::time::timeout(Duration::from_millis(300), wait_for_stop_file(Some(&file)))
+                .await??;
+            Ok(())
+        }
+        .await;
+        std::fs::remove_dir_all(dir)?;
+        result
+    }
 }

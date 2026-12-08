@@ -434,6 +434,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "fs4"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
+dependencies = [
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -765,11 +775,13 @@ dependencies = [
 name = "prolink"
 version = "0.5.0"
 dependencies = [
+ "fs4",
  "lofty",
  "network-interface",
  "prolink-capture",
  "prolink-proto",
  "prolink-rekordbox",
+ "prolink-win-net",
  "rustix",
  "sha2",
  "socket2",
@@ -833,6 +845,14 @@ dependencies = [
  "binrw 0.15.2",
  "rekordcrate",
  "thiserror 2.0.19",
+]
+
+[[package]]
+name = "prolink-win-net"
+version = "0.5.0"
+dependencies = [
+ "socket2",
+ "windows-sys",
 ]
 
 [[package]]

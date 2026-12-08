@@ -18,13 +18,19 @@ prolink-rekordbox.workspace = true
 
 lofty.workspace = true
 network-interface.workspace = true
-rustix.workspace = true
 sha2.workspace = true
 socket2 = "0.6"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util", "fs"] }
 tracing.workspace = true
 unicode-normalization.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fs4 = { version = "=1.1.0", default-features = false }
+prolink-win-net = { path = "../prolink-win-net" }
 
 [lints]
 workspace = true

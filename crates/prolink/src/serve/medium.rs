@@ -207,6 +207,28 @@ impl Covers {
     }
 }
 
+// DeviceSQL references use paths relative to the selected medium. Resolve
+// them within the root even when a desktop export is incomplete.
+fn read_local_asset(root: &Path, path: &str) -> Option<Vec<u8>> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    if path.is_empty() || path.contains(['\\', ':']) {
+        return None;
+    }
+    let path = Path::new(path);
+    if path
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let candidate = root.join(path).canonicalize().ok()?;
+    if !candidate.starts_with(root) || !candidate.is_file() {
+        return None;
+    }
+    std::fs::read(candidate).ok()
+}
+
 impl Medium {
     /// Where the rekordbox database lives on every medium.
     pub const PDB_PATH: &'static str = "PIONEER/rekordbox/export.pdb";
@@ -220,6 +242,10 @@ impl Medium {
     /// folders: a CDJ would serve it from its database, and telling a player
     /// the stick has none would be a claim about it we cannot back.
     pub fn open(volume: &Path, slot: ServedSlot) -> crate::Result<Self> {
+        #[cfg(windows)]
+        prolink_win_net::require_local_export(volume).map_err(crate::Error::io(
+            "validating the local Windows export folder",
+        ))?;
         if volume.join(Self::PDB_PATH).is_file() {
             Self::from_volume(volume, slot)
         } else {
@@ -516,7 +542,7 @@ impl Medium {
         else {
             return Vec::new();
         };
-        let bytes = std::fs::read(root.join(path.trim_start_matches('/'))).unwrap_or_default();
+        let bytes = read_local_asset(root, path).unwrap_or_default();
         // A read that failed is not remembered: the file may simply not have
         // been reachable this once, and caching the emptiness would make a
         // cover that is there stay missing for the life of the medium.
@@ -602,7 +628,7 @@ impl Medium {
             if relative.is_empty() {
                 return None;
             }
-            let bytes = std::fs::read(root.join(relative.trim_start_matches('/'))).ok()?;
+            let bytes = read_local_asset(root, relative)?;
             AnlzFile::parse(&bytes).ok()
         };
         Analysis {

@@ -313,9 +313,12 @@ const UMNT_POLL: Duration = Duration::from_millis(25);
 /// A plain medium's files are also given the names a player opens them by,
 /// `?\0D <folder> <entry>` on the export's root (PLAIN-STICKS.md §7.3).
 fn graft(vfs: &Arc<RwLock<Vfs>>, medium: &Medium) -> Result<()> {
-    if medium.root().is_none() {
+    let Some(_root) = medium.root() else {
         return Ok(());
-    }
+    };
+    #[cfg(windows)]
+    prolink_win_net::require_local_export(_root)
+        .map_err(Error::io("validating the mounted Windows export folder"))?;
     let mounted = with_vfs_mut(vfs, |tree| tree.mount_medium(medium))
         .map_err(Error::io("walking a medium"))?;
     info!(
@@ -364,6 +367,18 @@ impl VirtualPlayer {
         config: VirtualPlayerConfig,
         media: impl IntoIterator<Item = Arc<Medium>>,
     ) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            if !config.interface.is_link_local() {
+                return Err(Error::io("validating the Windows serving interface")(
+                    std::io::Error::other(
+                        "Windows sharing requires a dedicated link-local IPv4 Ethernet adapter",
+                    ),
+                ));
+            }
+            prolink_win_net::require_strong_wired_host(config.interface.index)
+                .map_err(Error::io("validating the Windows serving interface"))?;
+        }
         // Empty is allowed. A host that serves whatever stick happens to be
         // plugged in has to be able to start with none, and `mount` is what
         // fills the slots afterwards -- otherwise the only way to gain a
