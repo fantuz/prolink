@@ -36,7 +36,7 @@ lofty = { version = "0.24", default-features = false }
 network-interface = "2"
 pcap-file = "2"
 # This upstream revision makes XML optional; the settings helper never uses it.
-rekordcrate = { git = "https://github.com/Holzhaus/rekordcrate", rev = "82a6077bda95b072186aa551af27e2135217a30d", default-features = false }
+rekordcrate = { version = "=0.3.0", git = "https://github.com/Holzhaus/rekordcrate", rev = "82a6077bda95b072186aa551af27e2135217a30d", default-features = false }
 # statvfs, for the size a served medium is announced with: safe bindings,
 # where this workspace forbids `unsafe`.
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
