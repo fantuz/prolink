@@ -135,29 +135,30 @@ prolink browse 169.254.244.181 --slot usb --search "gesaffelstein"
 prolink browse 169.254.244.181 --slot usb --track 366 # metadata and the path a load reads
 ```
 
-`pull-db` is passive. `browse` is not: dbserver needs a device number in 1–4, so
-it announces and contends for one first.
+`pull-db` sends file requests to the selected deck without claiming a player
+number. `browse` also announces first because dbserver requires a browsable
+player number (1–4). These are active operations, unlike `devices`.
 
 ### Serving your own media to real CDJs
 
+Use a dedicated wired Ethernet interface and a test export, not your whole
+collection. On Linux and macOS, run from the unpacked ZIP:
+
 ```sh
-sudo prolink serve --usb /Volumes/MY_STICK
-sudo prolink serve --usb /Volumes/ONE --sd /Volumes/TWO
+./bin/prolink serve --interface "<wired adapter>" --usb "/path/to/export"
 ```
 
-**`sudo` is not optional.** The portmapper needs UDP/111, which is privileged,
-and a deck with nothing there retries `GETPORT` once a second for ever rather
-than falling back to the well-known ports. On Linux you can instead set
-`net.ipv4.ip_unprivileged_port_start=111`; macOS has no equivalent. If the port
-cannot be taken, `serve` says so rather than starting something unreachable.
-[`docs/TESTING.md`](docs/TESTING.md) has an `install.sh` and a scoped sudoers
-rule so it stops asking for a password.
+For Windows, use the [Windows wired LINK instructions](#windows-wired-link)
+and a classic Device Library export. Real decks require the helper to bind
+UDP 111 and TCP 12523. If a port is busy or not available to the user running
+the helper, sharing cannot become ready. Do not elevate the whole Recordbox
+app or change global firewall or port policy to get around a bind error.
 
-A second USB stick presented with `--sd` appears to a CDJ as an SD card, which is
+On Linux and macOS, a second USB stick presented with `--sd` appears to a CDJ as an SD card, which is
 exactly what it expects to see. Both media are served over one dbserver
 connection and told apart by the slot byte in each request.
 
-A stick with no `PIONEER/rekordbox/export.pdb` is served by its folders, the
+On Linux and macOS, a stick with no `PIONEER/rekordbox/export.pdb` is served by its folders, the
 way a CDJ serves a stick rekordbox never saw: a player's LINK shows one
 category, FOLDER, and a file's tags are read when a player first asks about
 it. What a player is told is in
@@ -290,7 +291,7 @@ the wrong call:
 ## Testing
 
 ```sh
-cargo test --workspace                                   # 805 tests, no hardware needed
+cargo test --workspace                                   # automated tests; no physical deck needed
 PROLINK_CAPTURES=/other/captures cargo test --workspace   # ...against a different corpus
 ```
 
