@@ -34,7 +34,7 @@ class ReleaseTests(unittest.TestCase):
                     "source_commit": self.sha, "target": target, "mode": mode,
                     "version": f"{binary.removesuffix('.exe')} 0.5.0",
                 }))
-            (folder / "SHA256SUMS").write_text(f"{digest(archive)}  {archive.name}\n")
+            (folder / "SHA256SUMS").write_bytes(f"{digest(archive)}  {archive.name}\n".encode("ascii"))
 
     def test_exact_set_and_uploaded_digests(self):
         prepare(self.sha, self.tag, self.incoming, self.outgoing)
@@ -73,7 +73,7 @@ class ReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(archive, "w") as package:
             for name, data in contents.items():
                 package.writestr(name, data)
-        archive.with_name("SHA256SUMS").write_text(f"{digest(archive)}  {archive.name}\n")
+        archive.with_name("SHA256SUMS").write_bytes(f"{digest(archive)}  {archive.name}\n".encode("ascii"))
         with self.assertRaisesRegex(ValueError, "Unexpected build identity"):
             prepare(self.sha, self.tag, self.incoming, self.outgoing)
 
