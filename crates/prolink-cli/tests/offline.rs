@@ -94,6 +94,6 @@ fn valid_empty_device_library_works_on_a_unicode_path() -> std::io::Result<()> {
     let summary = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{summary}");
     assert!(summary.contains("0 tracks") && summary.contains("0 playlists"));
-    assert!(result.stdout.is_empty());
+    assert_eq!(result.stdout.as_slice(), b"");
     Ok(())
 }
