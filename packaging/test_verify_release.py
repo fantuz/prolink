@@ -33,6 +33,8 @@ class ReleaseTests(unittest.TestCase):
             with zipfile.ZipFile(archive, "w") as package:
                 for entry in (*[f"bin/{name}" for name in binaries], "LICENSE", "source/Cargo.lock", "source/vendor/a/LICENSE"):
                     package.writestr(entry, "fixture")
+                package.writestr("source/VERSION", "0.5.0\n")
+                package.writestr(f"source/releases/{self.tag}.md", "Curated notes.\r\n")
                 package.writestr("BUILD.json", json.dumps({
                     "source_commit": self.sha, "target": target, "mode": mode,
                     "version": binaries[binary], "binaries": binaries,
@@ -82,6 +84,32 @@ class ReleaseTests(unittest.TestCase):
         archive.with_name("SHA256SUMS").write_bytes(
             f"{digest(archive)}  {archive.name}\n".encode("ascii"))
         with self.assertRaisesRegex(ValueError, "Missing or duplicate ZIP members"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def rewrite_bundle_entry(self, name, value):
+        archive = next(self.incoming.glob("*/*.zip"))
+        with zipfile.ZipFile(archive) as package:
+            contents = {entry: package.read(entry) for entry in package.namelist()}
+        contents[name] = value
+        with zipfile.ZipFile(archive, "w") as package:
+            for entry, data in contents.items():
+                package.writestr(entry, data)
+        archive.with_name("SHA256SUMS").write_bytes(
+            f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+
+    def test_refuses_inconsistent_bundled_version_with_valid_digest(self):
+        self.rewrite_bundle_entry("source/VERSION", "0.5.1\n")
+        with self.assertRaisesRegex(ValueError, "Unexpected bundled VERSION"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def test_refuses_inconsistent_bundled_notes_with_valid_digest(self):
+        self.rewrite_bundle_entry(f"source/releases/{self.tag}.md", "Older notes.\n")
+        with self.assertRaisesRegex(ValueError, "Unexpected bundled release notes"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def test_refuses_empty_curated_notes(self):
+        Path("releases", f"{self.tag}.md").write_text(" \n")
+        with self.assertRaisesRegex(ValueError, "Missing curated release notes"):
             prepare(self.sha, self.tag, self.incoming, self.outgoing)
 
     def test_refuses_wrong_build_commit_with_valid_digest(self):

@@ -27,7 +27,7 @@ TARGETS = {
     "aarch64-pc-windows-msvc": "wired",
 }
 SOURCE_PATHS = (
-    "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "CHANGELOG.md",
+    "Cargo.toml", "Cargo.lock", "VERSION", "LICENSE", "README.md", "CHANGELOG.md", "releases",
     "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml",
     "crates", "packaging", ".github/workflows/package-cli.yml",
     "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md",
@@ -131,7 +131,7 @@ def add_file(zip_file, path: Path, name: str, *, executable: bool = False):
 def check_archive(path: Path, stage: Path, binaries: list[tuple[Path, bool]], *, wired: bool):
     with zipfile.ZipFile(path) as package:
         entries = {"bin/" + exe.name for exe, _ in binaries}
-        expected = entries | {"LICENSE", "BUILD.json", "source/Cargo.lock",
+        expected = entries | {"LICENSE", "BUILD.json", "source/Cargo.lock", "source/VERSION",
                               "source/.cargo/config.toml", "source/packaging/package_cli.py"}
         names = package.namelist()
         if (not expected.issubset(names) or {name for name in names if name.startswith("bin/")} != entries
@@ -157,6 +157,10 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
         source = stage / "source"
         source.mkdir()
         stage_source(repo, commit, source)
+        release_version = (source / "VERSION").read_text(encoding="ascii").strip()
+        workspace_version = tomllib.loads((source / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"]
+        if release_version != workspace_version:
+            raise ValueError("VERSION does not match the Cargo workspace version")
         version_pin = tomllib.loads((source / "rust-toolchain.toml").read_text("utf-8"))["toolchain"]["channel"]
         if not re.fullmatch(r"\d+\.\d+\.\d+", version_pin):
             raise ValueError("Packaging requires a pinned numeric Rust toolchain")
@@ -195,6 +199,8 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
             smoke_dir = stage / ("built-" + stem)
             smoke_dir.mkdir()
             versions[exe.name] = smoke(exe, smoke_dir, offline=offline, wired=wired and not offline)
+            if versions[exe.name] != f"{stem} {release_version}":
+                raise ValueError(f"Packaged {stem} does not match VERSION: {versions[exe.name]!r}")
             rebuild.append([*cargo, *build_args])
             binaries.append((exe, offline))
         version = next(iter(versions.values()))
