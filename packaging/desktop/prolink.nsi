@@ -24,14 +24,30 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
+; Keep these statuses in sync with package_desktop.py. Silent qualification
+; reports the specific guard rather than a generic NSIS failure.
+!macro FailSetup code message
+  MessageBox MB_OK|MB_ICONSTOP "${message}" /SD IDOK
+  SetErrorLevel ${code}
+  Quit
+!macroend
+
 !macro RejectReparse path
-  System::Call 'kernel32::GetFileAttributesW(w "${path}") i .r3'
-  ${If} $3 != -1
+  ; INVALID_FILE_ATTRIBUTES is a 32-bit sentinel, so compare numerically
+  ; and consult the last error before treating a missing path as harmless.
+  ; File/path-not-found are normal for new installs; access denied is not.
+  StrCpy $3 -1
+  System::Call 'kernel32::GetFileAttributesW(w"${path}")i.r3?e'
+  Pop $4
+  ${If} $3 = -1
+    ${If} $4 <> 2
+    ${AndIf} $4 <> 3
+      !insertmacro FailSetup 21 "Cannot inspect the Prolink Desktop installation path (Windows error $4): ${path}"
+    ${EndIf}
+  ${Else}
     IntOp $3 $3 & 0x400
-    ${If} $3 != 0
-      MessageBox MB_OK|MB_ICONSTOP "This Prolink Desktop install path contains a link or junction. Choose a Windows profile without a redirected app directory." /SD IDOK
-      SetErrorLevel 1
-      Quit
+    ${If} $3 <> 0
+      !insertmacro FailSetup 22 "This Prolink Desktop installation path contains a link or junction: ${path}"
     ${EndIf}
   ${EndIf}
 !macroend
@@ -50,31 +66,31 @@ Function .onInit
   ; Intentionally discard NSIS's /D option. This package installs only here,
   ; so install/uninstall cannot be pointed at a library or unrelated program.
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Prolink Desktop"
+  ; Use the same stack/pointer convention as NSIS Include/x64.nsh.
   ; GetNativeSystemInfo can describe emulation instead of native ARM64.
-  ; USHORT outputs occupy the low 16 bits of zero-initialized pointer data.
+  ; The native USHORT is written into zero-initialized 32-bit storage.
   StrCpy $1 0
   StrCpy $2 0
-  System::Call 'kernel32::IsWow64Process2(p -1, *i 0, *i 0 .r1) i .r2'
-  ${If} $2 == 0
-  ${OrIf} $1 != ${NATIVE_ARCH}
-    MessageBox MB_OK|MB_ICONSTOP "This installer is for a different Windows architecture." /SD IDOK
-    SetErrorLevel 1
-    Quit
+  System::Call kernel32::GetCurrentProcess()p.s
+  System::Call kernel32::IsWow64Process2(ps,*i,*i0s)i.r2
+  Pop $1
+  ${If} $2 = 0
+    !insertmacro FailSetup 20 "Setup could not determine the native Windows architecture."
+  ${EndIf}
+  ${If} $1 <> ${NATIVE_ARCH}
+    !insertmacro FailSetup 20 "This installer is for a different Windows architecture (native machine $1; expected ${NATIVE_ARCH})."
   ${EndIf}
   !insertmacro CheckOwnedPaths
   IfFileExists "$INSTDIR\*.*" 0 checkDone
   IfFileExists "$INSTDIR\Uninstall.exe" checkDone 0
-  MessageBox MB_OK|MB_ICONSTOP "The Prolink Desktop directory already exists but has no Prolink uninstaller. Move your files out of that directory before installing." /SD IDOK
-  SetErrorLevel 1
-  Quit
+  !insertmacro FailSetup 23 "The Prolink Desktop directory already exists but has no Prolink uninstaller. Move your files out of that directory before installing."
 checkDone:
 FunctionEnd
 
 Function un.onInit
   SetShellVarContext current
   StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\Prolink Desktop" locationOk
-  SetErrorLevel 1
-  Quit
+  !insertmacro FailSetup 24 "The Prolink Desktop uninstaller is outside the expected per-user location."
 locationOk:
   !insertmacro CheckOwnedPaths
 FunctionEnd
@@ -99,8 +115,7 @@ Section "Prolink Desktop"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   IfErrors installError installDone
 installError:
-  SetErrorLevel 1
-  Abort "Unable to install. Close Prolink Desktop and try again."
+  !insertmacro FailSetup 25 "Unable to write the per-user installation. Close Prolink Desktop and try again."
 installDone:
 SectionEnd
 
@@ -118,7 +133,6 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Goto uninstallDone
 uninstallError:
-  SetErrorLevel 1
-  Abort "Unable to uninstall. Close Prolink Desktop and try again."
+  !insertmacro FailSetup 26 "Unable to remove packaged files. Close Prolink Desktop and try again."
 uninstallDone:
 SectionEnd

@@ -9,7 +9,7 @@ import zipfile
 
 from package_desktop import (
     MAC_SMOKE_RESULT, asset_name, bundle_tree, digest, finder_smoke, get_helpers,
-    windows_machine, write_windows_includes,
+    windows_machine, windows_setup_step, write_windows_includes,
 )
 
 
@@ -88,6 +88,17 @@ class PackageDesktopTest(unittest.TestCase):
         (payload / "a$R0").touch()
         with self.assertRaisesRegex(ValueError, "installer member"):
             write_windows_includes(payload, self.base)
+
+    def test_silent_native_failure_names_the_installer_guard(self):
+        with patch("package_desktop.subprocess.run") as setup:
+            setup.return_value.returncode = 21
+            with self.assertRaisesRegex(RuntimeError, "clean install.*got 21.*inspect"):
+                windows_setup_step(["fixture.exe", "/S"], "clean install")
+            setup.return_value.returncode = 22
+            windows_setup_step(["fixture.exe", "/S"], "junction refusal", expected_code=22)
+            setup.return_value.returncode = 0
+            with self.assertRaisesRegex(RuntimeError, "junction refusal.*expected exit 22, got 0"):
+                windows_setup_step(["fixture.exe", "/S"], "junction refusal", expected_code=22)
 
     def test_native_payload_machine_signature(self):
         target = self.base / "sample.exe"

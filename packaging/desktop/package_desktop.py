@@ -263,6 +263,26 @@ def check_helper_bytes(directory, helpers):
         raise ValueError(f"Bundled helper hashes differ from the CLI package: {directory}")
 
 
+WINDOWS_INSTALL_ERRORS = {
+    20: "native architecture detection failed or target does not match",
+    21: "could not inspect an installation path",
+    22: "installation path contains a link or junction",
+    23: "existing install directory is not owned by Prolink Desktop",
+    24: "uninstaller is outside the fixed per-user directory",
+    25: "failed to write the per-user installation",
+    26: "could not remove packaged files",
+}
+
+
+def windows_setup_step(command, phase, expected_code=0):
+    result = subprocess.run(command, check=False, timeout=120)
+    if result.returncode != expected_code:
+        detail = WINDOWS_INSTALL_ERRORS.get(result.returncode, "NSIS reported no further detail")
+        raise RuntimeError(
+            f"Windows {phase}: expected exit {expected_code}, got {result.returncode}: {detail}"
+        )
+
+
 def windows_installer(stage, frozen, release, helpers, version, target, compiler):
     import winreg
 
@@ -309,12 +329,12 @@ def windows_installer(stage, frozen, release, helpers, version, target, compiler
             return winreg.QueryValueEx(key, "DisplayVersion")[0]
 
     try:
-        run(old_setup, "/S", timeout=120)
+        windows_setup_step([str(old_setup), "/S"], "clean install of upgrade fixture")
         if edition() != previous or not shortcut.is_file():
             raise ValueError("Previous-version setup failed")
         smoke(install / f"{APP_NAME}.exe")
         foreign.write_text("leave me in place", encoding="utf-8")
-        subprocess.run(f'"{release}" /S /D={wrong_directory}', check=True, timeout=120)
+        windows_setup_step(f'"{release}" /S /D={wrong_directory}', "upgrade")
         if edition() != version or set(wrong_directory.iterdir()) != {wrong_sentinel}:
             raise ValueError("Upgrade failed or attempted to honor a custom directory")
         check_helper_bytes(install / "_internal" / "helpers", helpers)
@@ -323,7 +343,7 @@ def windows_installer(stage, frozen, release, helpers, version, target, compiler
         # so the real installed uninstaller can delete itself.
         uninstall_copy = stage / "TestUninstall.exe"
         shutil.copy2(install / "Uninstall.exe", uninstall_copy)
-        subprocess.run(f'"{uninstall_copy}" /S _?={install}', check=True, timeout=120)
+        windows_setup_step(f'"{uninstall_copy}" /S _?={install}', "uninstall")
         if shortcut.exists() or {p.name for p in install.iterdir()} != {foreign.name}:
             raise ValueError("Uninstall left packaged files or touched local user data")
         if foreign.read_text(encoding="utf-8") != "leave me in place":
@@ -334,10 +354,32 @@ def windows_installer(stage, frozen, release, helpers, version, target, compiler
             pass
         else:
             raise ValueError("Uninstall left a per-user registration")
+        # Native negative control: the fixed profile path must not redirect
+        # setup to a different directory. mklink /J is scoped to our clean CI
+        # profile and both endpoints are synthetic; no administrator needed.
+        foreign.unlink()
+        install.rmdir()
+        redirected = stage / "junction target"
+        redirected.mkdir()
+        sentinel = redirected / "keep.txt"
+        sentinel.write_text("preserve redirected data", encoding="utf-8")
+        cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        run(cmd, "/d", "/c", "mklink", "/J", install, redirected, timeout=20)
+        try:
+            if not install.is_junction():
+                raise ValueError("The qualification fixture must be a directory junction")
+            windows_setup_step([str(release), "/S"], "junction refusal", expected_code=22)
+            if (set(redirected.iterdir()) != {sentinel} or
+                    sentinel.read_text(encoding="utf-8") != "preserve redirected data"):
+                raise ValueError("Setup modified the rejected junction target")
+        finally:
+            # On Windows rmdir removes the junction entry, not its contents.
+            if install.is_junction():
+                install.rmdir()
     finally:
-        if foreign.is_file():
+        if not install.is_junction() and foreign.is_file():
             foreign.unlink()
-        if install.is_dir() and not any(install.iterdir()):
+        if not install.is_junction() and install.is_dir() and not any(install.iterdir()):
             install.rmdir()
 
 
