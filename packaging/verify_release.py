@@ -40,6 +40,7 @@ def prepare(sha, tag, incoming, outgoing):
     bundled_notes = f"source/{notes_path.as_posix()}"
     links = ["", "## Downloads", "", "| Platform | Package |", "| --- | --- |"]
     entries = []
+    packages = []
     outgoing.mkdir()
     for label, target, mode in MATRIX:
         folder = incoming / f"prolink-{target}-{mode}-{sha}"
@@ -47,7 +48,8 @@ def prepare(sha, tag, incoming, outgoing):
         archive = folder / filename
         require({entry.name for entry in folder.iterdir()} == {filename, "SHA256SUMS"},
                 f"Unexpected package files: {target}")
-        line = f"{digest(archive)}  {filename}\n"
+        sha256 = digest(archive)
+        line = f"{sha256}  {filename}\n"
         require((folder / "SHA256SUMS").read_bytes() == line.encode("ascii"),
                 f"Checksum mismatch: {target}")
         binary = "prolink.exe" if mode == "wired" else "prolink"
@@ -77,9 +79,32 @@ def prepare(sha, tag, incoming, outgoing):
             require(build.get("binaries") == binaries, f"Unexpected binary versions: {target}")
         shutil.copyfile(archive, outgoing / filename)
         entries.append(line)
-        links.append(f"| {label} | [{mode} ZIP](https://github.com/fantuz/prolink/releases/download/{tag}/{filename}) |")
+        url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{filename}"
+        packages.append({
+            "platform": label,
+            "target": target,
+            "mode": mode,
+            "asset": filename,
+            "url": url,
+            "sha256": sha256,
+            "size_bytes": (outgoing / filename).stat().st_size,
+            "binaries": binaries,
+        })
+        links.append(f"| {label} | [{mode} ZIP]({url}) |")
+    manifest = outgoing / "release-manifest.json"
+    manifest.write_text(json.dumps({
+        "schema_version": 1,
+        "tag": tag,
+        "version": version,
+        "source_commit": sha,
+        "packages": packages,
+    }, indent=2) + "\n", encoding="utf-8")
+    entries.append(f"{digest(manifest)}  {manifest.name}\n")
     (outgoing / "SHA256SUMS").write_bytes("".join(entries).encode("ascii"))
-    links.extend(["", f"[SHA256SUMS](https://github.com/fantuz/prolink/releases/download/{tag}/SHA256SUMS)", ""])
+    release_url = f"https://github.com/fantuz/prolink/releases/download/{tag}"
+    links.extend(["",
+                  f"[SHA256SUMS]({release_url}/SHA256SUMS) · "
+                  f"[Release manifest (JSON)]({release_url}/{manifest.name})", ""])
     (outgoing / "NOTES.md").write_text(notes.rstrip() + "\n" + "\n".join(links), encoding="utf-8")
 
 

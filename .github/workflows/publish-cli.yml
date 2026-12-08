@@ -87,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
-          gh release create "$RELEASE_TAG" outgoing/*.zip outgoing/SHA256SUMS \
+          gh release create "$RELEASE_TAG" outgoing/*.zip outgoing/SHA256SUMS outgoing/release-manifest.json \
             --target "$RELEASE_SHA" --notes-file outgoing/NOTES.md \
             --title "prolink $RELEASE_TAG" --draft
           gh api "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$RELEASE_TAG\" and .draft == true)" > staged.json

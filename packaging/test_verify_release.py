@@ -44,11 +44,27 @@ class ReleaseTests(unittest.TestCase):
     def test_exact_set_and_uploaded_digests(self):
         prepare(self.sha, self.tag, self.incoming, self.outgoing)
         sums = self.outgoing / "SHA256SUMS"
-        self.assertEqual(5, len(sums.read_text().splitlines()))
-        self.assertIn("Windows Arm64", (self.outgoing / "NOTES.md").read_text())
+        manifest = self.outgoing / "release-manifest.json"
+        self.assertEqual(6, len(sums.read_text().splitlines()))
+        notes = (self.outgoing / "NOTES.md").read_text()
+        self.assertIn("Windows Arm64", notes)
+        self.assertIn(f"/{self.tag}/{manifest.name}", notes)
+        data = json.loads(manifest.read_text())
+        self.assertEqual((1, self.tag, "0.5.0", self.sha),
+                         (data["schema_version"], data["tag"], data["version"], data["source_commit"]))
+        self.assertEqual({target for _, target, _ in MATRIX},
+                         {package["target"] for package in data["packages"]})
+        self.assertEqual(5, len(data["packages"]))
+        for package in data["packages"]:
+            asset = self.outgoing / package["asset"]
+            self.assertEqual((digest(asset), asset.stat().st_size),
+                             (package["sha256"], package["size_bytes"]))
+            self.assertIn(package["url"], notes)
+            self.assertEqual(package["mode"] == "wired", "prolink-offline.exe" in package["binaries"])
+        self.assertIn(f"{digest(manifest)}  {manifest.name}", sums.read_text())
         assets = [
             {"name": file.name, "digest": f"sha256:{digest(file)}", "state": "uploaded"}
-            for file in [*self.outgoing.glob("*.zip"), sums]
+            for file in [*self.outgoing.glob("*.zip"), manifest, sums]
         ]
         result = Path("release.json")
         result.write_text(json.dumps({"assets": assets}))
