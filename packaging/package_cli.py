@@ -23,8 +23,8 @@ TARGETS = {
     "aarch64-unknown-linux-gnu": "live",
     "x86_64-apple-darwin": "live",
     "aarch64-apple-darwin": "live",
-    "x86_64-pc-windows-msvc": "offline",
-    "aarch64-pc-windows-msvc": "offline",
+    "x86_64-pc-windows-msvc": "wired",
+    "aarch64-pc-windows-msvc": "wired",
 }
 SOURCE_PATHS = (
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "CHANGELOG.md",
@@ -70,7 +70,7 @@ def stage_source(repo: Path, commit: str, source: Path):
                 raise ValueError(f"Unexpected Git archive entry: {member.name}")
 
 
-def smoke(exe: Path, stage: Path, *, offline: bool):
+def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     version = run([exe, "--version"], stage, capture=True).decode().strip()
     if not re.fullmatch(r"prolink(?:-offline)? \S+", version):
         raise ValueError(f"Unrecognized executable version: {version!r}")
@@ -82,6 +82,21 @@ def smoke(exe: Path, stage: Path, *, offline: bool):
         raise ValueError("Windows offline artifact exposes live network operations")
     if not offline and not {"devices", "serve"} <= commands:
         raise ValueError("Live artifact lacks device discovery or serving help")
+    if wired:
+        if not {"interfaces", "devices", "serve"} <= commands or commands & {
+            "status", "announce", "media", "rpcinfo", "browse", "pull-db",
+        }:
+            raise ValueError("Windows wired CLI exposes the wrong network commands")
+        # All these invocations must fail before opening a socket.
+        for argv, marker in (
+            (["devices"], b"--interface"),
+            (["--interface", "__prolink_nonexistent_adapter__", "devices"], b"No eligible"),
+            (["serve", "--usb", "missing"], b"--interface"),
+            (["rpcinfo", "127.0.0.1"], b"Windows LINK supports"),
+        ):
+            failure = subprocess.run([exe, *argv], cwd=stage, capture_output=True, timeout=10)
+            if failure.returncode != 1 or marker not in failure.stderr:
+                raise ValueError(f"Windows wired CLI did not reject {argv!r}: {failure.stderr!r}")
     fixture = stage / "smoke.pcap"
     # Empty synthetic Ethernet capture (pcap v2.4), no socket, driver or CDJ.
     fixture.write_bytes(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
@@ -113,23 +128,27 @@ def add_file(zip_file, path: Path, name: str, *, executable: bool = False):
         shutil.copyfileobj(src, dst)
 
 
-def check_archive(path: Path, stage: Path, exe: Path, *, offline: bool):
+def check_archive(path: Path, stage: Path, binaries: list[tuple[Path, bool]], *, wired: bool):
     with zipfile.ZipFile(path) as package:
-        expected = {"bin/" + exe.name, "LICENSE", "BUILD.json", "source/Cargo.lock",
-                    "source/.cargo/config.toml", "source/packaging/package_cli.py"}
-        if not expected.issubset(package.namelist()) or package.testzip() is not None:
+        entries = {"bin/" + exe.name for exe, _ in binaries}
+        expected = entries | {"LICENSE", "BUILD.json", "source/Cargo.lock",
+                              "source/.cargo/config.toml", "source/packaging/package_cli.py"}
+        names = package.namelist()
+        if (not expected.issubset(names) or {name for name in names if name.startswith("bin/")} != entries
+                or len(names) != len(set(names)) or package.testzip() is not None):
             raise ValueError("Artifact contents or CRC verification failed")
-        smoke_dir = stage / "extracted"
-        smoke_dir.mkdir()
-        copy = smoke_dir / exe.name
-        copy.write_bytes(package.read("bin/" + exe.name))
-        copy.chmod(0o755)
-        smoke(copy, smoke_dir, offline=offline)
+        for exe, offline in binaries:
+            smoke_dir = stage / ("extracted-" + exe.stem)
+            smoke_dir.mkdir()
+            copy = smoke_dir / exe.name
+            copy.write_bytes(package.read("bin/" + exe.name))
+            copy.chmod(0o755)
+            smoke(copy, smoke_dir, offline=offline, wired=wired and not offline)
 
 
 def build(repo: Path, target: str, mode: str, out: Path, install: bool):
     if TARGETS[target] != mode:
-        raise ValueError("Windows is offline-only; Linux and macOS use the live baseline")
+        raise ValueError("Windows uses the wired bundle; Linux and macOS use the live bundle")
     commit = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], repo,
                  capture=True).decode().strip()
     out.mkdir(parents=True, exist_ok=True)
@@ -162,31 +181,42 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
             raise ValueError("Corresponding source must use a relocatable vendor directory")
         args = ["--locked", "--offline", "--target", target, "-p", "prolink-cli"]
         run([*cargo, "test", *args, "--no-default-features", "--test", "offline"], source, env=env)
-        offline = mode == "offline"
-        stem = "prolink-offline" if offline else "prolink"
-        build_args = ["build", *args, "--release", "--bin", stem]
-        if offline:
-            build_args.append("--no-default-features")
-        run([*cargo, *build_args], source, env=env)
-        exe = stage / "target" / target / "release" / (stem + (".exe" if offline else ""))
-        version = smoke(exe, stage, offline=offline)
+        wired = mode == "wired"
+        stems = (("prolink", False), ("prolink-offline", True)) if wired else (("prolink", False),)
+        binaries = []
+        versions = {}
+        rebuild = []
+        for stem, offline in stems:
+            build_args = ["build", *args, "--release", "--bin", stem]
+            if offline:
+                build_args.append("--no-default-features")
+            run([*cargo, *build_args], source, env=env)
+            exe = stage / "target" / target / "release" / (stem + (".exe" if wired else ""))
+            smoke_dir = stage / ("built-" + stem)
+            smoke_dir.mkdir()
+            versions[exe.name] = smoke(exe, smoke_dir, offline=offline, wired=wired and not offline)
+            rebuild.append([*cargo, *build_args])
+            binaries.append((exe, offline))
+        version = next(iter(versions.values()))
         build_info = stage / "BUILD.json"
         build_info.write_text(json.dumps({
             "source_commit": commit, "target": target, "mode": mode, "version": version,
-            "rustc": compiler, "rebuild_argv_in_source": [*cargo, *build_args],
+            "rustc": compiler, "rebuild_argv_in_source": rebuild[0],
+            "rebuild_commands": rebuild, "binaries": versions,
             "offline_tests": [*cargo, "test", *args, "--no-default-features", "--test", "offline"],
         }, indent=2) + "\n", encoding="utf-8")
         label = f"prolink-{target}-{mode}-{commit[:12]}.zip"
         archive = stage / label
         with zipfile.ZipFile(archive, "w") as zip_file:
-            add_file(zip_file, exe, "bin/" + exe.name, executable=True)
+            for exe, _ in binaries:
+                add_file(zip_file, exe, "bin/" + exe.name, executable=True)
             add_file(zip_file, source / "LICENSE", "LICENSE")
             add_file(zip_file, build_info, "BUILD.json")
             for path in sorted(source.rglob("*")):
                 if path.is_file() or path.is_symlink():
                     add_file(zip_file, path, "source/" + path.relative_to(source).as_posix(),
                              executable=(os.name != "nt" and bool(path.stat().st_mode & 0o111)))
-        check_archive(archive, stage, exe, offline=offline)
+        check_archive(archive, stage, binaries, wired=wired)
         with archive.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
         shutil.copyfile(archive, out / label)
@@ -197,7 +227,7 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS, required=True)
-    parser.add_argument("--mode", choices=("live", "offline"), required=True)
+    parser.add_argument("--mode", choices=("live", "wired"), required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--install-toolchain", action="store_true")
     args = parser.parse_args()

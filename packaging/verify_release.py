@@ -13,8 +13,8 @@ MATRIX = (
     ("Linux x64", "x86_64-unknown-linux-gnu", "live"),
     ("macOS Intel", "x86_64-apple-darwin", "live"),
     ("macOS Apple Silicon", "aarch64-apple-darwin", "live"),
-    ("Windows x64", "x86_64-pc-windows-msvc", "offline"),
-    ("Windows Arm64", "aarch64-pc-windows-msvc", "offline"),
+    ("Windows x64", "x86_64-pc-windows-msvc", "wired"),
+    ("Windows Arm64", "aarch64-pc-windows-msvc", "wired"),
 )
 
 
@@ -47,20 +47,25 @@ def prepare(sha, tag, incoming, outgoing):
         line = f"{digest(archive)}  {filename}\n"
         require((folder / "SHA256SUMS").read_bytes() == line.encode("ascii"),
                 f"Checksum mismatch: {target}")
-        binary = "prolink-offline.exe" if mode == "offline" else "prolink"
+        binary = "prolink.exe" if mode == "wired" else "prolink"
+        binaries = {binary: f"prolink {version}"}
+        if mode == "wired":
+            binaries["prolink-offline.exe"] = f"prolink-offline {version}"
+        executable_paths = {f"bin/{name}" for name in binaries}
         with zipfile.ZipFile(archive) as package:
-            expected = {f"bin/{binary}", "LICENSE", "BUILD.json", "source/Cargo.lock"}
+            expected = executable_paths | {"LICENSE", "BUILD.json", "source/Cargo.lock"}
             members = package.namelist()
             require(expected <= set(members) and len(set(members)) == len(members),
                     f"Missing or duplicate ZIP members: {target}")
             require(any(member.startswith("source/vendor/") for member in members),
                     f"Missing vendored dependencies: {target}")
-            require({member for member in members if member.startswith("bin/")} == {f"bin/{binary}"},
+            require({member for member in members if member.startswith("bin/")} == executable_paths,
                     f"Unexpected executable in package: {target}")
             build = json.loads(package.read("BUILD.json"))
             require((build["source_commit"], build["target"], build["mode"],
-                     build["version"]) == (sha, target, mode, f"{binary.removesuffix('.exe')} {version}"),
+                     build["version"]) == (sha, target, mode, binaries[binary]),
                     f"Unexpected build identity: {target}")
+            require(build.get("binaries") == binaries, f"Unexpected binary versions: {target}")
         shutil.copyfile(archive, outgoing / filename)
         entries.append(line)
         links.append(f"| {label} | [{mode} ZIP](https://github.com/fantuz/prolink/releases/download/{tag}/{filename}) |")

@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
   <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
-  <a href="#offline"><img src="https://img.shields.io/badge/Windows-offline%20CLI-8250df" alt="Windows offline CLI" height="20"></a>
+  <a href="#offline"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
@@ -167,9 +167,27 @@ FAQ](https://rekordbox.com/en/support/faq/onelibrary-7/).
 
 For real players, use the [deck qualification procedure](docs/DECK-QUALIFICATION.md)
 to compare browse, load and seek timings on a disposable export. The report
-helper records observations without opening sockets. Windows downloads contain
-only the offline CLI.
+helper records observations without opening sockets. Windows downloads include
+a wired CLI and a separate file-only CLI.
 
+
+### Windows wired LINK
+
+Use a dedicated Ethernet switch with no uplink. These commands do not choose a
+default adapter; copy the exact eligible name shown by `interfaces`.
+
+```powershell
+.\prolink.exe interfaces
+.\prolink.exe --interface 'Ethernet' devices
+.\prolink.exe --interface 'Ethernet' serve --usb 'E:/'
+```
+
+The selected physical adapter must have a link-local IPv4 address
+(`169.254.x.x/16`). Sharing requires a local classic Device Library export.
+The command does not change Windows network policy, firewall settings or
+privileges. Press Ctrl+C once for graceful eject. See the
+[Windows wired LINK guide](docs/WINDOWS-LINK-EXPERIMENT.md) for the deployment
+limits and real-deck verification procedure.
 
 ## Release versions
 

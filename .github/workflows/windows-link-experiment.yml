@@ -1,4 +1,4 @@
-name: Windows LINK experiment
+name: Windows LINK interface checks
 
 on:
   pull_request:
@@ -25,7 +25,7 @@ jobs:
           toolchain: 1.97.1
       - name: Prove socket options and exclusive binding on localhost
         run: cargo +1.97.1 test --locked -p prolink-win-net
-      - name: Build the experimental live Windows command
+      - name: Build the wired Windows command
         run: cargo +1.97.1 build --locked -p prolink-cli --bin prolink
       - name: Verify the helper stop marker without networking
         run: cargo +1.97.1 test --locked -p prolink-cli --bin prolink stop_marker

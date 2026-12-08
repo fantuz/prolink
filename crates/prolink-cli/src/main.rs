@@ -39,9 +39,13 @@ use offline::{BoxedError, list_tracks, summarise_capture, truncate};
 #[derive(Debug, Parser)]
 #[command(name = "prolink", version, about, long_about = None)]
 struct Cli {
-    /// The interface facing the CDJs. Guessed from the link-local address when
-    /// not given, which is right on a single-homed host and a coin toss on a
-    /// multi-homed one.
+    /// The interface facing the CDJs.
+    #[cfg_attr(
+        windows,
+        arg(
+            help = "Required for Windows LINK: copy an eligible Ethernet adapter name from interfaces"
+        )
+    )]
     #[arg(long, short, global = true)]
     interface: Option<String>,
 
@@ -75,6 +79,7 @@ enum Command {
     /// are broadcast. The loaded track, the play state and the tempo master
     /// are published only in status packets, which a player unicasts to peers
     /// that have announced themselves, so those need `--announce`.
+    #[cfg_attr(windows, command(hide = true))]
     Status {
         /// Keep watching and repaint the table as it changes.
         #[arg(long, short)]
@@ -98,6 +103,7 @@ enum Command {
     /// **This transmits.** Without `--claim` it takes a device number outside
     /// the 1–6 player range and cannot collide with hardware; with it, it
     /// contends for a real player slot.
+    #[cfg_attr(windows, command(hide = true))]
     Announce {
         /// Claim a browsable number in 1–4. Required to be browsed by a peer,
         /// and the only mode that can disturb a live rig.
@@ -124,6 +130,7 @@ enum Command {
     /// which a player unicasts to peers that have announced themselves, and the
     /// volume name and the track and playlist counts have to be asked for with
     /// a media query. So this announces as a virtual CDJ and then asks.
+    #[cfg_attr(windows, command(hide = true))]
     Media {
         /// How long to wait for the answers, in seconds.
         ///
@@ -147,12 +154,14 @@ enum Command {
     },
 
     /// Ask a player what ONC RPC services it runs. Passive.
+    #[cfg_attr(windows, command(hide = true))]
     Rpcinfo {
         /// The player's address, from `prolink devices`.
         address: Ipv4Addr,
     },
 
     /// Pull a player's rekordbox database over NFS. Passive.
+    #[cfg_attr(windows, command(hide = true))]
     PullDb {
         /// The player's address.
         address: Ipv4Addr,
@@ -170,6 +179,7 @@ enum Command {
     ///
     /// **This transmits.** dbserver needs a device number in 1–4, so this
     /// announces as a virtual CDJ first and contends for one.
+    #[cfg_attr(windows, command(hide = true))]
     Browse {
         /// The player's address.
         address: Ipv4Addr,
@@ -318,6 +328,21 @@ fn init_tracing(verbosity: u8) {
 }
 
 async fn run(cli: Cli) -> Result<(), BoxedError> {
+    #[cfg(windows)]
+    if !matches!(
+        &cli.command,
+        Command::Interfaces
+            | Command::Devices { .. }
+            | Command::Serve { .. }
+            | Command::Doctor(_)
+            | Command::Tracks { .. }
+            | Command::Pcap { .. }
+    ) {
+        return Err(
+            "Windows LINK supports interfaces, devices and serve on a selected Ethernet adapter"
+                .into(),
+        );
+    }
     match cli.command {
         Command::Interfaces => list_interfaces(),
         Command::Devices { watch, seconds } => {
@@ -579,15 +604,22 @@ async fn serve(
     #[cfg(windows)]
     if interface_name.is_none() || usb.is_none() || sd.is_some() {
         return Err(
-            "Experimental Windows serving requires one explicit local --usb export and --interface"
-                .into(),
+            "Windows sharing requires one explicit local --usb export and --interface".into(),
         );
+    }
+    #[cfg(windows)]
+    if portmap_port != 111 {
+        return Err("Windows sharing requires the standard UDP port 111".into());
     }
     let interface = choose_interface(interface_name)?;
     let mut media = Vec::new();
     for (path, slot) in [(usb, ServedSlot::USB), (sd, ServedSlot::SD)] {
         let Some(path) = path else { continue };
         let medium = Medium::open(path, slot)?;
+        #[cfg(windows)]
+        if medium.is_plain() {
+            return Err("Windows sharing requires a classic Device Library export containing PIONEER/rekordbox/export.pdb".into());
+        }
         if let Some(folders) = medium.folders() {
             eprintln!(
                 "{}: {} — no rekordbox library: {} files in {} folders, by FOLDER",
@@ -694,6 +726,23 @@ async fn wait_for_stop_file(path: Option<&std::path::Path>) -> std::io::Result<(
     }
 }
 
+#[cfg(windows)]
+fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
+    let name =
+        name.ok_or("Windows LINK requires --interface; run interfaces to list eligible adapters")?;
+    let mut matching = Interface::list()?
+        .into_iter()
+        .filter(|interface| interface.name == name && interface.require_wired_link().is_ok());
+    let selected = matching.next().ok_or(
+        "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address",
+    )?;
+    if matching.next().is_some() {
+        return Err("Selected Ethernet adapter has multiple eligible IPv4 addresses".into());
+    }
+    Ok(selected)
+}
+
+#[cfg(not(windows))]
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
     let interface = match name {
         Some(name) => Interface::named(name)?,
@@ -711,7 +760,17 @@ fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
 
 fn list_interfaces() -> Result<(), BoxedError> {
     let interfaces = Interface::list()?;
+    #[cfg(windows)]
+    let interfaces: Vec<_> = interfaces
+        .into_iter()
+        .filter(|i| i.require_wired_link().is_ok())
+        .collect();
     if interfaces.is_empty() {
+        #[cfg(windows)]
+        println!(
+            "No eligible physical Ethernet adapter with 169.254.x.x/16 IPv4; connect an isolated wired LAN and check adapter settings"
+        );
+        #[cfg(not(windows))]
         println!("no interface has both an IPv4 address and a MAC");
         return Ok(());
     }
@@ -727,7 +786,7 @@ fn list_interfaces() -> Result<(), BoxedError> {
             interface.broadcast(),
             interface.mac,
             if interface.is_link_local() {
-                "link-local — probably this one"
+                "link-local"
             } else {
                 ""
             },

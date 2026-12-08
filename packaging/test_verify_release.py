@@ -26,13 +26,16 @@ class ReleaseTests(unittest.TestCase):
             folder = self.incoming / f"prolink-{target}-{mode}-{self.sha}"
             folder.mkdir(parents=True)
             archive = folder / f"prolink-{target}-{mode}-{self.sha[:12]}.zip"
-            binary = "prolink-offline.exe" if mode == "offline" else "prolink"
+            binary = "prolink.exe" if mode == "wired" else "prolink"
+            binaries = {binary: "prolink 0.5.0"}
+            if mode == "wired":
+                binaries["prolink-offline.exe"] = "prolink-offline 0.5.0"
             with zipfile.ZipFile(archive, "w") as package:
-                for entry in (f"bin/{binary}", "LICENSE", "source/Cargo.lock", "source/vendor/a/LICENSE"):
+                for entry in (*[f"bin/{name}" for name in binaries], "LICENSE", "source/Cargo.lock", "source/vendor/a/LICENSE"):
                     package.writestr(entry, "fixture")
                 package.writestr("BUILD.json", json.dumps({
                     "source_commit": self.sha, "target": target, "mode": mode,
-                    "version": f"{binary.removesuffix('.exe')} 0.5.0",
+                    "version": binaries[binary], "binaries": binaries,
                 }))
             (folder / "SHA256SUMS").write_bytes(f"{digest(archive)}  {archive.name}\n".encode("ascii"))
 
@@ -66,6 +69,19 @@ class ReleaseTests(unittest.TestCase):
     def test_refuses_wrong_digest(self):
         next(self.incoming.glob("*/*.zip")).write_bytes(b"different archive")
         with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing)
+
+    def test_refuses_windows_bundle_without_offline_companion(self):
+        archive = next(self.incoming.glob("*windows-msvc-wired-*/*.zip"))
+        with zipfile.ZipFile(archive) as package:
+            contents = {name: package.read(name) for name in package.namelist()
+                        if name != "bin/prolink-offline.exe"}
+        with zipfile.ZipFile(archive, "w") as package:
+            for name, data in contents.items():
+                package.writestr(name, data)
+        archive.with_name("SHA256SUMS").write_bytes(
+            f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+        with self.assertRaisesRegex(ValueError, "Missing or duplicate ZIP members"):
             prepare(self.sha, self.tag, self.incoming, self.outgoing)
 
     def test_refuses_wrong_build_commit_with_valid_digest(self):

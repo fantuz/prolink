@@ -115,6 +115,18 @@ impl Interface {
             })
     }
 
+    /// Check that this is an eligible dedicated wired LINK interface on Windows.
+    #[cfg(windows)]
+    pub fn require_wired_link(&self) -> Result<()> {
+        let context = Error::io("validating the selected Windows LINK interface");
+        if !self.is_link_local() || self.netmask != Ipv4Addr::new(255, 255, 0, 0) {
+            return Err(context(std::io::Error::other(
+                "Select an active physical Ethernet adapter with a 169.254.x.x/16 IPv4 address",
+            )));
+        }
+        prolink_win_net::require_strong_wired_host(self.index).map_err(context)
+    }
+
     /// The interface whose subnet contains `peer`.
     pub fn for_peer(peer: Ipv4Addr) -> Result<Option<Self>> {
         Ok(Self::list()?

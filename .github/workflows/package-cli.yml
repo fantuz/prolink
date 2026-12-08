@@ -39,8 +39,8 @@ jobs:
           - {os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, mode: live}
           - {os: macos-15-intel, target: x86_64-apple-darwin, mode: live}
           - {os: macos-15, target: aarch64-apple-darwin, mode: live}
-          - {os: windows-2022, target: x86_64-pc-windows-msvc, mode: offline}
-          - {os: windows-11-arm, target: aarch64-pc-windows-msvc, mode: offline}
+          - {os: windows-2022, target: x86_64-pc-windows-msvc, mode: wired}
+          - {os: windows-11-arm, target: aarch64-pc-windows-msvc, mode: wired}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

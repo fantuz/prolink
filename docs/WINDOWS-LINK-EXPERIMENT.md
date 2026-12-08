@@ -1,19 +1,20 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-# Windows LINK sharing experiment
+# Windows wired LINK sharing
 
-This branch builds the live Windows command for qualification. Regular Windows
-packages still contain only the offline CLI. Do not use an experimental build on
-a normal Wi-Fi, office, venue or home network. Wi-Fi can remain active on the
-test computer to prove it cannot see the share, but the players and payload
-must be on a separate wired switch, with disposable files and no uplink.
+Windows x64 and Arm64 downloads include `prolink.exe` for wired sharing and
+`prolink-offline.exe` for local files. Run `prolink.exe interfaces`, then use
+an exact listed name with `--interface` for `devices` or `serve --usb`.
+Use an isolated Ethernet switch with no uplink and a disposable export.
+Do not connect the share to a normal office, venue or home LAN. The adapter
+must use 169.254.x.x/16. No Wi-Fi fallback or automatic adapter selection.
 
 - The live Windows command requires a named, active physical Ethernet adapter
   with link-local IPv4, and rejects weak-host networking. No system policy is
   changed. UDP uses a verified receive-interface list and outgoing adapter,
   while file services reserve ports exclusively and bind to the selected local
   address. It does not fall back to an unscoped listener.
-- The Windows command accepts one explicitly selected local USB-style export
+- The Windows command accepts one explicitly selected local classic Device Library export
   folder; network drives, junctions and reparse points are rejected. Use a
   temporary export rather than a personal music collection. The original
   Library folder is not needed for this test.
@@ -26,7 +27,7 @@ must be on a separate wired switch, with disposable files and no uplink.
   alone is not evidence that another network interface cannot reach the
   source on a real laptop.
 
-Before moving this into Recordbox's normal Windows package: run on native
+For physical deck qualification, run on native
 Windows x64 and Arm64, verify no reachability from the other adapter alongside
 normal wired discovery and one disposable-CDJ load, seek, playback and graceful
 eject. Repeat with Ethernet unplug/replug and a conflicting port, with no
