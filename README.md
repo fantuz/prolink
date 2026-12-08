@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
   <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
-  <a href="#offline"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
+  <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
@@ -41,32 +41,78 @@ It is written from captures of real hardware: two CDJ-2000NXS on firmware 1.44,
 preceded it. Where the published reverse-engineering literature disagrees with
 what the hardware does, the hardware wins and the doc comment says so.
 
-> **Status: working against real hardware.** Two CDJ-2000NXS browse this
-> server's media, load and play from it, search it, sort it, tag from it and
-> read its analysis, and 805 tests pass — including a corpus replay of 37
-> captures of real CDJ traffic and an end-to-end test of this library's servers
-> against its own clients. Several bugs that only hardware could find have been
-> fixed, each recorded in [`work_log/`](work_log/README.md) with the capture
-> that proved it.
+> **Hardware evidence:** [upstream prolink](https://github.com/usr-ein/prolink)
+> reports browse, load, playback, and analysis tests on two CDJ-2000NXS units
+> running firmware 1.44. The packaged fork runs native CI and loopback tests;
+> those do not qualify other models, firmware, or real rigs. See the
+> [deck qualification checklist](docs/DECK-QUALIFICATION.md).
 >
 > One known gap: the **key-matching indicator** does not light on a deck
 > browsing this server, and every field we send has been byte-compared against
 > a real CDJ serving the same medium without finding the difference. See
 > [`work_log/028`](work_log/028-the-key-matching-indicator.md).
 
-## Using it
+## Download and run
 
-```sh
-cargo install prolink-cli      # the binary is called `prolink`
-prolink interfaces             # which NIC faces the CDJs
-```
+The [latest Prolink release](https://github.com/fantuz/prolink/releases/latest)
+offers **Prolink Desktop** for a graphical workflow and **portable CLI ZIPs**
+for scripting, library integrations and terminal use. Neither requires Cargo.
+Verify your selected installer or archive against `SHA256SUMS`, not GitHub’s
+auto-generated source ZIP.
 
-Or as a library, `cargo add prolink` — see [docs.rs/prolink](https://docs.rs/prolink).
-From a clone, `cargo build --release` puts the same binary in
-`target/release/prolink`.
+### Prolink Desktop
 
-Everything except `announce`, `serve` and `status --announce` transmits nothing
-on any Pro DJ Link port, so it is safe beside a live rig.
+- **Windows x64 or Arm64:** run the matching Prolink Desktop Setup for your
+  account from the release's Desktop column. Setup adds a Start menu shortcut
+  and uninstall entry. It does not add a system service or modify firewall rules.
+- **macOS Intel or Apple Silicon:** extract the matching ZIP, then open
+  **Prolink Desktop.app**. The application is ad-hoc signed, not notarized.
+- **Linux x64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the
+  extracted folder. An X11/XWayland graphical session is required.
+
+Opening the app is offline. Select an active wired adapter, then click
+**Scan once** or **Monitor decks** to listen without announcing.
+**Check USB export** runs locally
+and can save a JSON report. **Share export** requires explicit confirmation and
+serves only the selected classic export, not your entire desktop library.
+Use **Stop sharing** to eject. See [the Desktop guide](docs/DESKTOP.md) for
+setup, limitations and physical-deck checks.
+
+### Portable command-line tools
+
+Extract the ZIP into a local folder you control. Use the executables in
+`bin/`.
+
+| Platform | What to run after extraction |
+| --- | --- |
+| Windows x64 or Arm64 | `bin/prolink-offline.exe` for USB export checks and saved captures; `bin/prolink.exe` for live discovery and sharing on a selected wired adapter. |
+| macOS Intel or Apple Silicon | `bin/prolink` for offline checks and live LINK. |
+| Linux x64 | `bin/prolink` for offline checks and live LINK. |
+
+From the extracted folder, check `./bin/prolink --version` (PowerShell:
+`.\bin\prolink.exe --version`). On Windows, use `.\bin\prolink-offline.exe`
+for local work without a live LINK interface. These are portable tools,
+not installers or background services.
+
+**Recordbox users:** Use the helper included in compatible Recordbox binary
+packages. **Library Workbench users:** Follow the
+[optional offline-helper setup](https://github.com/fantuz/rekordbox-migration-helper/blob/main/docs/USB-EXPORT-INTEGRITY.md#set-up-the-optional-helper);
+it requires the hash of the extracted executable, not the ZIP.
+
+Adapter listing, `devices`, and `status` without `--announce` are passive.
+`doctor`, `tracks`, and `pcap` read local inputs. Announcing, sharing, and
+directly querying a deck can send traffic. Use a dedicated wired DJ network
+and start sharing only when you intend to expose the selected export.
+
+### Build this fork from source
+
+Use this path if you are developing Prolink or need a custom build. Clone
+this repository, use its pinned Rust toolchain, and run
+`cargo build --release --locked -p prolink-cli --bin prolink`.
+For the offline-only companion, select `--no-default-features --bin prolink-offline` instead.
+See [packaging and rebuild instructions](packaging/README.md). The crates.io
+package and [docs.rs API documentation](https://docs.rs/prolink) are maintained
+upstream and are not a substitute for these fork packages.
 
 ### Seeing what is on the network
 
@@ -111,29 +157,30 @@ prolink browse 169.254.244.181 --slot usb --search "gesaffelstein"
 prolink browse 169.254.244.181 --slot usb --track 366 # metadata and the path a load reads
 ```
 
-`pull-db` is passive. `browse` is not: dbserver needs a device number in 1–4, so
-it announces and contends for one first.
+`pull-db` sends file requests to the selected deck without claiming a player
+number. `browse` also announces first because dbserver requires a browsable
+player number (1–4). These are active operations, unlike `devices`.
 
 ### Serving your own media to real CDJs
 
+Use a dedicated wired Ethernet interface and a test export, not your whole
+collection. On Linux and macOS, run from the unpacked ZIP:
+
 ```sh
-sudo prolink serve --usb /Volumes/MY_STICK
-sudo prolink serve --usb /Volumes/ONE --sd /Volumes/TWO
+./bin/prolink serve --interface "<wired adapter>" --usb "/path/to/export"
 ```
 
-**`sudo` is not optional.** The portmapper needs UDP/111, which is privileged,
-and a deck with nothing there retries `GETPORT` once a second for ever rather
-than falling back to the well-known ports. On Linux you can instead set
-`net.ipv4.ip_unprivileged_port_start=111`; macOS has no equivalent. If the port
-cannot be taken, `serve` says so rather than starting something unreachable.
-[`docs/TESTING.md`](docs/TESTING.md) has an `install.sh` and a scoped sudoers
-rule so it stops asking for a password.
+For Windows, use the [Windows wired LINK instructions](#windows-wired-link)
+and a classic Device Library export. Real decks require the helper to bind
+UDP 111 and TCP 12523. If a port is busy or not available to the user running
+the helper, sharing cannot become ready. Do not elevate the whole Recordbox
+app or change global firewall or port policy to get around a bind error.
 
-A second USB stick presented with `--sd` appears to a CDJ as an SD card, which is
+On Linux and macOS, a second USB stick presented with `--sd` appears to a CDJ as an SD card, which is
 exactly what it expects to see. Both media are served over one dbserver
 connection and told apart by the slot byte in each request.
 
-A stick with no `PIONEER/rekordbox/export.pdb` is served by its folders, the
+On Linux and macOS, a stick with no `PIONEER/rekordbox/export.pdb` is served by its folders, the
 way a CDJ serves a stick rekordbox never saw: a player's LINK shows one
 category, FOLDER, and a file's tags are read when a player first asks about
 it. What a player is told is in
@@ -221,7 +268,7 @@ them — several of them in the *type system*, so the mistake cannot be written.
 | Crate | | What |
 |---|---|---|
 | [`prolink-proto`](crates/prolink-proto) | [![crates.io](https://img.shields.io/crates/v/prolink-proto.svg)](https://crates.io/crates/prolink-proto) | The wire codecs. No I/O, no clock. UDP 50000 discovery, UDP 50001 beats, UDP 50002 status, TCP 1051 dbserver, ONC RPC v2 / NFSv2, and the ANLZ→wire analysis transforms. |
-| [`prolink-rekordbox`](crates/prolink-rekordbox) | [![crates.io](https://img.shields.io/crates/v/prolink-rekordbox.svg)](https://crates.io/crates/prolink-rekordbox) | The files on a rekordbox medium: `export.pdb`, the `ANLZ` analysis files, device settings, and the joined library model. |
+| [`prolink-rekordbox`](crates/prolink-rekordbox) | [![crates.io](https://img.shields.io/crates/v/prolink-rekordbox.svg)](https://crates.io/crates/prolink-rekordbox) | Classic Device Library `export.pdb`, selected ANLZ fields, device settings, and the joined USB library model. |
 | [`prolink-capture`](crates/prolink-capture) | [![crates.io](https://img.shields.io/crates/v/prolink-capture.svg)](https://crates.io/crates/prolink-capture) | Reading Pro DJ Link traffic out of pcap/pcapng, with TCP reassembly. What lets the codecs be tested against real hardware traffic. |
 | [`prolink`](crates/prolink) | [![crates.io](https://img.shields.io/crates/v/prolink.svg)](https://crates.io/crates/prolink) | Sockets, timers and state machines: discovery, the virtual CDJ, the NFS and dbserver clients and servers. |
 | [`prolink-cli`](crates/prolink-cli) | [![crates.io](https://img.shields.io/crates/v/prolink-cli.svg)](https://crates.io/crates/prolink-cli) | The `prolink` binary. |
@@ -244,29 +291,50 @@ Read [`CONVENTIONS.md`](CONVENTIONS.md) before contributing. The short version:
   finding that establishes it, and where a value is reproduced without being
   understood, the comment says so in those words.
 
-## On rekordbox parsing
+## What Prolink reads from a rekordbox export
 
-`export.pdb` and the `ANLZ` files are parsed here rather than by an existing
-crate, which deserves an explanation, since reinventing them would otherwise be
-the wrong call:
+Prolink is an independent GPL-3.0-only implementation. It is not AlphaTheta
+rekordbox, does not bundle its code, and is not endorsed by AlphaTheta.
 
-- [`rekordcrate`](https://crates.io/crates/rekordcrate) is the canonical crate
-  and its schema is excellent, but almost every field of `pdb::Track` is
-  private — a Pro DJ Link server cannot read the tempo, duration, bitrate, key,
-  album, analysis path, comment, file size or container it has to serve. Its
-  `anlz::VBR` payload is private too, and that payload is what gates MP3
-  playback. It is wired in here behind an optional, default-off feature for the
-  one thing it does that nothing else does: naming the device-settings values.
-- [`rekordbox-pdb`](https://crates.io/crates/rekordbox-pdb) exposes its fields
-  but omits the container byte at row offset `0x5a`, which is the field a deck
-  uses to decide how to decode a track.
-- [`rbox`](https://crates.io/crates/rbox) targets rekordbox desktop's SQLite
-  databases rather than the USB export.
+| Data | Support in Prolink |
+| --- | --- |
+| Classic Device Library (`PIONEER/rekordbox/export.pdb`) | Read-only DeviceSQL parsing for track metadata, playlist order, and the references used by the player-source share. |
+| Referenced ANLZ files (`.DAT`, `.EXT` and other recognized sidecars) | The built-in reader handles selected analysis data. `doctor --check-analysis` checks container and tag framing, not the meaning of every tag or whether a deck can play the track. |
+| OneLibrary (`PIONEER/rekordbox/exportLibrary.db`) | `doctor` reports the filename’s presence only. Prolink does not open, compare, write, or serve this catalog. When both formats are present, a passing report covers only the classic catalog. |
+| Desktop `master.db`, backup ZIPs, collection XML and computer LINK Export | Outside the classic USB reader’s scope. Desktop inspection and migration are separate jobs handled by tools such as [Library Workbench](https://github.com/fantuz/rekordbox-migration-helper). |
+
+The local checker never contacts a deck or decodes audio. The virtual player
+can share a supported export as a player’s USB source; that is not native
+computer LINK Export. [AlphaTheta distinguishes Device Library from OneLibrary](https://alphatheta.com/en/information/important-notice-for-customers-using-usb-devices-with-our-dj-equipment/).
+See the [checker contract](docs/EXPORT-INTEGRITY.md), the
+[reader source](crates/prolink-rekordbox/src/lib.rs), and Deep Symmetry’s
+[DeviceSQL](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html)
+and [ANLZ](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html) notes.
+[rekordcrate](https://github.com/Holzhaus/rekordcrate) is another open-source
+reader for device exports; Prolink’s built-in media reader is its own implementation.
+
+### What the sibling projects can share
+
+- **A common test fixture:** generate a small classic export with Unicode paths,
+  playlist order and repeats, optional or missing analysis, and a OneLibrary
+  presence marker. Compare finding codes and ordered references in Prolink,
+  Recordbox, and Library Workbench. Include each known layout and case variant
+  as a separate fixture; don’t silently rewrite catalog paths.
+- **From Recordbox and Workbench to Prolink:** compare the read-only checker’s
+  diagnostics with the actual share staging rules. In particular, report when
+  an export may open locally but cannot be staged by this sharing path. Keep
+  that separate from player-specific codec or firmware claims.
+- **From Prolink to both apps:** reuse the versioned `doctor` report and its
+  explicit bounds, and test from immutable fixtures with pinned versions.
+  Prolink’s DeviceSQL [stable digest](crates/prolink-rekordbox/src/pdb.rs) also
+  illustrates how to ignore a known volatile header counter when comparing
+  equivalent captures; keep whole-file SHA-256 for download verification.
+  Run deck tests separately and record model, firmware and observed results.
 
 ## Testing
 
 ```sh
-cargo test --workspace                                   # 805 tests, no hardware needed
+cargo test --workspace                                   # automated tests; no physical deck needed
 PROLINK_CAPTURES=/other/captures cargo test --workspace   # ...against a different corpus
 ```
 

@@ -61,13 +61,25 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// List the network interfaces that could carry Pro DJ Link traffic.
-    Interfaces,
+    Interfaces {
+        /// Print a versioned JSON list instead of a terminal table.
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Watch the network and list the players on it. Transmits nothing.
     Devices {
         /// Keep watching and report changes as they happen.
         #[arg(long, short)]
         watch: bool,
+
+        /// Print a versioned JSON snapshot, or JSON Lines with --watch.
+        #[arg(long)]
+        json: bool,
+
+        /// Stop a JSON watch when the supervising input pipe closes.
+        #[arg(long, requires_all = ["watch", "json"])]
+        stop_on_stdin_eof: bool,
 
         /// How long to listen for before reporting, in seconds.
         #[arg(long, default_value_t = SCAN_DURATION.as_secs_f32())]
@@ -212,38 +224,7 @@ enum Command {
     /// **This transmits.** Real decks need UDP 111 and TCP 12523 available to
     /// the helper. Use a dedicated wired DJ network; do not elevate Recordbox
     /// or alter host-wide port policy to get around a bind failure.
-    Serve {
-        /// The medium to present in the USB slot.
-        #[arg(long, required_unless_present = "sd")]
-        usb: Option<PathBuf>,
-
-        /// The medium to present in the SD slot. A second USB stick shown as an
-        /// SD card is exactly what a CDJ expects to see.
-        #[arg(long)]
-        sd: Option<PathBuf>,
-
-        /// The device number to try first. Must be 1–4 to be browsable.
-        #[arg(long, value_parser = browsable_number)]
-        number: Option<BrowsableDeviceNumber>,
-
-        /// The name to announce.
-        #[arg(long, default_value = DeviceName::CDJ_2000_NEXUS)]
-        name: String,
-
-        /// Keep-alive byte 0x35. `0x64` is required to coexist with CDJ-3000s.
-        #[arg(long, default_value_t = 0x00, value_parser = maybe_hex)]
-        generation: u8,
-
-        /// Put the portmapper somewhere else. Useful only for experiments: at
-        /// anything but 111 no real player will ever find us.
-        #[arg(long, default_value_t = 111)]
-        portmap_port: u16,
-
-        /// Optional NEW path in a caller-owned private directory. Creating a
-        /// regular file there requests graceful eject, like Ctrl-C.
-        #[arg(long, value_name = "NEW_FILE")]
-        stop_file: Option<PathBuf>,
-    },
+    Serve(ServeArgs),
 
     /// Inspect a local USB export without modifying it.
     Doctor(doctor::Args),
@@ -267,6 +248,44 @@ enum Command {
         /// The capture file.
         file: PathBuf,
     },
+}
+
+#[derive(Debug, clap::Args)]
+struct ServeArgs {
+    /// The medium to present in the USB slot.
+    #[arg(long, required_unless_present = "sd")]
+    usb: Option<PathBuf>,
+
+    /// The medium to present in the SD slot. A second USB stick shown as an
+    /// SD card is exactly what a CDJ expects to see.
+    #[arg(long)]
+    sd: Option<PathBuf>,
+
+    /// The device number to try first. Must be 1–4 to be browsable.
+    #[arg(long, value_parser = browsable_number)]
+    number: Option<BrowsableDeviceNumber>,
+
+    /// The name to announce.
+    #[arg(long, default_value = DeviceName::CDJ_2000_NEXUS)]
+    name: String,
+
+    /// Keep-alive byte 0x35. `0x64` is required to coexist with CDJ-3000s.
+    #[arg(long, default_value_t = 0x00, value_parser = maybe_hex)]
+    generation: u8,
+
+    /// Put the portmapper somewhere else. Useful only for experiments: at
+    /// anything but 111 no real player will ever find us.
+    #[arg(long, default_value_t = 111)]
+    portmap_port: u16,
+
+    /// Optional NEW path in a caller-owned private directory. Creating a
+    /// regular file there requests graceful eject, like Ctrl-C.
+    #[arg(long, value_name = "NEW_FILE")]
+    stop_file: Option<PathBuf>,
+
+    /// Eject on closed standard input. Use only with a supervising process and a pipe.
+    #[arg(long)]
+    stop_on_stdin_eof: bool,
 }
 
 fn browsable_number(text: &str) -> Result<BrowsableDeviceNumber, String> {
@@ -297,7 +316,16 @@ fn maybe_hex(text: &str) -> Result<u8, String> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    init_tracing(cli.verbose);
+    let machine_output = matches!(
+        &cli.command,
+        Command::Interfaces { json: true }
+            | Command::Devices { json: true, .. }
+            | Command::Serve(ServeArgs {
+                stop_on_stdin_eof: true,
+                ..
+            })
+    );
+    init_tracing(cli.verbose, machine_output);
 
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -313,7 +341,7 @@ async fn main() -> ExitCode {
     }
 }
 
-fn init_tracing(verbosity: u8) {
+fn init_tracing(verbosity: u8, machine_output: bool) {
     let default = match verbosity {
         0 => "warn",
         1 => "info",
@@ -322,19 +350,23 @@ fn init_tracing(verbosity: u8) {
     };
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("prolink={default},prolink_cli={default}")));
-    tracing_subscriber::fmt()
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_target(false)
-        .init();
+        .with_target(false);
+    if machine_output {
+        subscriber.with_writer(std::io::stderr).init();
+    } else {
+        subscriber.init();
+    }
 }
 
 async fn run(cli: Cli) -> Result<(), BoxedError> {
     #[cfg(windows)]
     if !matches!(
         &cli.command,
-        Command::Interfaces
+        Command::Interfaces { .. }
             | Command::Devices { .. }
-            | Command::Serve { .. }
+            | Command::Serve(_)
             | Command::Doctor(_)
             | Command::Tracks { .. }
             | Command::Pcap { .. }
@@ -349,10 +381,15 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
 
 async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
     match cli.command {
-        Command::Interfaces => list_interfaces(),
-        Command::Devices { watch, seconds } => {
+        Command::Interfaces { json } => list_interfaces(json),
+        Command::Devices {
+            watch,
+            seconds,
+            json,
+            stop_on_stdin_eof,
+        } => {
             let interface = choose_interface(cli.interface.as_deref())?;
-            watch_devices(interface, watch, Duration::from_secs_f32(seconds)).await
+            devices(interface, watch, seconds, json, stop_on_stdin_eof).await
         }
         Command::Status {
             watch,
@@ -413,29 +450,7 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             )
             .await
         }
-        Command::Serve {
-            usb,
-            sd,
-            number,
-            name,
-            generation,
-            portmap_port,
-            stop_file,
-        } => {
-            serve(
-                cli.interface.as_deref(),
-                usb.as_deref(),
-                sd.as_deref(),
-                number,
-                &name,
-                generation,
-                ServeOptions {
-                    portmap_port,
-                    stop_file: stop_file.as_deref(),
-                },
-            )
-            .await
-        }
+        Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
         Command::Doctor(args) => doctor::run(&args),
         Command::Tracks {
             file,
@@ -586,9 +601,27 @@ async fn browse(
     Ok(())
 }
 
+async fn run_serve(interface: Option<&str>, args: &ServeArgs) -> Result<(), BoxedError> {
+    serve(
+        interface,
+        args.usb.as_deref(),
+        args.sd.as_deref(),
+        args.number,
+        &args.name,
+        args.generation,
+        ServeOptions {
+            portmap_port: args.portmap_port,
+            stop_file: args.stop_file.as_deref(),
+            stop_on_stdin_eof: args.stop_on_stdin_eof,
+        },
+    )
+    .await
+}
+
 struct ServeOptions<'a> {
     portmap_port: u16,
     stop_file: Option<&'a std::path::Path>,
+    stop_on_stdin_eof: bool,
 }
 
 /// Serve local media to real CDJs.
@@ -604,7 +637,9 @@ async fn serve(
     let ServeOptions {
         portmap_port,
         stop_file,
+        stop_on_stdin_eof,
     } = options;
+    let mut owner = stdin_owner(stop_on_stdin_eof)?;
     check_stop_file(stop_file)?;
     #[cfg(windows)]
     if interface_name.is_none() || usb.is_none() || sd.is_some() {
@@ -652,6 +687,14 @@ async fn serve(
         portmap_port,
         ..VirtualPlayerConfig::new(interface)
     };
+    if owner.as_mut().is_some_and(|pipe| {
+        !matches!(
+            pipe.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        )
+    }) {
+        return Err("The share owner disconnected before starting".into());
+    }
     let server = VirtualPlayer::start(config, media).await?;
 
     let ports = server.nfs_ports();
@@ -681,6 +724,7 @@ async fn serve(
     let stop = tokio::select! {
         stop = tokio::signal::ctrl_c() => stop,
         stop = wait_for_stop_file(stop_file) => stop,
+        () = wait_for_owner(owner) => Ok(()),
     };
 
     // Not a `drop`: a deck reading from us holds a mount, and the eject is what
@@ -697,6 +741,30 @@ async fn serve(
     }
     stop?;
     Ok(())
+}
+
+// The desktop keeps this pipe open for the session. A crash or a regular
+// close releases it; no PID guessing or detached child is needed.
+fn stdin_owner(enabled: bool) -> std::io::Result<Option<tokio::sync::oneshot::Receiver<()>>> {
+    if !enabled {
+        return Ok(None);
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("prolink-share-owner".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = sender.send(());
+        })?;
+    Ok(Some(receiver))
+}
+
+async fn wait_for_owner(owner: Option<tokio::sync::oneshot::Receiver<()>>) {
+    if let Some(owner) = owner {
+        let _ = owner.await;
+    } else {
+        std::future::pending::<()>().await;
+    }
 }
 
 fn check_stop_file(path: Option<&std::path::Path>) -> std::io::Result<()> {
@@ -768,13 +836,31 @@ fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
     Ok(interface)
 }
 
-fn list_interfaces() -> Result<(), BoxedError> {
+fn list_interfaces(json: bool) -> Result<(), BoxedError> {
     let interfaces = Interface::list()?;
     #[cfg(windows)]
     let interfaces: Vec<_> = interfaces
         .into_iter()
         .filter(|i| i.require_wired_link().is_ok())
         .collect();
+    if json {
+        let rows: Vec<_> = interfaces
+            .iter()
+            .map(|interface| {
+                serde_json::json!({
+                    "name": interface.name,
+                    "index": interface.index,
+                    "address": interface.ip,
+                    "netmask": interface.netmask,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"schema_version": 1, "interfaces": rows})
+        );
+        return Ok(());
+    }
     if interfaces.is_empty() {
         #[cfg(windows)]
         println!(
@@ -805,14 +891,67 @@ fn list_interfaces() -> Result<(), BoxedError> {
     Ok(())
 }
 
-async fn watch_devices(
+async fn devices(
     interface: Interface,
+    watch: bool,
+    seconds: f32,
+    json: bool,
+    stop_on_stdin_eof: bool,
+) -> Result<(), BoxedError> {
+    let duration = Duration::try_from_secs_f32(seconds)?;
+    eprintln!("listening on {interface} (transmitting nothing)");
+    let discovery = Discovery::start(interface).await?;
+    if json {
+        if watch {
+            watch_device_snapshots(&discovery, stdin_owner(stop_on_stdin_eof)?).await?;
+        } else {
+            tokio::time::sleep(duration).await;
+            println!("{}", device_snapshot(&discovery));
+        }
+    } else {
+        watch_devices(&discovery, watch, duration).await?;
+    }
+    Ok(())
+}
+
+fn device_snapshot(discovery: &Discovery) -> serde_json::Value {
+    let rows: Vec<_> = discovery
+        .devices()
+        .iter()
+        .filter(|device| !device.offline)
+        .map(|device| {
+            serde_json::json!({
+                "name": device.name.to_string(),
+                "number": device.number.get(),
+                "address": device.ip,
+                "mac": device.mac.to_string(),
+            })
+        })
+        .collect();
+    serde_json::json!({"schema_version": 1, "devices": rows})
+}
+
+async fn watch_device_snapshots(
+    discovery: &Discovery,
+    owner: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<(), BoxedError> {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut owner = std::pin::pin!(wait_for_owner(owner));
+    loop {
+        tokio::select! {
+            () = &mut owner => return Ok(()),
+            result = tokio::signal::ctrl_c() => return Ok(result?),
+            _ = tick.tick() => println!("{}", device_snapshot(discovery)),
+        }
+    }
+}
+
+async fn watch_devices(
+    discovery: &Discovery,
     watch: bool,
     duration: Duration,
 ) -> Result<(), BoxedError> {
-    eprintln!("listening on {interface} (transmitting nothing)");
-    let discovery = Discovery::start(interface).await?;
-
     if !watch {
         tokio::time::sleep(duration).await;
         let devices = discovery.devices();
@@ -1256,6 +1395,31 @@ async fn announce(
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn only_an_opted_in_json_watch_accepts_an_owner_pipe() -> Result<(), clap::Error> {
+        assert!(Cli::try_parse_from(["prolink", "devices", "--stop-on-stdin-eof"]).is_err());
+        assert!(
+            Cli::try_parse_from(["prolink", "devices", "--watch", "--stop-on-stdin-eof"]).is_err()
+        );
+        let options = Cli::try_parse_from([
+            "prolink",
+            "devices",
+            "--watch",
+            "--json",
+            "--stop-on-stdin-eof",
+        ])?;
+        assert!(matches!(
+            options.command,
+            Command::Devices {
+                watch: true,
+                json: true,
+                stop_on_stdin_eof: true,
+                ..
+            }
+        ));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn device_watch_resyncs_after_lag_and_only_stops_when_closed() {

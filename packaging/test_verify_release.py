@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 import zipfile
 
-from verify_release import MATRIX, digest, prepare, verify_assets
+from verify_release import MATRIX, desktop_filename, digest, prepare, verify_assets
 
 
 class ReleaseTests(unittest.TestCase):
@@ -40,6 +41,82 @@ class ReleaseTests(unittest.TestCase):
                     "version": binaries[binary], "binaries": binaries,
                 }))
             (folder / "SHA256SUMS").write_bytes(f"{digest(archive)}  {archive.name}\n".encode("ascii"))
+
+    def desktop_artifacts(self):
+        for _, target, mode in MATRIX:
+            folder = self.incoming / f"prolink-desktop-{target}-{self.sha}"
+            folder.mkdir()
+            filename = desktop_filename("0.5.0", target)
+            app = folder / filename
+            app.write_bytes(b"tested desktop payload")
+            build = {
+                "schema_version": 1, "source_commit": self.sha, "version": "0.5.0",
+                "target": target, "asset": filename, "sha256": digest(app), "size_bytes": app.stat().st_size,
+                "helpers": {name: hashlib.sha256(b"fixture").hexdigest() for name in
+                            (("prolink.exe", "prolink-offline.exe") if mode == "wired" else ("prolink",))},
+                "native_smoke_verified": True,
+            }
+            if mode == "wired":
+                build["windows_install_upgrade_uninstall_verified"] = True
+            if "darwin" in target:
+                build["macos_finder_launch_verified"] = True
+            (folder / "DESKTOP-BUILD.json").write_text(json.dumps(build))
+            (folder / "SHA256SUMS").write_bytes(f"{digest(app)}  {filename}\n".encode("ascii"))
+
+    def test_desktop_checksums_and_downloads_preserve_cli_contract(self):
+        self.desktop_artifacts()
+        prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
+        data = json.loads((self.outgoing / "release-manifest.json").read_bytes())
+        self.assertEqual(5, len(data["packages"]))
+        self.assertEqual(5, len(data["desktop_packages"]))
+        notes = (self.outgoing / "NOTES.md").read_text()
+        self.assertIn("Portable CLI | Desktop app", notes)
+        sums = self.outgoing / "SHA256SUMS"
+        self.assertEqual(11, len(sums.read_text().splitlines()))
+        for package in data["desktop_packages"]:
+            self.assertIn(package["url"], notes)
+            self.assertIn(f"{package['sha256']}  {package['asset']}", sums.read_text())
+        response = Path("release.json")
+        response.write_text(json.dumps({"assets": [
+            {"name": file.name, "digest": f"sha256:{digest(file)}", "state": "uploaded"}
+            for file in self.outgoing.iterdir() if file.name != "NOTES.md"
+        ]}))
+        verify_assets(response, sums)
+
+    def test_desktop_requires_full_matrix(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected artifact set"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
+
+    def test_desktop_rejects_stale_source_and_wrong_helper(self):
+        self.desktop_artifacts()
+        record = next(self.incoming.glob("prolink-desktop-*linux*/DESKTOP-BUILD.json"))
+        original = json.loads(record.read_bytes())
+        for key, value, message in (("source_commit", "b" * 40, "build identity"),
+                                    ("helpers", {"prolink": "a" * 64}, "same CLI"),
+                                    ("native_smoke_verified", False, "smoke evidence")):
+            with self.subTest(key=key):
+                record.write_text(json.dumps({**original, key: value}))
+                target = Path("out-" + key)
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare(self.sha, self.tag, self.incoming, target, desktop=True)
+
+    def test_desktop_rejects_missing_windows_lifecycle_evidence(self):
+        self.desktop_artifacts()
+        record = next(self.incoming.glob("prolink-desktop-*windows*/DESKTOP-BUILD.json"))
+        evidence = json.loads(record.read_bytes())
+        evidence.pop("windows_install_upgrade_uninstall_verified")
+        record.write_text(json.dumps(evidence))
+        with self.assertRaisesRegex(ValueError, "installer lifecycle"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
+
+    def test_desktop_rejects_missing_mac_finder_evidence(self):
+        self.desktop_artifacts()
+        record = next(self.incoming.glob("prolink-desktop-*darwin*/DESKTOP-BUILD.json"))
+        data = json.loads(record.read_bytes())
+        data.pop("macos_finder_launch_verified")
+        record.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "Finder launch"):
+            prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
 
     def test_exact_set_and_uploaded_digests(self):
         prepare(self.sha, self.tag, self.incoming, self.outgoing)

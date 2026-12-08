@@ -29,8 +29,8 @@ TARGETS = {
 SOURCE_PATHS = (
     "Cargo.toml", "Cargo.lock", "VERSION", "LICENSE", "README.md", "CHANGELOG.md", "releases",
     "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml",
-    "crates", "packaging", ".github/workflows/package-cli.yml",
-    "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md",
+    "crates", "desktop", "packaging", ".github/workflows/package-cli.yml",
+    "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md", "docs/DESKTOP.md",
     "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md",
     "tools/deck_qualification.py", "tools/test_deck_qualification.py",
 )
@@ -206,6 +206,12 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
                 build_args.append("--no-default-features")
             run([*cargo, *build_args], source, env=env)
             exe = stage / "target" / target / "release" / (stem + (".exe" if wired else ""))
+            if target.endswith("-apple-darwin"):
+                # Seal the native helper before it enters the CLI ZIP so the
+                # Finder application can bundle the identical signed bytes.
+                run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+                     "--identifier", f"com.github.fantuz.{stem}", exe], stage)
+                run(["/usr/bin/codesign", "--verify", "--strict", exe], stage)
             smoke_dir = stage / ("built-" + stem)
             smoke_dir.mkdir()
             versions[exe.name] = smoke(exe, smoke_dir, offline=offline, wired=wired and not offline)

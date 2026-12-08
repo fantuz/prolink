@@ -34,6 +34,19 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.2 (fantuz fork)
+
+- Put the verified platform packages first in the README; keep Cargo as the
+  source-build option.
+- Add optional Prolink Desktop with passive deck discovery on an explicit
+  wired adapter, a read-only USB export check and opt-in classic export sharing.
+  The portable CLI and its existing human-readable defaults remain available.
+- Publish the per-user Windows installer, macOS app ZIP and Linux portable app
+  alongside the existing CLI downloads, with matching helper hashes.
+- Clarify classic Device Library checks, optional ANLZ framing validation and
+  presence-only OneLibrary detection. This does not change the LINK wire format
+  or the USB diagnostic report schema. See [#8](https://github.com/fantuz/prolink/pull/8).
+
 ## 0.5.1 (fantuz fork)
 
 - Upgrade the offline capture reader to `pcap-file` 3.0, use native per-interface
