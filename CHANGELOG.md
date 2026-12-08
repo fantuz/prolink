@@ -34,6 +34,14 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.2 (fantuz fork)
+
+- Put the verified platform packages first in the README; keep Cargo as the
+  source-build option.
+- Describe classic Device Library checks, optional ANLZ framing validation and
+  presence-only OneLibrary detection without claiming desktop parsing or hardware
+  qualification. No runtime or report-schema changes. See [#8](https://github.com/fantuz/prolink/pull/8).
+
 ## 0.5.1 (fantuz fork)
 
 - Upgrade the offline capture reader to `pcap-file` 3.0, use native per-interface
