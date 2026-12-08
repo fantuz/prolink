@@ -343,6 +343,10 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
                 .into(),
         );
     }
+    run_commands(cli).await
+}
+
+async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
     match cli.command {
         Command::Interfaces => list_interfaces(),
         Command::Devices { watch, seconds } => {
