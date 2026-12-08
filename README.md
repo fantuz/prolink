@@ -246,7 +246,7 @@ them — several of them in the *type system*, so the mistake cannot be written.
 | Crate | | What |
 |---|---|---|
 | [`prolink-proto`](crates/prolink-proto) | [![crates.io](https://img.shields.io/crates/v/prolink-proto.svg)](https://crates.io/crates/prolink-proto) | The wire codecs. No I/O, no clock. UDP 50000 discovery, UDP 50001 beats, UDP 50002 status, TCP 1051 dbserver, ONC RPC v2 / NFSv2, and the ANLZ→wire analysis transforms. |
-| [`prolink-rekordbox`](crates/prolink-rekordbox) | [![crates.io](https://img.shields.io/crates/v/prolink-rekordbox.svg)](https://crates.io/crates/prolink-rekordbox) | The files on a rekordbox medium: `export.pdb`, the `ANLZ` analysis files, device settings, and the joined library model. |
+| [`prolink-rekordbox`](crates/prolink-rekordbox) | [![crates.io](https://img.shields.io/crates/v/prolink-rekordbox.svg)](https://crates.io/crates/prolink-rekordbox) | Classic Device Library `export.pdb`, selected ANLZ fields, device settings, and the joined USB library model. |
 | [`prolink-capture`](crates/prolink-capture) | [![crates.io](https://img.shields.io/crates/v/prolink-capture.svg)](https://crates.io/crates/prolink-capture) | Reading Pro DJ Link traffic out of pcap/pcapng, with TCP reassembly. What lets the codecs be tested against real hardware traffic. |
 | [`prolink`](crates/prolink) | [![crates.io](https://img.shields.io/crates/v/prolink.svg)](https://crates.io/crates/prolink) | Sockets, timers and state machines: discovery, the virtual CDJ, the NFS and dbserver clients and servers. |
 | [`prolink-cli`](crates/prolink-cli) | [![crates.io](https://img.shields.io/crates/v/prolink-cli.svg)](https://crates.io/crates/prolink-cli) | The `prolink` binary. |
@@ -269,24 +269,45 @@ Read [`CONVENTIONS.md`](CONVENTIONS.md) before contributing. The short version:
   finding that establishes it, and where a value is reproduced without being
   understood, the comment says so in those words.
 
-## On rekordbox parsing
+## What Prolink reads from a rekordbox export
 
-`export.pdb` and the `ANLZ` files are parsed here rather than by an existing
-crate, which deserves an explanation, since reinventing them would otherwise be
-the wrong call:
+Prolink is an independent GPL-3.0-only implementation. It is not AlphaTheta
+rekordbox, does not bundle its code, and is not endorsed by AlphaTheta.
 
-- [`rekordcrate`](https://crates.io/crates/rekordcrate) is the canonical crate
-  and its schema is excellent, but almost every field of `pdb::Track` is
-  private — a Pro DJ Link server cannot read the tempo, duration, bitrate, key,
-  album, analysis path, comment, file size or container it has to serve. Its
-  `anlz::VBR` payload is private too, and that payload is what gates MP3
-  playback. It is wired in here behind an optional, default-off feature for the
-  one thing it does that nothing else does: naming the device-settings values.
-- [`rekordbox-pdb`](https://crates.io/crates/rekordbox-pdb) exposes its fields
-  but omits the container byte at row offset `0x5a`, which is the field a deck
-  uses to decide how to decode a track.
-- [`rbox`](https://crates.io/crates/rbox) targets rekordbox desktop's SQLite
-  databases rather than the USB export.
+| Data | Support in Prolink |
+| --- | --- |
+| Classic Device Library (`PIONEER/rekordbox/export.pdb`) | Read-only DeviceSQL parsing for track metadata, playlist order, and the references used by the player-source share. |
+| Referenced ANLZ files (`.DAT`, `.EXT` and other recognized sidecars) | The built-in reader handles selected analysis data. `doctor --check-analysis` checks container and tag framing, not the meaning of every tag or whether a deck can play the track. |
+| OneLibrary (`PIONEER/rekordbox/exportLibrary.db`) | `doctor` reports the filename’s presence only. Prolink does not open, compare, write, or serve this catalog. When both formats are present, a passing report covers only the classic catalog. |
+| Desktop `master.db`, backup ZIPs, collection XML and computer LINK Export | Outside the classic USB reader’s scope. Desktop inspection and migration are separate jobs handled by tools such as [Library Workbench](https://github.com/fantuz/rekordbox-migration-helper). |
+
+The local checker never contacts a deck or decodes audio. The virtual player
+can share a supported export as a player’s USB source; that is not native
+computer LINK Export. [AlphaTheta distinguishes Device Library from OneLibrary](https://alphatheta.com/en/information/important-notice-for-customers-using-usb-devices-with-our-dj-equipment/).
+See the [checker contract](docs/EXPORT-INTEGRITY.md), the
+[reader source](crates/prolink-rekordbox/src/lib.rs), and Deep Symmetry’s
+[DeviceSQL](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html)
+and [ANLZ](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html) notes.
+[rekordcrate](https://github.com/Holzhaus/rekordcrate) is another open-source
+reader for device exports; Prolink’s built-in media reader is its own implementation.
+
+### What the sibling projects can share
+
+- **A common test fixture:** generate a small classic export with Unicode paths,
+  playlist order and repeats, optional or missing analysis, and a OneLibrary
+  presence marker. Compare finding codes and ordered references in Prolink,
+  Recordbox, and Library Workbench. Include each known layout and case variant
+  as a separate fixture; don’t silently rewrite catalog paths.
+- **From Recordbox and Workbench to Prolink:** compare the read-only checker’s
+  diagnostics with the actual share staging rules. In particular, report when
+  an export may open locally but cannot be staged by this sharing path. Keep
+  that separate from player-specific codec or firmware claims.
+- **From Prolink to both apps:** reuse the versioned `doctor` report and its
+  explicit bounds, and test from immutable fixtures with pinned versions.
+  Prolink’s DeviceSQL [stable digest](crates/prolink-rekordbox/src/pdb.rs) also
+  illustrates how to ignore a known volatile header counter when comparing
+  equivalent captures; keep whole-file SHA-256 for download verification.
+  Run deck tests separately and record model, firmware and observed results.
 
 ## Testing
 
