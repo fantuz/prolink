@@ -30,6 +30,9 @@ SOURCE_PATHS = (
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "CHANGELOG.md",
     "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml",
     "crates", "packaging", ".github/workflows/package-cli.yml",
+    "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md",
+    "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md",
+    "tools/deck_qualification.py", "tools/test_deck_qualification.py",
 )
 
 
@@ -73,7 +76,7 @@ def smoke(exe: Path, stage: Path, *, offline: bool):
         raise ValueError(f"Unrecognized executable version: {version!r}")
     help_text = run([exe, "--help"], stage, capture=True).decode()
     commands = {line.split()[0] for line in help_text.splitlines() if line.startswith("  ") and line.split()}
-    if not {"tracks", "pcap"} <= commands:
+    if not {"tracks", "pcap", "doctor"} <= commands:
         raise ValueError("Missing offline CLI commands")
     if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db"}:
         raise ValueError("Windows offline artifact exposes live network operations")
@@ -85,6 +88,17 @@ def smoke(exe: Path, stage: Path, *, offline: bool):
     report = run([exe, "pcap", fixture], stage, capture=True)
     if b"packets by destination port:" not in report:
         raise ValueError("Built executable did not parse the synthetic capture")
+    root = stage / "synthetic café USB"
+    catalog = root / "PIONEER" / "rekordbox"
+    catalog.mkdir(parents=True)
+    # Classic empty table directory; the OneLibrary sentinel is never opened.
+    (catalog / "export.pdb").write_bytes(struct.pack("<III", 0, 4096, 1) + bytes(4096 - 12))
+    sentinel = catalog / "exportLibrary.db"
+    sentinel.write_bytes(b"OneLibrary presence-only fixture")
+    before = sentinel.read_bytes()
+    doctor = json.loads(run([exe, "doctor", root, "--json", "--check-analysis"], stage, capture=True))
+    if doctor.get("schema_version") != 1 or doctor.get("format") != "both" or sentinel.read_bytes() != before:
+        raise ValueError("Built executable did not inspect the synthetic two-format export read-only")
     return version
 
 

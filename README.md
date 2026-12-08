@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
   <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
-  <a href="https://github.com/fantuz/prolink/pull/1"><img src="https://img.shields.io/badge/Windows%20offline-draft%20PR-8250df" alt="Windows offline CLI draft pull request" height="20"></a>
+  <a href="#offline"><img src="https://img.shields.io/badge/Windows-offline%20CLI-8250df" alt="Windows offline CLI" height="20"></a>
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
@@ -150,7 +150,26 @@ and leaves whoever was reading holding a stale mount.
 
 ```sh
 prolink pcap run.pcap                       # what Pro DJ Link traffic is in a capture
+prolink doctor /path/to/export --check-analysis
 ```
+
+On Windows PowerShell: `prolink-offline.exe doctor 'E:/' --json --check-analysis`.
+Pass the root of the USB-style export, not the database file. The checker does not modify the media,
+open network sockets, or try to decode entire audio tracks. It checks classic
+Device Library references and optionally reads ANLZ sidecars. Use the JSON
+report for automation and review it before sharing, since it can contain track
+paths from the export. See [the report format and exit codes](docs/EXPORT-INTEGRITY.md).
+
+If `exportLibrary.db` is present, the checker reports **OneLibrary detected**;
+it does not read, compare, write or serve that catalog. A valid classic report
+is not proof that the OneLibrary playlists match. See [AlphaTheta’s OneLibrary
+FAQ](https://rekordbox.com/en/support/faq/onelibrary-7/).
+
+For real players, use the [deck qualification procedure](docs/DECK-QUALIFICATION.md)
+to compare browse, load and seek timings on a disposable export. The report
+helper records observations without opening sockets; the Windows live build
+remains experimental and is not part of the standard Windows download.
+
 
 ## Why this exists
 

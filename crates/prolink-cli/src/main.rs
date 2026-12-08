@@ -30,6 +30,7 @@ use prolink::{
 };
 use tracing_subscriber::EnvFilter;
 
+mod doctor;
 mod offline;
 
 use offline::{BoxedError, list_tracks, summarise_capture, truncate};
@@ -233,6 +234,9 @@ enum Command {
         stop_file: Option<PathBuf>,
     },
 
+    /// Inspect a local USB export without modifying it.
+    Doctor(doctor::Args),
+
     /// Read a rekordbox `export.pdb` and list what is on it.
     Tracks {
         /// The database, usually `PIONEER/rekordbox/export.pdb` on the medium.
@@ -405,6 +409,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             )
             .await
         }
+        Command::Doctor(args) => doctor::run(&args),
         Command::Tracks {
             file,
             playlists,

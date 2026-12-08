@@ -97,3 +97,168 @@ fn valid_empty_device_library_works_on_a_unicode_path() -> std::io::Result<()> {
     assert_eq!(result.stdout.as_slice(), b"");
     Ok(())
 }
+
+struct UsbFixture(std::path::PathBuf);
+
+impl UsbFixture {
+    fn create(name: &str) -> std::io::Result<Self> {
+        let root =
+            std::env::temp_dir().join(format!("prolink-doctor-{}-café {name}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let fixture = Self(root);
+        std::fs::create_dir_all(fixture.0.join("PIONEER/rekordbox"))?;
+        Ok(fixture)
+    }
+
+    fn check(&self) -> Result<(Option<i32>, serde_json::Value), Box<dyn std::error::Error>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_prolink-offline"))
+            .args(["doctor", "--json", "--check-analysis", "--"])
+            .arg(&self.0)
+            .output()?;
+        Ok((
+            output.status.code(),
+            serde_json::from_slice(&output.stdout)?,
+        ))
+    }
+}
+
+impl Drop for UsbFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn doctor_distinguishes_mixed_and_onelibrary_only_without_reading_onelibrary()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = UsbFixture::create("detect catalogs")?;
+    let classic_path = fixture.0.join("PIONEER/rekordbox/export.pdb");
+    let one_library = fixture.0.join("PIONEER/rekordbox/exportLibrary.db");
+    // Deliberately not a database: filename-only detection, no claim of validity.
+    let sentinel = b"OneLibrary path sentinel";
+    std::fs::write(&one_library, sentinel)?;
+    let (status, report) = fixture.check()?;
+    assert_eq!(status, Some(1));
+    assert_eq!(
+        report
+            .pointer("/schema_version")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        report
+            .pointer("/format")
+            .and_then(serde_json::Value::as_str),
+        Some("one_library")
+    );
+    assert_eq!(
+        report
+            .pointer("/classic_inspected")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        report
+            .pointer("/one_library_detected")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+
+    let pdb: Vec<u8> = [0u32, 4096, 1]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .chain(std::iter::repeat_n(0, 4096 - 12))
+        .collect();
+    std::fs::write(&classic_path, &pdb)?;
+    let (status, report) = fixture.check()?;
+    assert_eq!(status, Some(0));
+    assert_eq!(
+        report
+            .pointer("/format")
+            .and_then(serde_json::Value::as_str),
+        Some("both")
+    );
+    assert_eq!(
+        report
+            .pointer("/classic_inspected")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        report
+            .pointer("/analysis_validation_requested")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        report
+            .pointer("/counts/errors")
+            .and_then(serde_json::Value::as_u64),
+        Some(0)
+    );
+    assert_eq!(
+        report
+            .pointer("/counts/warnings")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(std::fs::read(one_library)?, sentinel);
+    assert_eq!(std::fs::read(classic_path)?, pdb);
+    Ok(())
+}
+
+#[test]
+fn doctor_returns_machine_readable_classic_format_error() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = UsbFixture::create("invalid classic")?;
+    std::fs::write(
+        fixture.0.join("PIONEER/rekordbox/export.pdb"),
+        b"not a catalog",
+    )?;
+    let (status, report) = fixture.check()?;
+    assert_eq!(status, Some(1));
+    assert_eq!(
+        report
+            .pointer("/format")
+            .and_then(serde_json::Value::as_str),
+        Some("classic")
+    );
+    assert_eq!(
+        report
+            .pointer("/classic_inspected")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        report
+            .pointer("/findings/0/code")
+            .and_then(serde_json::Value::as_str),
+        Some("classic_catalog_invalid")
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_does_not_follow_catalog_links() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = UsbFixture::create("link export")?;
+    let other = UsbFixture::create("different export")?;
+    let catalog = other.0.join("PIONEER/rekordbox/export.pdb");
+    std::fs::write(&catalog, b"not a catalog")?;
+    std::os::unix::fs::symlink(catalog, fixture.0.join("PIONEER/rekordbox/export.pdb"))?;
+    let (status, report) = fixture.check()?;
+    assert_eq!(status, Some(1));
+    assert_eq!(
+        report
+            .pointer("/format")
+            .and_then(serde_json::Value::as_str),
+        Some("none")
+    );
+    assert_eq!(
+        report
+            .pointer("/findings/0/code")
+            .and_then(serde_json::Value::as_str),
+        Some("classic_catalog_not_accessible")
+    );
+    Ok(())
+}
