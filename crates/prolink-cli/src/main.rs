@@ -350,11 +350,8 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             list_media(interface, Duration::from_secs_f32(seconds), claim, number).await
         }
         Command::Rpcinfo { address } => {
-            rpcinfo(
-                address,
-                choose_interface(cli.interface.as_deref()).ok().as_ref(),
-            )
-            .await
+            let interface = choose_interface(cli.interface.as_deref()).ok();
+            rpcinfo(address, interface.as_ref()).await
         }
         Command::PullDb {
             address,
