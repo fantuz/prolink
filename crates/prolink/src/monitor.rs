@@ -92,6 +92,11 @@ const EVENT_CAPACITY: usize = 1024;
 /// makes the display flicker.
 pub const BEAT_STALE_AFTER: Duration = Duration::from_secs(3);
 
+/// A loss of unicast status does not stop broadcast beats. After this grace
+/// period (about fifteen expected status updates), track, transport, sync and
+/// tempo-master observations are unknown, even on a deck still sending beats.
+pub const STATUS_STALE_AFTER: Duration = Duration::from_secs(3);
+
 /// A device that has said nothing on either port for this long is dropped.
 ///
 /// Long enough to outlast a nudged cable or a switch reconverging, which the
@@ -445,7 +450,7 @@ pub struct PlayerState {
     /// The last beat packet. `None` until one arrives — which for a CDJ means
     /// it has not played a rekordbox track since we started listening.
     pub beat: Option<BeatObservation>,
-    /// The last status packet. `None` unless a [`VirtualCdj`] is announcing.
+    /// The last fresh status packet. `None` if status is unavailable or stale.
     pub status: Option<StatusObservation>,
 }
 
@@ -529,9 +534,9 @@ pub enum MonitorEvent {
     /// A device started a beat. One per packet, so about four a second per
     /// playing deck.
     Beat(Box<PlayerState>),
-    /// A device's status changed in a way this crate models. Repeats of an
-    /// unchanged status — the overwhelming majority, at five packets a second —
-    /// are not events.
+    /// A device's status changed, expired, or recovered. The state carries
+    /// no status after expiry. Repeats of an unchanged, fresh status are not
+    /// events.
     Status(Box<PlayerState>),
     /// Tempo master moved, or was lost.
     TempoMaster(Option<DeviceNumber>),
@@ -568,17 +573,33 @@ struct Entry {
     name: DeviceName,
     beat: Option<(Beat, Instant)>,
     status: Option<(PlayerStatus, Instant)>,
+    /// Kept separately so an expired status-only player is not forgotten early.
+    last_heard: Instant,
     /// Set while the device is beating, so that stopping is reported once
     /// rather than at every tick of the reaper.
     beating: bool,
 }
 
 impl Entry {
-    fn last_heard(&self) -> Option<Instant> {
-        match (self.beat, self.status) {
-            (Some((_, beat)), Some((_, status))) => Some(beat.max(status)),
-            (Some((_, at)), None) | (None, Some((_, at))) => Some(at),
-            (None, None) => None,
+    fn fresh_status(&self, now: Instant) -> Option<(PlayerStatus, Instant)> {
+        self.status
+            .filter(|(_, at)| now.saturating_duration_since(*at) <= STATUS_STALE_AFTER)
+    }
+
+    fn snapshot(&self, device: DeviceNumber, now: Instant) -> PlayerState {
+        PlayerState {
+            device,
+            name: self.name,
+            beat: self.beat.map(|(beat, at)| BeatObservation {
+                beat,
+                age: now.saturating_duration_since(at),
+            }),
+            status: self
+                .fresh_status(now)
+                .map(|(status, at)| StatusObservation {
+                    status,
+                    age: now.saturating_duration_since(at),
+                }),
         }
     }
 }
@@ -587,33 +608,29 @@ impl Entry {
 #[derive(Debug, Default)]
 struct PlayerTable {
     players: BTreeMap<DeviceNumber, Entry>,
-    master: Option<DeviceNumber>,
+    /// Timestamp of the status that established the claim or handoff.
+    master: Option<(DeviceNumber, Instant)>,
 }
 
 impl PlayerTable {
-    fn entry(&mut self, device: DeviceNumber, name: DeviceName) -> &mut Entry {
+    fn entry(&mut self, device: DeviceNumber, name: DeviceName, now: Instant) -> &mut Entry {
         let entry = self.players.entry(device).or_insert_with(|| Entry {
             name,
             beat: None,
             status: None,
+            last_heard: now,
             beating: false,
         });
         entry.name = name;
+        entry.last_heard = entry.last_heard.max(now);
         entry
     }
 
     fn observe_beat(&mut self, beat: &Beat, now: Instant) -> MonitorEvent {
-        let entry = self.entry(beat.device, beat.name);
+        let entry = self.entry(beat.device, beat.name, now);
         entry.beat = Some((*beat, now));
         entry.beating = true;
-        MonitorEvent::Beat(Box::new(self.state(beat.device, now).unwrap_or(
-            PlayerState {
-                device: beat.device,
-                name: beat.name,
-                beat: None,
-                status: None,
-            },
-        )))
+        MonitorEvent::Beat(Box::new(entry.snapshot(beat.device, now)))
     }
 
     /// Fold in a status packet. Returns nothing when it says the same as the
@@ -635,18 +652,19 @@ impl PlayerTable {
             beat: packet.beat_number(),
             beat_in_bar: packet.beat_in_bar(),
         };
-        let entry = self.entry(device, packet.name());
+        let entry = self.entry(device, packet.name(), now);
         let changed = entry
-            .status
+            .fresh_status(now)
             .map(|(previous, _)| previous.without_position())
             != Some(status.without_position());
         entry.status = Some((status, now));
 
         let mut events = Vec::new();
-        if changed && let Some(state) = self.state(device, now) {
-            events.push(MonitorEvent::Status(Box::new(state)));
+        if changed {
+            events.push(MonitorEvent::Status(Box::new(entry.snapshot(device, now))));
         }
-        if let Some(event) = self.settle_master(device, status.is_tempo_master, status.yielding_to)
+        if let Some(event) =
+            self.settle_master(device, status.is_tempo_master, status.yielding_to, now)
         {
             events.push(event);
         }
@@ -672,35 +690,37 @@ impl PlayerTable {
         device: DeviceNumber,
         claims: bool,
         yielding_to: Option<DeviceNumber>,
+        now: Instant,
     ) -> Option<MonitorEvent> {
-        let was = self.master;
+        let was = self.master_number();
         match yielding_to {
             // Only to a device that has actually been heard from, so a stray
             // byte cannot invent a master that is not on the network.
             Some(successor) if self.players.contains_key(&successor) => {
-                self.master = Some(successor);
+                self.master = Some((successor, now));
             }
-            _ if claims => self.master = Some(device),
+            _ if claims => self.master = Some((device, now)),
             _ if was == Some(device) => self.master = None,
             _ => {}
         }
-        (self.master != was).then_some(MonitorEvent::TempoMaster(self.master))
+        let master = self.master_number();
+        (master != was).then_some(MonitorEvent::TempoMaster(master))
+    }
+
+    fn master_number(&self) -> Option<DeviceNumber> {
+        self.master.map(|(number, _)| number)
+    }
+
+    fn fresh_master(&self, now: Instant) -> Option<DeviceNumber> {
+        self.master
+            .filter(|(_, at)| now.saturating_duration_since(*at) <= STATUS_STALE_AFTER)
+            .map(|(number, _)| number)
     }
 
     fn state(&self, device: DeviceNumber, now: Instant) -> Option<PlayerState> {
-        let entry = self.players.get(&device)?;
-        Some(PlayerState {
-            device,
-            name: entry.name,
-            beat: entry.beat.map(|(beat, at)| BeatObservation {
-                beat,
-                age: now.saturating_duration_since(at),
-            }),
-            status: entry.status.map(|(status, at)| StatusObservation {
-                status,
-                age: now.saturating_duration_since(at),
-            }),
-        })
+        self.players
+            .get(&device)
+            .map(|entry| entry.snapshot(device, now))
     }
 
     fn snapshot(&self, now: Instant) -> Vec<PlayerState> {
@@ -724,16 +744,20 @@ impl PlayerTable {
                 entry.beating = false;
                 events.push(MonitorEvent::Stopped(*device));
             }
-            if entry
-                .last_heard()
-                .is_none_or(|at| now.saturating_duration_since(at) > FORGET_AFTER)
-            {
+            if now.saturating_duration_since(entry.last_heard) > FORGET_AFTER {
                 gone.push(*device);
+            } else if entry.status.is_some() && entry.fresh_status(now).is_none() {
+                entry.status = None;
+                events.push(MonitorEvent::Status(Box::new(entry.snapshot(*device, now))));
             }
+        }
+        if self.master.is_some() && self.fresh_master(now).is_none() {
+            self.master = None;
+            events.push(MonitorEvent::TempoMaster(None));
         }
         for device in gone {
             self.players.remove(&device);
-            if self.master == Some(device) {
+            if self.master_number() == Some(device) {
                 self.master = None;
                 events.push(MonitorEvent::TempoMaster(None));
             }
@@ -888,9 +912,10 @@ impl Monitor {
     /// Who holds tempo master.
     ///
     /// Always `None` without [`Self::watches_status`], because mastership is
-    /// published only on 50002.
+    /// published only on 50002. A claim that has not been refreshed for
+    /// [`STATUS_STALE_AFTER`] is also treated as unknown.
     pub fn tempo_master(&self) -> Option<DeviceNumber> {
-        self.with_table(|table| table.master)
+        self.with_table(|table| table.fresh_master(Instant::now()))
     }
 
     /// Subscribe to changes.
@@ -917,7 +942,7 @@ impl Monitor {
                 let Some(datagram) = receive(&socket, &mut buffer, "beat").await else {
                     return;
                 };
-                let decoded = match beat::decode(&datagram) {
+                let decoded = match beat::decode(datagram) {
                     Ok(decoded) => decoded,
                     Err(error) => {
                         trace!(%error, bytes = datagram.len(), "undecodable datagram on 50001");
@@ -960,7 +985,7 @@ impl Monitor {
                 let Some(datagram) = receive(&socket, &mut buffer, "status").await else {
                     return;
                 };
-                observe_status_datagram(&players, &events, &datagram, ours);
+                observe_status_datagram(&players, &events, datagram, ours);
             }
         })
     }
@@ -1042,8 +1067,12 @@ fn observe_status_datagram(
     }
 }
 
-/// Receive one datagram, or `None` once the socket is closed.
-async fn receive(socket: &UdpSocket, buffer: &mut [u8], port: &'static str) -> Option<Vec<u8>> {
+/// Borrow one datagram from the reusable buffer, or `None` on a socket error.
+async fn receive<'buf>(
+    socket: &UdpSocket,
+    buffer: &'buf mut [u8],
+    port: &'static str,
+) -> Option<&'buf [u8]> {
     loop {
         let (len, from) = match socket.recv_from(buffer).await {
             Ok(received) => received,
@@ -1055,9 +1084,7 @@ async fn receive(socket: &UdpSocket, buffer: &mut [u8], port: &'static str) -> O
         if !matches!(from, SocketAddr::V4(_)) {
             continue;
         }
-        if let Some(datagram) = buffer.get(..len) {
-            return Some(datagram.to_vec());
-        }
+        return buffer.get(..len);
     }
 }
 
@@ -1333,7 +1360,7 @@ mod tests {
         assert_eq!(state.is_tempo_master(), None);
         assert_eq!(state.play_state(), None);
         assert_eq!(state.track(), None);
-        assert_eq!(table.master, None);
+        assert_eq!(table.master_number(), None);
     }
 
     #[test]
@@ -1354,7 +1381,7 @@ mod tests {
         assert_eq!(track.slot, Slot::USB);
         assert_eq!(track.kind, TrackKind::REKORDBOX);
         assert_eq!(track.source_player, device(3));
-        assert_eq!(table.master, Some(device(3)));
+        assert_eq!(table.master_number(), Some(device(3)));
     }
 
     #[test]
@@ -1389,11 +1416,11 @@ mod tests {
         let mut table = PlayerTable::default();
         let now = Instant::now();
         table.observe_status(&status_from(1, PlayState::PLAYING.0, true, 10), now);
-        assert_eq!(table.master, Some(device(1)));
+        assert_eq!(table.master_number(), Some(device(1)));
 
         let events = table.observe_status(&status_from(2, PlayState::PLAYING.0, true, 20), now);
         assert!(events.contains(&MonitorEvent::TempoMaster(Some(device(2)))));
-        assert_eq!(table.master, Some(device(2)));
+        assert_eq!(table.master_number(), Some(device(2)));
 
         // The old master dropping the flag must not take the new one with it.
         let events = table.observe_status(&status_from(1, PlayState::PLAYING.0, false, 10), now);
@@ -1403,7 +1430,7 @@ mod tests {
                 .any(|event| matches!(event, MonitorEvent::TempoMaster(_))),
             "device 1 giving up a role it no longer holds changes nothing"
         );
-        assert_eq!(table.master, Some(device(2)));
+        assert_eq!(table.master_number(), Some(device(2)));
     }
 
     #[test]
@@ -1413,7 +1440,121 @@ mod tests {
         table.observe_status(&status_from(1, PlayState::PLAYING.0, true, 10), now);
         let events = table.observe_status(&status_from(1, PlayState::PAUSED.0, false, 10), now);
         assert!(events.contains(&MonitorEvent::TempoMaster(None)));
-        assert_eq!(table.master, None);
+        assert_eq!(table.master_number(), None);
+    }
+
+    #[test]
+    fn beats_do_not_keep_stale_status_or_master_alive_and_status_recovers() {
+        let mut table = PlayerTable::default();
+        let start = Instant::now();
+        let player = device(2);
+        let status = status_from(2, PlayState::PLAYING.0, true, 182);
+        table.observe_status(&status, start);
+        let expiry = start + STATUS_STALE_AFTER + Duration::from_millis(1);
+
+        // A snapshot is honest even before the periodic reaper next ticks.
+        let MonitorEvent::Beat(beat_state) = table.observe_beat(&beat_at(2, 3), expiry) else {
+            panic!("expected a beat");
+        };
+        assert!(beat_state.is_beating());
+        assert!(beat_state.effective_bpm().is_some());
+        assert_eq!(beat_state.track(), None);
+        assert_eq!(beat_state.play_state(), None);
+        assert_eq!(beat_state.is_tempo_master(), None);
+        assert_eq!(table.fresh_master(expiry), None);
+
+        let events = table.reap(expiry);
+        assert!(matches!(
+            events.as_slice(),
+            [MonitorEvent::Status(state), MonitorEvent::TempoMaster(None)]
+                if state.device == player && state.status.is_none()
+        ));
+        let returned = expiry + Duration::from_millis(1);
+        assert!(table.reap(returned).is_empty());
+        let events = table.observe_status(&status, returned);
+        assert!(matches!(
+            events.as_slice(),
+            [MonitorEvent::Status(state), MonitorEvent::TempoMaster(Some(master))]
+                if state.track().map(|track| track.id) == Some(182) && *master == player
+        ));
+        assert_eq!(table.fresh_master(returned), Some(player));
+    }
+
+    #[test]
+    fn an_expired_status_only_player_is_not_forgotten_early() {
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        table.observe_status(&status_from(4, PlayState::PAUSED.0, false, 7), now);
+        let expiry = now + STATUS_STALE_AFTER + Duration::from_millis(1);
+        assert!(matches!(
+            table.reap(expiry).as_slice(),
+            [MonitorEvent::Status(state)] if state.status.is_none()
+        ));
+        assert_eq!(table.snapshot(expiry).len(), 1);
+        assert!(table.reap(expiry + Duration::from_millis(250)).is_empty());
+        assert_eq!(
+            table.reap(now + FORGET_AFTER + Duration::from_millis(1)),
+            vec![MonitorEvent::Gone(device(4))]
+        );
+    }
+
+    #[test]
+    fn a_beat_received_earlier_does_not_rewind_last_heard() {
+        // Separate socket tasks can capture time before acquiring the table lock.
+        let mut table = PlayerTable::default();
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_secs(1);
+        table.observe_status(&status_from(2, PlayState::PAUSED.0, false, 7), later);
+        table.observe_beat(&beat_at(2, 2), earlier);
+        let first_check = earlier + FORGET_AFTER + Duration::from_millis(1);
+        assert!(
+            !table
+                .reap(first_check)
+                .contains(&MonitorEvent::Gone(device(2)))
+        );
+        assert_eq!(table.snapshot(first_check).len(), 1);
+        assert_eq!(
+            table.reap(later + FORGET_AFTER + Duration::from_millis(1)),
+            vec![MonitorEvent::Gone(device(2))]
+        );
+    }
+
+    #[tokio::test]
+    async fn receives_exact_datagram_length_in_the_reused_buffer() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = receiver.local_addr().unwrap();
+        let mut buffer = [0u8; 32];
+        let pointer = buffer.as_ptr();
+        for payload in [&b"longer first datagram"[..], &b"short"[..]] {
+            sender.send_to(payload, target).await.unwrap();
+            let datagram = tokio::time::timeout(
+                Duration::from_secs(1),
+                receive(&receiver, &mut buffer, "test"),
+            )
+            .await
+            .expect("loopback datagram arrived before deadline")
+            .expect("a datagram");
+            assert_eq!(datagram.as_ptr(), pointer);
+            assert_eq!(datagram, payload);
+        }
+    }
+
+    #[test]
+    fn equal_fresh_status_continues_to_refresh_master_claim() {
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        let status = status_from(3, PlayState::PLAYING.0, true, 182);
+        table.observe_status(&status, now);
+        let refresh = now + STATUS_STALE_AFTER;
+        assert!(table.observe_status(&status, refresh).is_empty());
+        let later = refresh + Duration::from_millis(1);
+        assert!(table.reap(later).is_empty());
+        assert_eq!(table.fresh_master(later), Some(device(3)));
+        assert_eq!(
+            table.state(device(3), later).unwrap().track().unwrap().id,
+            182
+        );
     }
 
     #[test]
@@ -1438,13 +1579,13 @@ mod tests {
         let mut table = PlayerTable::default();
         let start = Instant::now();
         table.observe_status(&status_from(4, PlayState::PLAYING.0, true, 7), start);
-        assert_eq!(table.master, Some(device(4)));
+        assert_eq!(table.master_number(), Some(device(4)));
 
         let events = table.reap(start + FORGET_AFTER + Duration::from_secs(1));
         assert!(events.contains(&MonitorEvent::Gone(device(4))));
         assert!(events.contains(&MonitorEvent::TempoMaster(None)));
         assert!(table.snapshot(start).is_empty());
-        assert_eq!(table.master, None);
+        assert_eq!(table.master_number(), None);
     }
 
     /// The outgoing master mid-handoff: still claiming, but naming its
@@ -1467,7 +1608,11 @@ mod tests {
             let now = Instant::now();
             table.observe_status(&status_from(2, PlayState::PLAYING.0, true, 182), now);
             table.observe_status(&status_from(1, PlayState::PLAYING.0, false, 7), now);
-            assert_eq!(table.master, Some(device(2)), "device 2 starts as master");
+            assert_eq!(
+                table.master_number(),
+                Some(device(2)),
+                "device 2 starts as master"
+            );
 
             let claiming = status_from(1, PlayState::PLAYING.0, true, 7);
             let dropped = status_from(2, PlayState::PLAYING.0, false, 182);
@@ -1493,7 +1638,7 @@ mod tests {
                 vec![Some(device(1))],
                 "mastership moved straight from 2 to 1 (reversed: {reversed})"
             );
-            assert_eq!(table.master, Some(device(1)));
+            assert_eq!(table.master_number(), Some(device(1)));
         }
     }
 
@@ -1505,7 +1650,7 @@ mod tests {
         let now = Instant::now();
         table.observe_status(&status_from(2, PlayState::PLAYING.0, true, 182), now);
         table.observe_status(&yielding_status(2, 4), now);
-        assert_eq!(table.master, Some(device(2)));
+        assert_eq!(table.master_number(), Some(device(2)));
     }
 
     #[test]
@@ -1521,6 +1666,30 @@ mod tests {
         assert_eq!(state.track().map(|track| track.id), Some(182));
         assert_eq!(state.beat_in_bar().map(BeatInBar::get), Some(3));
         assert_eq!(table.snapshot(now).len(), 1, "one player, not two");
+    }
+
+    #[test]
+    fn six_device_numbers_keep_separate_monitor_state() {
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        for number in 1..=6 {
+            table.observe_beat(&beat_at(number, 3), now);
+            table.observe_status(
+                &status_from(number, PlayState::PLAYING.0, number == 6, u32::from(number)),
+                now,
+            );
+        }
+        let players = table.snapshot(now);
+        assert_eq!(players.len(), 6);
+        for (player, number) in players.iter().zip(1..=6) {
+            assert_eq!(player.device, device(number));
+            assert_eq!(
+                player.track().map(|track| track.id),
+                Some(u32::from(number))
+            );
+            assert!(player.is_beating());
+        }
+        assert_eq!(table.fresh_master(now), Some(device(6)));
     }
 
     #[test]
