@@ -34,6 +34,14 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.3 (fantuz fork)
+
+- Expire unavailable track, transport, sync and tempo-master status independently
+  of broadcast beats. Recover when unicast status resumes without dropping a
+  still-live player's row. The status CLI distinguishes unknown from no track.
+- Parse monitor datagrams directly from the reusable receive buffer instead of
+  allocating and copying each packet. There is no LINK wire-format change.
+
 ## 0.5.2 (fantuz fork)
 
 - Put the verified platform packages first in the README; keep Cargo as the

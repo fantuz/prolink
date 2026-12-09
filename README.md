@@ -46,6 +46,8 @@ what the hardware does, the hardware wins and the doc comment says so.
 > running firmware 1.44. The packaged fork runs native CI and loopback tests;
 > those do not qualify other models, firmware, or real rigs. See the
 > [deck qualification checklist](docs/DECK-QUALIFICATION.md).
+> See [deck limits and fault isolation](docs/LINK-RELIABILITY.md) for player
+> numbers, discovery versus sharing, and a stage-by-stage LINK checklist.
 >
 > One known gap: the **key-matching indicator** does not light on a deck
 > browsing this server, and every field we send has been byte-compared against

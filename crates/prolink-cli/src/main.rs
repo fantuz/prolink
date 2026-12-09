@@ -1134,7 +1134,7 @@ fn render_players(monitor: &Monitor) -> Vec<String> {
             phase_cell(&player),
             sync_cell(&player, known),
             master_cell(&player, known),
-            state_cell(&player, known),
+            state_cell(&player),
             loaded_cell(&player, known),
         ));
     }
@@ -1205,12 +1205,10 @@ fn sync_cell(player: &PlayerState, known: bool) -> &'static str {
     }
 }
 
-fn state_cell(player: &PlayerState, known: bool) -> String {
-    match player.play_state() {
-        Some(state) => state.to_string(),
-        None if known => String::from("-"),
-        None => String::from("?"),
-    }
+fn state_cell(player: &PlayerState) -> String {
+    player
+        .play_state()
+        .map_or_else(|| String::from("?"), |state| state.to_string())
 }
 
 fn loaded_cell(player: &PlayerState, known: bool) -> String {
@@ -1219,7 +1217,8 @@ fn loaded_cell(player: &PlayerState, known: bool) -> String {
             "player {} {} #{} ({})",
             track.source_player, track.slot, track.id, track.kind
         ),
-        None if known => String::from("nothing"),
+        None if player.status.is_some() => String::from("nothing"),
+        None if known => String::from("?"),
         None => String::from("? (needs --announce)"),
     }
 }
@@ -1395,6 +1394,21 @@ async fn announce(
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn unknown_status_is_not_displayed_as_an_empty_deck() {
+        let player = PlayerState {
+            device: DeviceNumber::new(2).unwrap(),
+            name: DeviceName::default(),
+            beat: None,
+            status: None,
+        };
+        assert_eq!(state_cell(&player), "?");
+        assert_eq!(loaded_cell(&player, true), "?");
+        assert_eq!(loaded_cell(&player, false), "? (needs --announce)");
+        assert_eq!(master_cell(&player, true), "?");
+        assert_eq!(sync_cell(&player, true), "?");
+    }
 
     #[test]
     fn only_an_opted_in_json_watch_accepts_an_owner_pipe() -> Result<(), clap::Error> {
