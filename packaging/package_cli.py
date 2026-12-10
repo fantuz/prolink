@@ -83,8 +83,8 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     if not offline and not {"devices", "serve"} <= commands:
         raise ValueError("Live artifact lacks device discovery or serving help")
     if wired:
-        if not {"interfaces", "devices", "serve"} <= commands or commands & {
-            "status", "announce", "media", "rpcinfo", "browse", "pull-db",
+        if not {"interfaces", "devices", "serve", "browse", "pull-db"} <= commands or commands & {
+            "status", "announce", "media", "rpcinfo",
         }:
             raise ValueError("Windows wired CLI exposes the wrong network commands")
         # All these invocations must fail before opening a socket.
@@ -92,6 +92,10 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
             (["devices"], b"--interface"),
             (["--interface", "__prolink_nonexistent_adapter__", "devices"], b"No eligible"),
             (["serve", "--usb", "missing"], b"--interface"),
+            (["browse", "169.254.42.6"], b"--interface"),
+            (["pull-db", "169.254.42.6"], b"--interface"),
+            (["--interface", "__prolink_nonexistent_adapter__", "browse", "169.254.42.6"], b"No eligible"),
+            (["--interface", "__prolink_nonexistent_adapter__", "pull-db", "169.254.42.6"], b"No eligible"),
             (["rpcinfo", "127.0.0.1"], b"Windows LINK supports"),
         ):
             failure = subprocess.run([exe, *argv], cwd=stage, capture_output=True, timeout=10)

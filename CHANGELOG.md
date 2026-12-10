@@ -34,6 +34,14 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.6 (fantuz fork)
+
+- Enable `browse` and `pull-db` on the Windows wired CLI. Both require the
+  explicitly selected Ethernet adapter and a link-local player. Browsing
+  joins LINK; pulling a classic catalog does not claim a number.
+- Pin both dbserver TCP connections to the selected adapter. Validate a
+  downloaded catalog before saving it to a new filename; never overwrite.
+
 ## 0.5.4 (fantuz fork)
 
 - Tell a clean LINK share stop from a timeout waiting for deck mounts. The

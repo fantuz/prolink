@@ -25,8 +25,8 @@
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-use socket2::{Domain, Protocol, Socket, Type};
-use tokio::net::{TcpListener, UdpSocket};
+use socket2::{Domain, Protocol, SockRef, Socket, Type};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
 use crate::interface::Interface;
 use crate::{Error, Result};
@@ -167,6 +167,29 @@ fn bind_sharing(
     UdpSocket::from_std(socket.into()).map_err(Error::io("registering a UDP socket with tokio"))
 }
 
+/// Connect from the selected source address and interface, not the host's
+/// default route. This applies both to the dbserver port query and its session.
+pub(crate) async fn connect_tcp(
+    peer: SocketAddrV4,
+    interface: Option<&Interface>,
+) -> Result<TcpStream> {
+    const CONNECT: &str = "connecting to the dbserver peer";
+    let Some(interface) = interface else {
+        return TcpStream::connect(peer).await.map_err(Error::io(CONNECT));
+    };
+    let socket = TcpSocket::new_v4().map_err(Error::io("creating a TCP client socket"))?;
+    pin_to_interface(&SockRef::from(&socket), interface, false)?;
+    socket
+        .bind(SocketAddrV4::new(interface.ip, 0).into())
+        .map_err(Error::io(
+            "binding the dbserver client to the selected IPv4 address",
+        ))?;
+    socket
+        .connect(peer.into())
+        .await
+        .map_err(Error::io(CONNECT))
+}
+
 /// Listen on a TCP port, taking connections only from `interface` when one is
 /// given.
 ///
@@ -270,6 +293,30 @@ fn pin_to_interface(socket: &Socket, interface: &Interface, _datagram: bool) -> 
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn tcp_client_uses_the_selected_source_address() {
+        let local_source = Ipv4Addr::new(127, 0, 0, 2);
+        let interface = Interface {
+            name: "lo".to_owned(),
+            index: 1,
+            ip: local_source,
+            netmask: Ipv4Addr::new(255, 0, 0, 0),
+            mac: prolink_proto::MacAddress::default(),
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("loopback listener");
+        let SocketAddr::V4(destination) = listener.local_addr().expect("listener address") else {
+            unreachable!("only IPv4 was bound");
+        };
+        let _bound = connect_tcp(destination, Some(&interface))
+            .await
+            .expect("pinned TCP client");
+        let (_, peer) = listener.accept().await.expect("accepted client");
+        assert_eq!(peer.ip(), local_source);
+    }
+
     #[tokio::test]
     async fn two_sockets_can_hold_the_same_port() {
         // A DJ will have rekordbox or another tool open. Failing to bind
@@ -330,7 +377,7 @@ mod tests {
         // Linux refuses it at once; macOS lets the connection wait unanswered.
         let connected = tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&listener))),
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&listener))),
         )
         .await;
         assert!(
@@ -344,7 +391,7 @@ mod tests {
     async fn a_listener_pinned_to_nothing_takes_every_interface() {
         let listener = listen(Ipv4Addr::UNSPECIFIED, 0, None, "listening").expect("listen");
         let (connected, accepted) = tokio::join!(
-            tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&listener))),
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&listener))),
             listener.accept()
         );
         assert!(connected.is_ok(), "{connected:?}");
