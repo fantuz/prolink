@@ -219,10 +219,8 @@ impl NfsServer {
         // And 111 last, because it is the only one that can fail for want of
         // privilege and the only one whose failure is worth an error.
         let portmap = bind_portmapper(config.portmap_port, interface)?;
-        let portmap_port = port_of(&portmap)?;
-
         let ports = Ports {
-            portmap: portmap_port,
+            portmap: port_of(&portmap)?,
             mount: mount_port,
             nfs: nfs_port,
         };
@@ -242,6 +240,31 @@ impl NfsServer {
             );
         }
 
+        Ok(Self::start_sockets(vfs, ports, portmap, mount, nfs))
+    }
+
+    /// Run the production RPC handlers over IPv4 loopback only.
+    ///
+    /// All three ports are ephemeral. No physical adapter, elevated port,
+    /// or player announcement is needed. Call from a Tokio runtime.
+    pub fn start_loopback(vfs: Arc<RwLock<Vfs>>) -> Result<Self> {
+        let bind = || socket::bind_exclusive(Ipv4Addr::LOCALHOST, 0, None);
+        let (portmap, mount, nfs) = (bind()?, bind()?, bind()?);
+        let ports = Ports {
+            portmap: port_of(&portmap)?,
+            mount: port_of(&mount)?,
+            nfs: port_of(&nfs)?,
+        };
+        Ok(Self::start_sockets(vfs, ports, portmap, mount, nfs))
+    }
+
+    fn start_sockets(
+        vfs: Arc<RwLock<Vfs>>,
+        ports: Ports,
+        portmap: UdpSocket,
+        mount: UdpSocket,
+        nfs: UdpSocket,
+    ) -> Self {
         let dispatcher = Arc::new(Dispatcher::new(vfs, ports));
         let limit = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
         let tasks = [
@@ -260,11 +283,11 @@ impl NfsServer {
         })
         .collect();
 
-        Ok(Self {
+        Self {
             ports,
             dispatcher,
             tasks,
-        })
+        }
     }
 
     /// Where the three servers ended up.

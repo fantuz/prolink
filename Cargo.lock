@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "prolink"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "fs4",
  "lofty",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-capture"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "etherparse",
  "pcap-file",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-cli"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "clap",
  "prolink",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-cxx"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-proto"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "binrw",
  "prolink-capture",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-rekordbox"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "binrw",
  "rekordcrate",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "prolink-win-net"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "socket2",
  "windows-sys",

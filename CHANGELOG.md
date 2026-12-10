@@ -34,6 +34,14 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.5 (fantuz fork)
+
+- Prolink Desktop offers **Share / Monitor** or **Test Deck** at startup.
+  Test Deck uses the existing dbserver and NFS protocol implementations on
+  IPv4 loopback, without announcing a player or exposing the export to the LAN.
+- Browse classic USB export tracks and playlists, then test a selected file
+  with bounded NFS reads. The diagnostic does not decode audio or test firmware.
+
 ## 0.5.4 (fantuz fork)
 
 - Tell a clean LINK share stop from a timeout waiting for deck mounts. The

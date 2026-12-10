@@ -78,9 +78,9 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     commands = {line.split()[0] for line in help_text.splitlines() if line.startswith("  ") and line.split()}
     if not {"tracks", "pcap", "doctor"} <= commands:
         raise ValueError("Missing offline CLI commands")
-    if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db"}:
+    if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db", "test-deck"}:
         raise ValueError("Windows offline artifact exposes live network operations")
-    if not offline and not {"devices", "serve"} <= commands:
+    if not offline and not {"devices", "serve", "test-deck"} <= commands:
         raise ValueError("Live artifact lacks device discovery or serving help")
     if wired:
         if not {"interfaces", "devices", "serve"} <= commands or commands & {
@@ -124,6 +124,15 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     doctor = json.loads(run([exe, "doctor", root, "--json", "--check-analysis"], stage, capture=True, timeout=15))
     if doctor.get("schema_version") != 1 or doctor.get("format") != "both" or sentinel.read_bytes() != before:
         raise ValueError("Built executable did not inspect the synthetic two-format export read-only")
+    if not offline:
+        catalog_before = (catalog / "export.pdb").read_bytes()
+        test_deck = json.loads(run([exe, "test-deck", "--", root], stage, capture=True, timeout=30))
+        if (test_deck.get("schema_version") != 1 or test_deck.get("mode") != "loopback"
+                or not test_deck.get("menus") or test_deck.get("rows") != []
+                or test_deck.get("entries_returned_by_server") != 0
+                or (catalog / "export.pdb").read_bytes() != catalog_before
+                or sentinel.read_bytes() != before):
+            raise ValueError("Built executable did not browse the synthetic export over loopback")
     return version
 
 
