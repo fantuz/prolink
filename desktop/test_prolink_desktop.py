@@ -180,13 +180,29 @@ class ShareTests(unittest.TestCase):
         self.wait(share.tick)
         self.assertTrue(share.ejected)
         self.assertFalse(share.forced)
+        self.assertEqual(share.finished_status(), "Media ejected. Sharing is off.")
+
+    def test_timeout_does_not_report_ejected_even_with_successful_exit(self):
+        timeout = "sharing stopped; waiting for deck eject timed out (pending mounts: 2)"
+        share = self.fake_share(f"import sys; print({desktop.READY.decode()!r}); "
+                                f"sys.stdin.read(); print({timeout!r})")
+        self.wait(lambda: share.ready)
+        share.stop()
+        self.wait(share.tick)
+        self.assertEqual(share.proc.returncode, 0)
+        self.assertEqual(share.mounts_pending, 2)
+        self.assertFalse(share.ejected)
+        self.assertIn("Check the decks before unplugging", share.finished_status())
 
     def test_stderr_never_claims_readiness_or_clean_eject(self):
         share = self.fake_share(f"import sys; print({desktop.READY.decode()!r}, file=sys.stderr); "
-                                f"print({desktop.EJECTED.decode()!r}, file=sys.stderr)")
+                                f"print({desktop.EJECTED.decode()!r}, file=sys.stderr); "
+                                "print('sharing stopped; waiting for deck eject timed out "
+                                "(pending mounts: 2)', file=sys.stderr)")
         self.wait(share.tick)
         self.assertFalse(share.ready)
         self.assertFalse(share.ejected)
+        self.assertIsNone(share.mounts_pending)
 
 
 if __name__ == "__main__":

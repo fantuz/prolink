@@ -34,6 +34,12 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
+## 0.5.4 (fantuz fork)
+
+- Tell a clean LINK share stop from a timeout waiting for deck mounts. The
+  CLI reports pending mounts and Desktop prompts you to check the decks
+  before unplugging. The eject sequence and network behavior are unchanged.
+
 ## 0.5.3 (fantuz fork)
 
 - Expire unavailable track, transport, sync and tempo-master status independently
