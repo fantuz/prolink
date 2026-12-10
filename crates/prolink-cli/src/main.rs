@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use prolink::consume::{DbClient, NfsClient};
-use prolink::serve::{Medium, ServedSlot, VirtualPlayer, VirtualPlayerConfig};
+use prolink::serve::{Medium, ServedSlot, ShutdownOutcome, VirtualPlayer, VirtualPlayerConfig};
 use prolink::virtual_cdj::{Numbering, VirtualCdjConfig};
 use prolink::{
     BeatInBar, BrowsableDeviceNumber, DeviceName, DeviceNumber, Discovery, Interface, Monitor,
@@ -733,7 +733,7 @@ async fn serve(
     // and take a second ctrl-c as "I know, go now".
     println!("ejecting our media so the players reading it can unmount cleanly...");
     tokio::select! {
-        () = server.shutdown() => println!("media ejected; stopped"),
+        outcome = server.shutdown_with_outcome() => println!("{}", share_stop_line(outcome)),
         result = tokio::signal::ctrl_c() => {
             result?;
             eprintln!("stopping now; a player may be left holding a stale mount");
@@ -741,6 +741,21 @@ async fn serve(
     }
     stop?;
     Ok(())
+}
+
+// The Desktop reads this stdout marker. Keep the clean case compatible with
+// existing callers and never emit it when a mount missed the deadline.
+fn share_stop_line(outcome: ShutdownOutcome) -> String {
+    match outcome {
+        ShutdownOutcome::NoMounts | ShutdownOutcome::MountsReleased => {
+            "media ejected; stopped".to_owned()
+        }
+        ShutdownOutcome::MountTimeout { remaining } => {
+            format!(
+                "sharing stopped; waiting for deck eject timed out (pending mounts: {remaining})"
+            )
+        }
+    }
 }
 
 // The desktop keeps this pipe open for the session. A crash or a regular
@@ -1394,6 +1409,24 @@ async fn announce(
 #[cfg(test)]
 mod stop_tests {
     use super::*;
+
+    #[test]
+    fn shutdown_timeout_is_not_reported_as_a_clean_eject() {
+        assert_eq!(
+            share_stop_line(ShutdownOutcome::NoMounts),
+            "media ejected; stopped"
+        );
+        assert_eq!(
+            share_stop_line(ShutdownOutcome::MountsReleased),
+            "media ejected; stopped"
+        );
+        assert_eq!(
+            share_stop_line(ShutdownOutcome::MountTimeout {
+                remaining: std::num::NonZeroUsize::MIN,
+            }),
+            "sharing stopped; waiting for deck eject timed out (pending mounts: 1)"
+        );
+    }
 
     #[test]
     fn unknown_status_is_not_displayed_as_an_empty_deck() {

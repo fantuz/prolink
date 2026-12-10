@@ -28,7 +28,9 @@ See [AlphaTheta's player-limit FAQ](https://pioneer-support.zendesk.com/hc/en-us
 | Load / seek | The same known-good track loads, plays and seeks while another deck browses. | Record per-stage latency and first failing operation, including retries/timeouts and whether local USB has the same symptom. Emergency Loop is a symptom, not proof of a particular switch, firmware or server bug. |
 | Reconnect / eject | A brief interruption is shown as stale/unknown, then the right deck and track recover. Deliberate shutdown follows the eject path. | Keep beat liveness separate from track, play and master status. Check that a changed device or remount cannot reuse old status or a stale file handle indefinitely. |
 
-A **ready** banner means the local helper started, not that a deck mounted or browsed it. During a planned stop, leave Ethernet connected until ejection finishes. The stop sequence has a bounded wait: if the log says a mount timed out, don't read the generic “ejected” message as confirmation from every deck.
+A **ready** banner means the local helper started, not that a deck mounted or browsed it. During a planned stop, leave Ethernet connected until ejection finishes. The stop sequence has a bounded wait. If any tracked mounts remain at the
+deadline, Prolink reports a timeout instead of “media ejected.” The count is
+mounts, not decks. Even a clean stop does not confirm what a deck displayed.
 
 The vendor's [troubleshooting guide](https://forums.pioneerdj.com/hc/en-us/articles/205021519-Read-this-article-before-posting-for-help-with-rekordbox) and [community support discussion on Emergency Loop](https://forums.pioneerdj.com/hc/en-us/community/posts/206779386-CDJ-2000-NXS2-EMERGENCY-LOOP-NO-LINK-TO-REKORDBOX) are useful symptom triage, not a guarantee of the cause in any given rig.
 

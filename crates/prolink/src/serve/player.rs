@@ -52,6 +52,20 @@ use crate::serve::vfs::{Preserved, Vfs};
 use crate::virtual_cdj::{Numbering, VirtualCdj, VirtualCdjConfig};
 use crate::{Error, Result};
 
+/// What was observed in the mount table during an orderly share stop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShutdownOutcome {
+    /// No mounts were tracked when the share stopped.
+    NoMounts,
+    /// All tracked mounts were released within the grace period.
+    MountsReleased,
+    /// One or more tracked mounts remained at the deadline.
+    MountTimeout {
+        /// Number of mounts still recorded at the deadline, not a deck count.
+        remaining: std::num::NonZeroUsize,
+    },
+}
+
 /// How to present ourselves as a player with media.
 #[derive(Clone, Debug)]
 pub struct VirtualPlayerConfig {
@@ -621,11 +635,20 @@ impl VirtualPlayer {
     /// mount to release, so the dwell and the wait would both be waits for
     /// nothing.
     pub async fn shutdown(self) {
+        let _ = self.shutdown_with_outcome().await;
+    }
+
+    /// Run the same eject sequence as [`Self::shutdown`], reporting mount state.
+    ///
+    /// The outcome reflects the local mount table, not an acknowledgement that
+    /// a physical deck rendered its final screen or stopped playing audio.
+    pub async fn shutdown_with_outcome(self) -> ShutdownOutcome {
         let held = self.nfs.mounts();
-        if held.is_empty() {
+        let outcome = if held.is_empty() {
             info!("nothing has mounted us; stopping");
             self.media.publish_all(MediaState::EMPTY);
             tokio::time::sleep(EMPTY_HOLD).await;
+            ShutdownOutcome::NoMounts
         } else {
             let peers: std::collections::BTreeSet<_> =
                 held.iter().map(|mount| mount.peer).collect();
@@ -640,20 +663,23 @@ impl VirtualPlayer {
 
             // The state a deck answers with UMNT.
             self.media.publish_all(MediaState::UNMOUNTING_ALT);
-            let released = self.await_unmounts().await;
+            let remaining = self.await_unmounts().await;
 
             self.media.publish_all(MediaState::EMPTY);
-            if released {
-                info!("every mount was released");
-            } else {
+            let outcome = if let Some(remaining) = remaining {
                 warn!(
-                    still_held = self.nfs.mounts().len(),
+                    still_held = remaining.get(),
                     "some mounts were not released in {} ms; going anyway",
                     UMNT_GRACE.as_millis(),
                 );
-            }
+                ShutdownOutcome::MountTimeout { remaining }
+            } else {
+                info!("every mount was released");
+                ShutdownOutcome::MountsReleased
+            };
             tokio::time::sleep(EMPTY_HOLD).await;
-        }
+            outcome
+        };
 
         // Explicit, and in the order a deck depends on them, because "the
         // fields happen to be declared that way" is not something a later edit
@@ -665,22 +691,11 @@ impl VirtualPlayer {
         drop(self.cdj);
         drop(self.discovery);
         info!("stopped");
+        outcome
     }
 
-    /// Wait for every peer to release its mount, up to [`UMNT_GRACE`].
-    ///
-    /// True if they all did. Polling rather than a notification because a mount
-    /// is released by a datagram arriving on another task, and 25 ms of latency
-    /// on a wait hardware ends in 16 ms costs nothing a DJ can perceive.
-    async fn await_unmounts(&self) -> bool {
-        let deadline = tokio::time::Instant::now() + UMNT_GRACE;
-        while tokio::time::Instant::now() < deadline {
-            if self.nfs.mounts().is_empty() {
-                return true;
-            }
-            tokio::time::sleep(UMNT_POLL).await;
-        }
-        self.nfs.mounts().is_empty()
+    async fn await_unmounts(&self) -> Option<std::num::NonZeroUsize> {
+        wait_for_unmounts(|| self.nfs.mounts().len()).await
     }
 
     /// The number we hold. Always browsable, or we would not have started.
@@ -770,6 +785,21 @@ fn unreachable_number() -> BrowsableDeviceNumber {
     match ONE {
         Some(number) => number,
         None => ONE.unwrap_or_else(unreachable_number),
+    }
+}
+
+// Poll the local mount table: release datagrams arrive on another task. The
+// final sample supplies both the outcome and its count, so they cannot disagree
+// if a release arrives while we are stopping the sockets.
+async fn wait_for_unmounts(pending_mounts: impl Fn() -> usize) -> Option<std::num::NonZeroUsize> {
+    let deadline = tokio::time::Instant::now() + UMNT_GRACE;
+    loop {
+        let remaining = std::num::NonZeroUsize::new(pending_mounts());
+        let now = tokio::time::Instant::now();
+        if remaining.is_none() || now >= deadline {
+            return remaining;
+        }
+        tokio::time::sleep_until((now + UMNT_POLL).min(deadline)).await;
     }
 }
 
@@ -953,6 +983,38 @@ mod tests {
             "or we would announce an SD card that does not exist"
         );
         assert!(set.describe(Slot::SD).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_mounts_released_returns_before_the_deadline() {
+        let start = tokio::time::Instant::now();
+        let released = wait_for_unmounts(|| {
+            let elapsed = start.elapsed();
+            if elapsed < UMNT_POLL {
+                2
+            } else {
+                usize::from(elapsed < UMNT_POLL * 2)
+            }
+        })
+        .await;
+        assert_eq!(released, None);
+        assert_eq!(start.elapsed(), UMNT_POLL * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_of_two_mounts_times_out_with_the_remaining_count() {
+        let start = tokio::time::Instant::now();
+        let remaining = wait_for_unmounts(|| 1 + usize::from(start.elapsed() < UMNT_POLL)).await;
+        assert_eq!(remaining.map(std::num::NonZeroUsize::get), Some(1));
+        assert_eq!(start.elapsed(), UMNT_GRACE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn last_release_seen_on_the_deadline_is_not_a_timeout() {
+        let start = tokio::time::Instant::now();
+        let remaining = wait_for_unmounts(|| usize::from(start.elapsed() < UMNT_GRACE)).await;
+        assert_eq!(remaining, None);
+        assert_eq!(start.elapsed(), UMNT_GRACE);
     }
 
     #[test]

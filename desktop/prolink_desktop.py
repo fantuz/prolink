@@ -20,6 +20,9 @@ from tkinter import filedialog, messagebox, ttk
 
 READY = b"press LINK on a CDJ; we should be listed as a source"
 EJECTED = b"media ejected; stopped"
+EJECT_TIMEOUT = re.compile(
+    rb"sharing stopped; waiting for deck eject timed out \(pending mounts: ([1-9][0-9]{0,4})\)"
+)
 WINDOWS = sys.platform == "win32"
 OUTPUT_LIMIT = 2 * 1024 * 1024
 SCAN_SECONDS = 12
@@ -359,6 +362,7 @@ class Share:
         self.log = deque(maxlen=MAX_LOG_LINES)
         self.ready = False
         self.ejected = False
+        self.mounts_pending = None
         self.deadline = time.monotonic() + 35
         self.stopping = False
         self.forced = False
@@ -377,7 +381,18 @@ class Share:
                     self.ready = True
                 if trusted and line == EJECTED:
                     self.ejected = True
+                if trusted and (timeout := EJECT_TIMEOUT.fullmatch(line)):
+                    self.mounts_pending = int(timeout[1])
                 self.log.append(clean(line.decode("utf-8", "replace")))
+
+    def finished_status(self):
+        if self.mounts_pending is not None and not self.forced:
+            return "Sharing stopped before all decks released the export. Check the decks before unplugging."
+        if self.ejected and self.proc.returncode == 0 and not self.forced:
+            return "Media ejected. Sharing is off."
+        if not self.ready and not self.forced:
+            return "The helper stopped before sharing became ready. Check its log."
+        return "Sharing stopped without a clean eject. Check the helper log."
 
     def stop(self):
         if not self.stopping:
@@ -780,12 +795,7 @@ class Desktop:
                 self.display(self.share_output, "\n".join(log))
                 self.last_log = log
             if finished:
-                if share.ejected and share.proc.returncode == 0 and not share.forced:
-                    self.share_status.set("Media ejected. Sharing is off.")
-                elif not share.ready and not share.forced:
-                    self.share_status.set("The helper stopped before sharing became ready. Check its log.")
-                else:
-                    self.share_status.set("Sharing stopped without a clean eject. Check the helper log.")
+                self.share_status.set(share.finished_status())
                 self.share = None
                 self.sync_controls()
             elif not share.stopping:

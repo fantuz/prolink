@@ -18,5 +18,5 @@ pub mod tags;
 pub mod vfs;
 
 pub use medium::{Analysis, Medium, ServedSlot};
-pub use player::{MediaSet, VirtualPlayer, VirtualPlayerConfig};
+pub use player::{MediaSet, ShutdownOutcome, VirtualPlayer, VirtualPlayerConfig};
 pub use vfs::{Node, Vfs};

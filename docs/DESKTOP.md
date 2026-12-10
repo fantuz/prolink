@@ -42,8 +42,11 @@ source on the decks after the app says it is sharing.
 
 Use **Stop sharing** and wait for **Media ejected** before unplugging the drive.
 Closing the app also requests shutdown; if the app is killed the helper sees the
-supervision pipe close and attempts the same eject. If it reports an unclean
-stop, leave time for decks to release the source before unplugging anything.
+supervision pipe close and attempts the same eject. If Desktop says sharing
+stopped before all decks released the export, the helper has shut down but
+tracked mounts were still outstanding at its deadline. Check the decks and
+leave time for them to release the source before unplugging anything. Even a
+clean report reflects the helper's mount table, not deck-screen confirmation.
 
 If the helper cannot reserve a required port (including UDP 111 and TCP 12523),
 stop any competing Prolink share and check the log. Do not run the app elevated
