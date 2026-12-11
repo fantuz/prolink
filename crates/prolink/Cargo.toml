@@ -29,7 +29,7 @@ unicode-normalization.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-fs4 = { version = "=1.1.0", default-features = false }
+fs4 = { version = "=1.1.1", default-features = false }
 prolink-win-net = { version = "=0.6.0", path = "../prolink-win-net" }
 
 [lints]
