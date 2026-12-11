@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# libFuzzer over every parser that reads bytes from the network or a stick
+# (see docs/FUZZING.md). PRs get a short smoke per target; a weekly schedule
+# runs longer. A crash uploads its reproducer as an artifact.
+name: Fuzz
+
+on:
+  pull_request:
+    paths:
+      - 'crates/prolink-proto/**'
+      - 'crates/prolink-rekordbox/**'
+      - 'crates/prolink-capture/**'
+      - 'fuzz/**'
+      - '.github/workflows/fuzz.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/prolink-proto/**'
+      - 'crates/prolink-rekordbox/**'
+      - 'crates/prolink-capture/**'
+      - 'fuzz/**'
+  schedule:
+    - cron: '17 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: '300'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [djl, beat, status, dbserver, rpc, pdb, anlz, settings, capture]
+    env:
+      SECONDS_PER_TARGET: ${{ github.event.inputs.seconds || (github.event_name == 'schedule' && '900') || '45' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # libFuzzer instrumentation needs nightly; the main workspace stays on
+      # the pinned stable toolchain.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          key: ${{ matrix.target }}
+      - name: Seed the corpus from committed fixtures
+        run: |
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          case "${{ matrix.target }}" in
+            pdb) cp testdata/export.pdb deckA-usb.pdb fuzz/corpus/pdb/ ;;
+            capture) find captures emu-captures -name '*.pcap*' -size -2M | head -20 | xargs -r -I{} cp {} fuzz/corpus/capture/ ;;
+          esac
+      - name: Run for ${{ env.SECONDS_PER_TARGET }}s
+        working-directory: fuzz
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: cargo fuzz run ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=${{ env.SECONDS_PER_TARGET }} -max_len=65536 -rss_limit_mb=2048
+      - name: Upload crash reproducers
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore

@@ -96,6 +96,11 @@ struct Report {
     format: Format,
     classic_inspected: bool,
     one_library_detected: bool,
+    /// True only when built with the `onelibrary` feature and the database
+    /// opened read-only and answered queries.
+    one_library_inspected: bool,
+    one_library_tracks: usize,
+    one_library_playlists: usize,
     analysis_validation_requested: bool,
     analysis_validation_budget_exhausted: bool,
     tracks: usize,
@@ -112,6 +117,9 @@ impl Report {
             format: Format::None,
             classic_inspected: false,
             one_library_detected: false,
+            one_library_inspected: false,
+            one_library_tracks: 0,
+            one_library_playlists: 0,
             analysis_validation_requested: check_analysis,
             analysis_validation_budget_exhausted: false,
             tracks: 0,
@@ -309,8 +317,16 @@ fn check(root: &Path, check_analysis: bool) -> Report {
         report.add(Finding::new(
             Severity::Info,
             "one_library_detected",
-            "OneLibrary is present by filename. Its contents were not opened or validated.",
+            if cfg!(feature = "onelibrary") {
+                "OneLibrary is present; it is opened read-only and its track files are checked below."
+            } else {
+                "OneLibrary is present by filename. Its contents were not opened or validated."
+            },
         ));
+        #[cfg(feature = "onelibrary")]
+        if let Ok((path, _)) = &one_library {
+            check_one_library(root, path, &mut report);
+        }
     } else if !matches!(one_library, Err(FileIssue::Missing)) {
         report.add(Finding::new(
             Severity::Warning,
@@ -370,6 +386,106 @@ fn check(root: &Path, check_analysis: bool) -> Report {
         }
     }
     report
+}
+
+/// Read-only OneLibrary (`exportLibrary.db`) access.
+///
+/// OneLibrary (rekordbox 7.2.5+, formerly Device Library Plus) is a SQLCipher 4
+/// database with default cipher settings and one passphrase shared by every
+/// export; it is the only catalog CDJ-3000X, XDJ-AZ, Opus Quad and Omnis-Duo
+/// read. Behind the `onelibrary` feature because it compiles SQLCipher and a
+/// vendored OpenSSL into the binary.
+#[cfg(feature = "onelibrary")]
+mod one_library {
+    use std::path::Path;
+
+    use rusqlite::{Connection, OpenFlags};
+
+    /// The OneLibrary passphrase, stored shifted up by one byte as the GPL-3.0
+    /// `rbox` crate (Dylan Jones) stores it, so it is not a plain string in the
+    /// binary.
+    const SHIFTED_KEY: &[u8] = b"s9heeos5l958941bs7dr{cll1fm7rzunc4usccy916kn85wf{75j6p9gosrszrmt";
+
+    pub(super) struct Summary {
+        pub(super) tracks: usize,
+        pub(super) playlists: usize,
+        pub(super) paths: Vec<String>,
+    }
+
+    /// Open read-only and query-only, so the stick is never written.
+    pub(super) fn inspect(path: &Path) -> rusqlite::Result<Summary> {
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let key: String = SHIFTED_KEY
+            .iter()
+            .map(|&byte| char::from(byte.wrapping_sub(1)))
+            .collect();
+        connection.pragma_update(None, "key", &key)?;
+        connection.pragma_update(None, "query_only", true)?;
+        let tracks = count(&connection, "SELECT count(*) FROM content")?;
+        let playlists = count(&connection, "SELECT count(*) FROM playlist")?;
+        let mut statement = connection.prepare("SELECT path FROM content ORDER BY content_id")?;
+        let paths = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Summary {
+            tracks,
+            playlists,
+            paths,
+        })
+    }
+
+    fn count(connection: &Connection, sql: &str) -> rusqlite::Result<usize> {
+        let rows: i64 = connection.query_row(sql, [], |row| row.get(0))?;
+        Ok(usize::try_from(rows).unwrap_or(0))
+    }
+}
+
+#[cfg(feature = "onelibrary")]
+fn check_one_library(root: &Path, path: &Path, report: &mut Report) {
+    let Ok(summary) = one_library::inspect(path) else {
+        report.add(Finding::new(
+            Severity::Warning,
+            "one_library_unreadable",
+            "OneLibrary could not be opened read-only as a rekordbox database; re-export it from rekordbox 7.",
+        ));
+        return;
+    };
+    report.one_library_inspected = true;
+    report.one_library_tracks = summary.tracks;
+    report.one_library_playlists = summary.playlists;
+    if summary.tracks == 0 {
+        report.add(Finding::new(
+            Severity::Warning,
+            "one_library_empty",
+            "OneLibrary lists no tracks.",
+        ));
+    }
+    for file in &summary.paths {
+        let mut issue = match relative_path(file) {
+            Ok(relative) if local_file(root, relative).is_ok() => continue,
+            Ok(relative) => {
+                let mut issue = Finding::new(
+                    Severity::Warning,
+                    "one_library_track_missing",
+                    "A OneLibrary track file is missing or is not a regular file inside the export.",
+                );
+                issue.relative_path = Some(relative);
+                issue
+            }
+            Err(_) => Finding::new(
+                Severity::Warning,
+                "one_library_unsafe_path",
+                "A OneLibrary track path is not a safe path inside the export.",
+            ),
+        };
+        if issue.relative_path.is_none() {
+            issue.relative_path = Some(file.as_str());
+        }
+        report.add(issue);
+    }
 }
 
 fn read_catalog(path: &Path, report: &mut Report) -> Option<Vec<u8>> {
@@ -653,6 +769,13 @@ pub(crate) fn run(args: &Args) -> Result<(), BoxedError> {
             "{:?}: inspected classic catalog: {}, {} tracks, {} playlists",
             report.format, report.classic_inspected, report.tracks, report.playlists,
         )?;
+        if report.one_library_inspected {
+            writeln!(
+                out,
+                "OneLibrary: {} tracks, {} playlists",
+                report.one_library_tracks, report.one_library_playlists,
+            )?;
+        }
         for item in &report.findings {
             writeln!(
                 out,

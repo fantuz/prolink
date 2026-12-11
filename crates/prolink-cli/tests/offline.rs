@@ -196,11 +196,19 @@ fn doctor_distinguishes_mixed_and_onelibrary_only_without_reading_onelibrary()
             .and_then(serde_json::Value::as_u64),
         Some(0)
     );
+    // With the `onelibrary` feature the sentinel is opened read-only, fails to
+    // decrypt, and adds a `one_library_unreadable` warning.
     assert_eq!(
         report
             .pointer("/counts/warnings")
             .and_then(serde_json::Value::as_u64),
-        Some(1)
+        Some(if cfg!(feature = "onelibrary") { 2 } else { 1 })
+    );
+    assert_eq!(
+        report
+            .pointer("/one_library_inspected")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
     );
     assert_eq!(std::fs::read(one_library)?, sentinel);
     assert_eq!(std::fs::read(classic_path)?, pdb);
@@ -260,5 +268,54 @@ fn doctor_does_not_follow_catalog_links() -> Result<(), Box<dyn std::error::Erro
             .and_then(serde_json::Value::as_str),
         Some("classic_catalog_not_accessible")
     );
+    Ok(())
+}
+
+/// A OneLibrary written the way rekordbox writes one (SQLCipher 4 defaults,
+/// the shared passphrase) is opened read-only, counted, and its track paths
+/// are resolved inside the export.
+#[cfg(feature = "onelibrary")]
+#[test]
+fn doctor_reads_an_encrypted_onelibrary_read_only() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = UsbFixture::create("onelibrary")?;
+    let database = fixture.0.join("PIONEER/rekordbox/exportLibrary.db");
+    std::fs::create_dir_all(fixture.0.join("Contents/Artist"))?;
+    std::fs::write(fixture.0.join("Contents/Artist/present.mp3"), b"audio")?;
+    {
+        let connection = rusqlite::Connection::open(&database)?;
+        let key: String = b"s9heeos5l958941bs7dr{cll1fm7rzunc4usccy916kn85wf{75j6p9gosrszrmt"
+            .iter()
+            .map(|&byte| char::from(byte.wrapping_sub(1)))
+            .collect();
+        connection.pragma_update(None, "key", &key)?;
+        connection.execute_batch(
+            "CREATE TABLE content(content_id INTEGER PRIMARY KEY, title TEXT, path TEXT NOT NULL);
+             CREATE TABLE playlist(playlist_id INTEGER PRIMARY KEY, sequenceNo INTEGER NOT NULL,
+                 name TEXT NOT NULL, image_id INTEGER, attribute INTEGER NOT NULL,
+                 playlist_id_parent INTEGER NOT NULL);
+             INSERT INTO content VALUES (1, 'present', '/Contents/Artist/present.mp3');
+             INSERT INTO content VALUES (2, 'missing', '/Contents/Artist/missing.mp3');
+             INSERT INTO playlist VALUES (1, 1, 'Set', NULL, 0, 0);",
+        )?;
+    }
+    let before = std::fs::read(&database)?;
+    // Encrypted: the plain SQLite header must not be on disk.
+    assert!(!before.starts_with(b"SQLite format 3\0"));
+
+    let (_, report) = fixture.check()?;
+    let field = |pointer: &str| report.pointer(pointer).cloned();
+    assert_eq!(field("/one_library_inspected"), Some(true.into()));
+    assert_eq!(field("/one_library_tracks"), Some(2.into()));
+    assert_eq!(field("/one_library_playlists"), Some(1.into()));
+    let codes: Vec<_> = report
+        .pointer("/findings")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|finding| finding.pointer("/code").and_then(serde_json::Value::as_str))
+        .collect();
+    assert!(codes.contains(&"one_library_track_missing"), "{codes:?}");
+    assert!(!codes.contains(&"one_library_unreadable"), "{codes:?}");
+    assert_eq!(std::fs::read(&database)?, before, "doctor must not write the stick");
     Ok(())
 }
