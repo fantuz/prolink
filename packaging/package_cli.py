@@ -197,7 +197,11 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
             raise ValueError(f"Expected a native {target} runner, got:\n{compiler}")
         cargo = ["cargo", f"+{toolchain}"]
         env = dict(os.environ)
-        env["CARGO_TARGET_DIR"] = str(stage / "target")
+        # CI points PROLINK_PACKAGE_TARGET_DIR at a cached directory so release
+        # builds reuse compiled vendored dependencies between runs. Unset, every
+        # build starts from an empty target directory inside the stage.
+        target_dir = Path(os.environ.get("PROLINK_PACKAGE_TARGET_DIR") or stage / "target")
+        env["CARGO_TARGET_DIR"] = str(target_dir)
         vendor = run([*cargo, "vendor", "--locked", "--versioned-dirs", "vendor"],
                      source, capture=True, env=env)
         config = source / ".cargo" / "config.toml"
@@ -218,7 +222,7 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
             if offline:
                 build_args.append("--no-default-features")
             run([*cargo, *build_args], source, env=env)
-            exe = stage / "target" / target / "release" / (stem + (".exe" if wired else ""))
+            exe = target_dir / target / "release" / (stem + (".exe" if wired else ""))
             if target.endswith("-apple-darwin"):
                 # Seal the native helper before it enters the CLI ZIP so the
                 # Finder application can bundle the identical signed bytes.

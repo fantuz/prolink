@@ -7,16 +7,31 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token for every job; nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded PR pushes are cancelled; every push to main runs to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # Warnings are failures here rather than locally, so that an in-progress
   # branch stays workable while `main` stays silent.
   RUSTFLAGS: -D warnings
 
+# Actions are pinned to full commit SHAs (tag in the trailing comment) and
+# kept current by Dependabot (.github/dependabot.yml). The Rust toolchain is
+# the one pinned in rust-toolchain.toml; installing it explicitly avoids the
+# extra `stable` download the toolchain file would override anyway.
+
 jobs:
   check:
     name: fmt, clippy, test
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -26,30 +41,22 @@ jobs:
         # because that is where the code is written, and a failure on one of the
         # two but not the other is the interesting kind.
         #
-        # GitHub's arm64 Linux runners are free for public repositories, which
-        # this is.
-        #
-        # macOS was here and is deliberately gone. It was justified by the
-        # socket layer differing — SO_BINDTODEVICE against IP_BOUND_IF — but
-        # that bought a build for the machine captures happen to be taken on, at
-        # the cost of never building for the machine the code actually runs on.
-        #
-        # **The consequence, so it is not a surprise later: the IP_BOUND_IF
-        # branch is no longer compiled by CI.** A change that breaks the macOS
-        # build will be found by whoever next runs a capture, not by this
-        # workflow. Add a `cargo check` job on macos-latest if that starts
-        # costing more than the runner minutes it saves.
+        # macOS and Windows compile the IP_BOUND_IF / Win32 socket branches in
+        # the `portability` job below rather than running the whole suite.
         os: [ubuntu-latest, ubuntu-24.04-arm]
 
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Install the toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.97.1
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Formatting
         run: cargo fmt --all --check
@@ -71,47 +78,54 @@ jobs:
           # degrade silently rather than visibly.
           RUSTDOCFLAGS: -D warnings
 
-  audit:
-    name: RustSec audit
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      RUSTFLAGS: ""
+  portability:
+    # The macOS socket branch (IP_BOUND_IF) used to be compiled by nobody; a
+    # type check is cheap and catches the break before the next capture session.
+    name: cargo check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
-          toolchain: 1.100.0
-      - run: cargo install --locked cargo-audit --version 0.23.0
-      - run: cargo audit --file Cargo.lock
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --workspace --all-targets --locked
 
-  msrv:
-    name: minimum supported Rust version
-    runs-on: ubuntu-24.04-arm
+  audit:
+    name: RustSec audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
-      # Over rust-toolchain.toml, which pins the toolchain everything else is
-      # built with and would be used here too: this job ran 1.97.1 for as long
-      # as it said 1.88. Keep in step with `rust-version` in the workspace
-      # manifest.
-      RUSTUP_TOOLCHAIN: "1.97"
+      RUSTFLAGS: ""
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: "1.97"
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-features --locked
+          persist-credentials: false
+      # A prebuilt, checksum-verified cargo-audit instead of compiling it on
+      # every run with a second toolchain.
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-audit@0.23.0
+      - run: cargo audit --file Cargo.lock
 
   licences:
     name: dependency licences
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Left on x86_64 on purpose: this runs in the action's own container,
       # reads manifests, and never builds anything, so the architecture is
       # irrelevant and there is no arm64 image for it.
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check licenses bans sources

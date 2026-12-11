@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 name: Offline CLI
 
 on:
@@ -8,10 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: offline-cli-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   offline-cli:
     name: File-only CLI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -20,11 +26,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The toolchain pinned in rust-toolchain.toml, the same compiler the
+      # release packages are built with. (This job used 1.100.0, so every run
+      # was a cold compile on a second compiler.)
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
-          toolchain: 1.100.0
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: offline-cli
       - name: Test file-only CLI without hardware or network commands
-        run: cargo +1.100.0 test --locked -p prolink-cli --no-default-features --test offline
+        run: cargo test --locked -p prolink-cli --no-default-features --test offline
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'

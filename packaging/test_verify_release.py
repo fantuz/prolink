@@ -67,15 +67,19 @@ class ReleaseTests(unittest.TestCase):
         self.desktop_artifacts()
         prepare(self.sha, self.tag, self.incoming, self.outgoing, desktop=True)
         data = json.loads((self.outgoing / "release-manifest.json").read_bytes())
-        self.assertEqual(5, len(data["packages"]))
-        self.assertEqual(5, len(data["desktop_packages"]))
+        self.assertEqual(len(MATRIX), len(data["packages"]))
+        self.assertEqual(len(MATRIX), len(data["desktop_packages"]))
         notes = (self.outgoing / "NOTES.md").read_text()
         self.assertIn("Portable CLI | Desktop app", notes)
         sums = self.outgoing / "SHA256SUMS"
-        self.assertEqual(11, len(sums.read_text().splitlines()))
+        # Versioned + stable name for each CLI and Desktop package, plus the manifest.
+        self.assertEqual(4 * len(MATRIX) + 1, len(sums.read_text().splitlines()))
         for package in data["desktop_packages"]:
             self.assertIn(package["url"], notes)
             self.assertIn(f"{package['sha256']}  {package['asset']}", sums.read_text())
+            self.assertIn(f"{package['sha256']}  {package['stable_asset']}", sums.read_text())
+            self.assertEqual(digest(self.outgoing / package["stable_asset"]), package["sha256"])
+            self.assertNotIn("0.5.0", package["stable_asset"])
         response = Path("release.json")
         response.write_text(json.dumps({"assets": [
             {"name": file.name, "digest": f"sha256:{digest(file)}", "state": "uploaded"}
@@ -122,7 +126,7 @@ class ReleaseTests(unittest.TestCase):
         prepare(self.sha, self.tag, self.incoming, self.outgoing)
         sums = self.outgoing / "SHA256SUMS"
         manifest = self.outgoing / "release-manifest.json"
-        self.assertEqual(6, len(sums.read_text().splitlines()))
+        self.assertEqual(2 * len(MATRIX) + 1, len(sums.read_text().splitlines()))
         notes = (self.outgoing / "NOTES.md").read_text()
         self.assertIn("Windows Arm64", notes)
         self.assertIn(f"/{self.tag}/{manifest.name}", notes)
@@ -131,13 +135,16 @@ class ReleaseTests(unittest.TestCase):
                          (data["schema_version"], data["tag"], data["version"], data["source_commit"]))
         self.assertEqual({target for _, target, _ in MATRIX},
                          {package["target"] for package in data["packages"]})
-        self.assertEqual(5, len(data["packages"]))
+        self.assertEqual(len(MATRIX), len(data["packages"]))
         for package in data["packages"]:
             asset = self.outgoing / package["asset"]
             self.assertEqual((digest(asset), asset.stat().st_size),
                              (package["sha256"], package["size_bytes"]))
             self.assertIn(package["url"], notes)
             self.assertEqual(package["mode"] == "wired", "prolink-offline.exe" in package["binaries"])
+            self.assertEqual(package["stable_asset"], f"prolink-{package['target']}.zip")
+            self.assertEqual(digest(self.outgoing / package["stable_asset"]), package["sha256"])
+            self.assertIn(f"{package['sha256']}  {package['stable_asset']}", sums.read_text())
         self.assertIn(f"{digest(manifest)}  {manifest.name}", sums.read_text())
         assets = [
             {"name": file.name, "digest": f"sha256:{digest(file)}", "state": "uploaded"}

@@ -21,6 +21,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("x86_64", "live", ".tar.gz"),
+    "aarch64-unknown-linux-gnu": ("aarch64", "live", ".tar.gz"),
     "x86_64-apple-darwin": ("x86_64", "live", ".zip"),
     "aarch64-apple-darwin": ("arm64", "live", ".zip"),
     "x86_64-pc-windows-msvc": ("AMD64", "wired", "-setup.exe"),

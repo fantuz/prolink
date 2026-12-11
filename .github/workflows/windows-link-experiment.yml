@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 name: Windows LINK interface checks
 
 on:
@@ -8,9 +9,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-link-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows-interface-scope:
     name: Windows LINK scope (${{ matrix.os }})
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -23,9 +29,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows-link
       - name: Prove socket options and exclusive binding on localhost
-        run: cargo +1.97.1 test --locked -p prolink-win-net
+        run: cargo test --locked -p prolink-win-net
       - name: Build the wired Windows command
-        run: cargo +1.97.1 build --locked -p prolink-cli --bin prolink
+        run: cargo build --locked -p prolink-cli --bin prolink
       - name: Verify the helper stop marker without networking
-        run: cargo +1.97.1 test --locked -p prolink-cli --bin prolink stop_marker
+        run: cargo test --locked -p prolink-cli --bin prolink stop_marker

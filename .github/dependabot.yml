@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Keeps the SHA-pinned actions and the Cargo lockfile current. Grouped so one
+# weekly PR per ecosystem lands instead of a stream of single bumps.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]

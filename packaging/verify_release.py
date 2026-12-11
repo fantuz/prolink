@@ -11,6 +11,7 @@ import zipfile
 
 MATRIX = (
     ("Linux x64", "x86_64-unknown-linux-gnu", "live"),
+    ("Linux Arm64", "aarch64-unknown-linux-gnu", "live"),
     ("macOS Intel", "x86_64-apple-darwin", "live"),
     ("macOS Apple Silicon", "aarch64-apple-darwin", "live"),
     ("Windows x64", "x86_64-pc-windows-msvc", "wired"),
@@ -31,6 +32,20 @@ def digest(path):
 def desktop_filename(version, target):
     suffix = "-setup.exe" if "windows" in target else ".zip" if "darwin" in target else ".tar.gz"
     return f"Prolink-Desktop-{version}-{target}{suffix}"
+
+
+def stable_cli_filename(target):
+    """Version-free alias, so releases/latest/download/<name> never moves.
+
+    install.sh, install.ps1 and package managers download this name. It is a
+    byte-identical copy of the versioned archive and is listed in SHA256SUMS.
+    """
+    return f"prolink-{target}.zip"
+
+
+def stable_desktop_filename(target):
+    suffix = "-setup.exe" if "windows" in target else ".zip" if "darwin" in target else ".tar.gz"
+    return f"Prolink-Desktop-{target}{suffix}"
 
 
 def verify_desktop(folder, sha, version, target, helpers):
@@ -120,12 +135,16 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False):
                         helper_hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
         shutil.copyfile(archive, outgoing / filename)
         entries.append(line)
+        alias = stable_cli_filename(target)
+        shutil.copyfile(archive, outgoing / alias)
+        entries.append(f"{sha256}  {alias}\n")
         url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{filename}"
         packages.append({
             "platform": label,
             "target": target,
             "mode": mode,
             "asset": filename,
+            "stable_asset": alias,
             "url": url,
             "sha256": sha256,
             "size_bytes": (outgoing / filename).stat().st_size,
@@ -139,9 +158,13 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False):
             desktop_url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{desktop_asset.name}"
             shutil.copyfile(desktop_asset, outgoing / desktop_asset.name)
             entries.append(line)
+            desktop_alias = stable_desktop_filename(target)
+            shutil.copyfile(desktop_asset, outgoing / desktop_alias)
+            entries.append(f"{desktop_hash}  {desktop_alias}\n")
             kind = "Windows setup" if "windows" in target else "macOS app ZIP" if "darwin" in target else "Linux portable"
             desktops.append({
-                "platform": label, "target": target, "asset": desktop_asset.name, "url": desktop_url,
+                "platform": label, "target": target, "asset": desktop_asset.name,
+                "stable_asset": desktop_alias, "url": desktop_url,
                 "sha256": desktop_hash, "size_bytes": size, "helpers": helper_hashes,
             })
             cli_link += f" [{kind}]({desktop_url}) |"
