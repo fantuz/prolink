@@ -1,6 +1,6 @@
 # CLI build artifacts
 
-The **Package Rust CLI** action builds the exact checkout on native Linux x64,
+The **Package Rust CLI** action builds the exact checkout on native Linux x64 and Arm64,
 macOS Intel and Apple Silicon, and Windows x64 and Arm64 runners. Linux and macOS
 artifacts contain the live `prolink` CLI. Each Windows ZIP contains
 `prolink.exe` for discovery and sharing on an explicitly selected wired adapter,
@@ -14,12 +14,20 @@ target and build arguments in `BUILD.json`, and a `source/` copy with
 are omitted, and the executables are not signed. A package job alone creates
 no tag or release.
 
-The release publisher checks all five packages and exact-commit CI before
+The release publisher checks all six packages and exact-commit CI before
 creating a stable tag and release. The public `release-manifest.json` uses
 `schema_version: 1`. Its `packages` list identifies each download by Rust
 target and mode and records the asset URL, size, SHA-256 and binary versions.
-The manifest and all five ZIPs are covered by `SHA256SUMS`; the publisher
+The manifest and all six ZIPs are covered by `SHA256SUMS`; the publisher
 also compares uploaded release asset digests before publishing.
+
+From 0.6.0 every package is also uploaded under a version-free name,
+`prolink-<target>.zip` (and `Prolink-Desktop-<target>.<ext>`), byte-identical
+to the versioned asset and listed in `SHA256SUMS`, and the manifest records it
+as `stable_asset`. So `releases/latest/download/prolink-<target>.zip` always
+resolves, which is what the installers use. The publisher also attests build
+provenance for every asset; check one with
+`gh attestation verify <file> -R fantuz/prolink`.
 
 Run from a committed checkout with Git, Python 3.11+ and rustup:
 
@@ -39,8 +47,10 @@ after verifying the archive checksum.
 - **Recordbox:** prefer its bundled, pinned helper from the platform ZIP or
   binary macOS cask. It needs no separate installation or PATH change.
   Source-formula installs do not build that companion.
-- **Standalone CLI:** verify and extract the matching release ZIP; there is
-  no installer, background service or automatic network start. On Windows,
+- **Standalone CLI:** run `install.sh` (Linux, macOS) or `install.ps1`
+  (Windows), use Homebrew, or verify and extract the matching release ZIP
+  yourself. The installers verify `SHA256SUMS` first and install for the
+  current user. There is no background service or automatic network start. On Windows,
   use `prolink-offline.exe` for local checks and `prolink.exe` only for
   wired LINK; on macOS/Linux one executable covers both.
 - **Library Workbench:** install the optional offline helper in a trusted
@@ -51,3 +61,18 @@ A deck can only browse a running share if both UDP 111 and TCP 12523 are
 available to the helper. Do not elevate the whole GUI, or change global
 firewall or port policy to work around a clash. Check actual deck firmware
 with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).
+
+## Installers and Homebrew
+
+- [`install.sh`](../install.sh) and [`install.ps1`](../install.ps1) pick the
+  package for the host OS and CPU, verify it against the release's
+  `SHA256SUMS`, and install per user (see the README's *Quick install*).
+  They fall back to the versioned asset names for releases before 0.6.0.
+  `.github/workflows/installers.yml` runs both against the latest release.
+- `homebrew_formula.py` writes `Formula/prolink.rb` from a release's
+  `release-manifest.json` after checking every digest against `SHA256SUMS`
+  and every URL against the release. `.github/workflows/homebrew.yml` runs it
+  when a release is published, installs and tests the formula with `brew` on
+  macOS Intel, Apple Silicon and Linux, and opens a pull request with the pin.
+- Executables are not code-signed or notarized (macOS Desktop is ad-hoc
+  signed). Verify checksums or provenance attestations instead.

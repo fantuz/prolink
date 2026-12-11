@@ -29,4 +29,4 @@ Two things it is careful about, because both fail silently:
   every message after it with no error to show for it. `Stream::contiguous()`
   returns `None` rather than bytes nobody sent.
 
-Part of [prolink](https://github.com/usr-ein/prolink).
+Part of [prolink](https://github.com/fantuz/prolink) (fork of [usr-ein/prolink](https://github.com/usr-ein/prolink)).

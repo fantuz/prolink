@@ -7,13 +7,44 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
-## Unreleased
+## 0.6.0 (fantuz fork)
 
-What a TriMixxx deck served, and where, that it should not have (TriMixxx
-1.0.2). No wire change: on the players' link everything is asked and
-answered as before.
+Folds the unpublished 0.5.5 and 0.5.6 work, the upstream TriMixxx 1.0.2
+fixes, and the 0.6.0 roadmap ([#23](https://github.com/fantuz/prolink/pull/23)).
+No wire change on a legacy (unencrypted) link.
 
-### Behind the API
+### New
+
+- **OSC bridge** (`prolink osc --target host:port`): beats, tempo, play
+  state, tempo master, stops and departures as OSC 1.0 over UDP, event
+  driven. Address space in [`docs/OSC.md`](docs/OSC.md). ([#18](https://github.com/fantuz/prolink/issues/18))
+- **Phrases** (`prolink phrases` / `prolink-offline phrases <ANLZ*.EXT>`):
+  rekordbox phrase analysis (PSSI) as a table or JSON. ([#19](https://github.com/fantuz/prolink/issues/19))
+- **OneLibrary read support** behind the `onelibrary` feature: `doctor`
+  opens `exportLibrary.db` read-only and checks its tracks and playlists.
+  ([#16](https://github.com/fantuz/prolink/issues/16))
+- **Encrypted PRO DJ LINK hints:** discovery counts undecodable datagrams
+  per source; `devices` names them and the likely cause (CDJ-3000 3.64+,
+  CDJ-3000X 1.83+), and its JSON gains an additive `undecodable` array.
+  See [`docs/ENCRYPTED-LINK.md`](docs/ENCRYPTED-LINK.md). ([#17](https://github.com/fantuz/prolink/issues/17))
+- **Installers:** `install.sh` (Linux, macOS) and `install.ps1` (Windows)
+  download a release and verify it against `SHA256SUMS`; the repository
+  is a Homebrew tap. ([#20](https://github.com/fantuz/prolink/issues/20))
+- **Linux Arm64** CLI and Desktop packages, version-free release asset
+  aliases (`prolink-<target>.zip`), and build-provenance attestations.
+
+### Quality
+
+- cargo-fuzz targets for every network and file parser, run on each
+  parser change and weekly. ([#15](https://github.com/fantuz/prolink/issues/15))
+- CI: SHA-pinned actions, least-privilege tokens, concurrency, caching,
+  a macOS check, Dependabot. ([#13](https://github.com/fantuz/prolink/issues/13), [#14](https://github.com/fantuz/prolink/issues/14))
+- `deckA-usb.pdb` is tested as a second instance of F13.
+
+### Folded in from upstream (TriMixxx 1.0.2)
+
+What a TriMixxx deck served, and where, that it should not have. No wire
+change: on the players' link everything is asked and answered as before.
 
 - **prolink:** `local_volumes` offers a plain stick on Linux only where the
   kernel's mount table has a USB disk (`/dev/sd*`), the rule TriMixxx's own
@@ -34,7 +65,7 @@ answered as before.
   until a cable is plugged in, and is a player there and nowhere else: with
   no cable it was one on its Wi-Fi, the next best guess.
 
-## 0.5.6 (fantuz fork)
+## 0.5.6 (fantuz fork, not published; shipped in 0.6.0)
 
 - Enable `browse` and `pull-db` on the Windows wired CLI. Both require the
   explicitly selected Ethernet adapter and a link-local player. Browsing
@@ -42,7 +73,7 @@ answered as before.
 - Pin both dbserver TCP connections to the selected adapter. Validate a
   downloaded catalog before saving it to a new filename; never overwrite.
 
-## 0.5.5 (fantuz fork)
+## 0.5.5 (fantuz fork, not published; shipped in 0.6.0)
 
 - Prolink Desktop offers **Share / Monitor** or **Test Deck** at startup.
   Test Deck uses the existing dbserver and NFS protocol implementations on

@@ -38,7 +38,7 @@ use prolink_rekordbox::pdb::{
     ALBUM_SUBTYPE_FAR, ALBUM_SUBTYPE_NEAR, ARTIST_SUBTYPE_FAR, ARTIST_SUBTYPE_NEAR, AlbumRow,
     ArtistRow, ArtworkRow, ColorRow, ColumnRow, Container, GenreRow, HistoryEntryRow,
     HistoryPlaylistRow, KeyRow, LabelRow, PAGE_SIZE, PageType, Pdb, PlaylistEntryRow,
-    PlaylistTreeRow, ROW_GROUP_LEN, TrackRow, stable_digest,
+    PlaylistTreeRow, ROW_GROUP_LEN, TrackRow, VOLATILE_HEADER, stable_digest,
 };
 use prolink_rekordbox::string::DeviceSqlString;
 use prolink_rekordbox::{Error, Library};
@@ -1134,4 +1134,45 @@ fn the_real_exports_digest_survives_a_simulated_deck_write() {
     let at = ROW_GROUP_LEN as usize; // any byte outside the volatile window
     retitled[PAGE_LEN + at] ^= 0xff;
     assert_ne!(stable_digest(&raw), stable_digest(&retitled));
+}
+
+// -- the same export, read back off a deck -----------------------------------
+
+/// `deckA-usb.pdb` at the repository root: the same stick's `export.pdb` as
+/// `testdata/export.pdb`, but the copy a CDJ held while it was playing from it
+/// (added with the fixes in c45f450). The deck wrote its own history and play
+/// counts in between, so the two files are a second, independent instance of
+/// F13.
+fn deck_copy() -> Option<Vec<u8>> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deckA-usb.pdb");
+    std::fs::read(path).ok()
+}
+
+#[test]
+fn a_decks_copy_differs_only_in_the_volatile_header() {
+    let (Some(deck), Some(stick)) = (deck_copy(), real_export()) else {
+        eprintln!("deckA-usb.pdb or testdata/export.pdb absent");
+        return;
+    };
+    assert_eq!(deck.len(), stick.len());
+    assert_ne!(deck, stick, "the deck's write counter moved");
+    let differing: Vec<usize> = deck
+        .iter()
+        .zip(&stick)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        differing
+            .iter()
+            .all(|index| VOLATILE_HEADER.contains(index)),
+        "bytes outside the volatile header differ: {differing:?}"
+    );
+    assert_eq!(stable_digest(&deck), stable_digest(&stick));
+    assert_eq!(
+        Library::parse(&deck).unwrap(),
+        Library::parse(&stick).unwrap(),
+        "the library content is identical"
+    );
 }

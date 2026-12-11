@@ -49,6 +49,17 @@ Status key: `todo` · `wip` · `done` · `blocked` · `dropped`
 | 35 | Several TriMixxx on one network: a rebuilt session waits for UDP 111, a new MAC is a new session, and two players claiming one number at once settle it by address | done | [032](032-rebinding-and-claiming-together.md); found on emulated decks; the claim rule replayed against every discovery packet in the corpus |
 | 36 | What the CDJ-to-CDJ captures teach: we give up "first on the network" to a real deck, status goes out on a change, and a slot is asked about as a deck asks | done, on no real CDJ | [033](033-what-the-cdj-to-cdj-captures-teach.md); three wire changes, each its own commit; 0.4.0 |
 | 37 | Plain sticks both ways: a stick with no rekordbox library served by its folders and read in a player by its FOLDER menus, a plain track announced as one, each player asked about its own media, and a medium's size in eight bytes | done, on no real CDJ | [034](034-plain-sticks-both-ways.md); emu-captures E23-E25; CI green and Rust 1.97; 0.5.0 |
+| 38 | Fork: verified native CLI packages, Windows wired LINK and offline CLI, USB export `doctor` | done | 0.5.0–0.5.1; [`packaging/`](../packaging/README.md), [`docs/WINDOWS-LINK-EXPERIMENT.md`](../docs/WINDOWS-LINK-EXPERIMENT.md), [`docs/EXPORT-INTEGRITY.md`](../docs/EXPORT-INTEGRITY.md) |
+| 39 | Fork: Prolink Desktop and per-OS installers for it | done | 0.5.2; [`docs/DESKTOP.md`](../docs/DESKTOP.md) |
+| 40 | Fork: status ageing, LINK deck budgets, honest eject outcome | done | 0.5.3–0.5.4; [`docs/LINK-RELIABILITY.md`](../docs/LINK-RELIABILITY.md) |
+| 41 | Fork: Test Deck, and `browse` / `pull-db` on the Windows wired CLI | done | prepared as 0.5.5 and 0.5.6, shipped in 0.6.0 |
+| 42 | Three bugs a real CDJ found: menu eviction, upper-case search, empty cue points | done, **on a real CDJ** | c45f450; `deckA-usb.pdb` is the deck's copy of `testdata/export.pdb` from that session |
+| 43 | 0.6.0 roadmap: CI hardening, fuzzing, OneLibrary, OSC, phrases, encrypted-LINK hints, installers | done | [035](035-the-0-6-0-roadmap.md); PR #23 |
+| 44 | Encrypted PRO DJ LINK (CDJ-3000 3.64+, CDJ-3000X 1.83+): document the wire form from captures | todo | [`docs/ENCRYPTED-LINK.md`](../docs/ENCRYPTED-LINK.md), issue #17 |
+| 45 | Bridges beyond OSC: Ableton Link, MIDI clock, LTC | todo | issue #18 |
+
+Step numbers are identifiers, not order: 24 was done after 31, and 28 and 31
+were each given twice. They are kept so that existing links still resolve.
 
 ## Acceptance: what the CLI must be able to do
 
@@ -78,8 +89,10 @@ without elevation (F45, F46).
 
 ## What is still unproven
 
-Everything below is implemented and tested without hardware. None of it has met
-a real CDJ, and these are the places where that matters most:
+Most of the library is tested without hardware: against the capture corpus,
+emulated decks and itself over loopback. A real CDJ has since been used once
+(step 42, three bugs fixed), but none of the points below were exercised in
+that session, and they are where hardware evidence still matters most:
 
 | | |
 |---|---|
@@ -89,7 +102,9 @@ a real CDJ, and these are the places where that matters most:
 | **The `0x35` settings variants** | Four `*SETTING*.DAT` files exist and nothing in the request obviously selects between them. We answer with `MYSETTING.DAT`, which is what the one captured exchange carried. |
 | **Serving on macOS** | UDP/111 needs root there and there is no sysctl equivalent. Tested only on ephemeral ports. |
 | **Two media at once** | Modelled from F37 and exercised over loopback, but never in front of a deck switching slots mid-browse. |
-| **The `PSSI` and colour-waveform tags** | Parsed, but nothing in the serve path uses them, and no deck we have has asked. |
+| **The `PSSI` and colour-waveform tags** | Parsed. `PSSI` is printed by `prolink phrases`, but nothing in the serve path uses either, and no deck we have has asked. |
+| **Encrypted PRO DJ LINK** | Decks on CDJ-3000 3.64+ / CDJ-3000X 1.83+ firmware can encrypt LINK. We only detect undecodable datagrams; no capture of the encrypted form exists yet. |
+| **OneLibrary** | Read from a database we built with SQLCipher's defaults and the published key. Not yet checked against an `exportLibrary.db` written by rekordbox 7. |
 
 ## Decisions taken along the way
 
@@ -98,7 +113,9 @@ Recorded here so they do not have to be re-derived.
 | Decision | Where |
 |---|---|
 | `binrw` rather than Kaitai Struct for the wire formats | [001](001-scaffolding.md) |
-| Workspace of five crates rather than one | [001](001-scaffolding.md) |
+| Workspace of five crates rather than one (seven now: `prolink-cxx` and the Windows-only `prolink-win-net` were added) | [001](001-scaffolding.md) |
 | Template-substitution rather than field-by-field construction for the packets we do not fully understand | [003](003-proto-status.md) |
 | Our own `export.pdb` and ANLZ readers; `rekordcrate` behind an optional feature | [008](008-rekordbox.md) |
 | `prolink-proto::analysis` takes raw tag payloads, not a parsed ANLZ file, so the wire layer does not depend on the file layer | [011](011-analysis-wire.md) |
+| OneLibrary through `rusqlite` with bundled SQLCipher, not the `rbox` crate, which pulled about 180 crates (image codecs, the desktop `master.db` model) for one table read | [035](035-the-0-6-0-roadmap.md) |
+| OSC as the first bridge: stateless, one UDP datagram per event, no new dependency | [035](035-the-0-6-0-roadmap.md) |

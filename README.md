@@ -49,6 +49,10 @@ what the hardware does, the hardware wins and the doc comment says so.
 > See [deck limits and fault isolation](docs/LINK-RELIABILITY.md) for player
 > numbers, discovery versus sharing, and a stage-by-stage LINK checklist.
 >
+> **Encrypted firmware:** CDJ-3000 3.64+ and CDJ-3000X 1.83+ can encrypt
+> PRO DJ LINK. Prolink does not speak the encrypted form; `devices` names a
+> deck it can hear but not decode. See [`docs/ENCRYPTED-LINK.md`](docs/ENCRYPTED-LINK.md).
+>
 > One known gap: the **key-matching indicator** does not light on a deck
 > browsing this server, and every field we send has been byte-compared against
 > a real CDJ serving the same medium without finding the difference. See
@@ -62,6 +66,34 @@ for scripting, library integrations and terminal use. Neither requires Cargo.
 Verify your selected installer or archive against `SHA256SUMS`, not GitHub’s
 auto-generated source ZIP.
 
+### Quick install (CLI)
+
+Each installer downloads the latest release for your OS and CPU and checks it
+against `SHA256SUMS` before extracting. It installs for your user only,
+without a service or firewall change.
+
+```sh
+# Linux (x64, Arm64) and macOS (Intel, Apple Silicon): installs to ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/fantuz/prolink/main/install.sh | sh
+```
+
+```powershell
+# Windows (x64, Arm64): installs to %LOCALAPPDATA%\Programs\prolink\bin and adds it to your PATH
+irm https://raw.githubusercontent.com/fantuz/prolink/main/install.ps1 | iex
+```
+
+```sh
+# Homebrew (macOS, Linux)
+brew tap fantuz/prolink https://github.com/fantuz/prolink
+brew install fantuz/prolink/prolink
+```
+
+`install.sh` accepts `--version vX.Y.Z`, `--dir DIR`, `--from-source` and
+`--uninstall`. `install.ps1` accepts `-Version`, `-InstallDir`, `-Uninstall`
+and `-NoModifyPath`. From 0.6.0 every package is also published under a
+version-free name, so scripts can fetch
+`https://github.com/fantuz/prolink/releases/latest/download/prolink-<rust-target>.zip`.
+
 ### Prolink Desktop
 
 - **Windows x64 or Arm64:** run the matching Prolink Desktop Setup for your
@@ -69,7 +101,7 @@ auto-generated source ZIP.
   and uninstall entry. It does not add a system service or modify firewall rules.
 - **macOS Intel or Apple Silicon:** extract the matching ZIP, then open
   **Prolink Desktop.app**. The application is ad-hoc signed, not notarized.
-- **Linux x64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the
+- **Linux x64 or Arm64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the
   extracted folder. An X11/XWayland graphical session is required.
 
 Opening the app is offline. Select an active wired adapter, then click
@@ -91,7 +123,7 @@ Extract the ZIP into a local folder you control. Use the executables in
 | --- | --- |
 | Windows x64 or Arm64 | `bin/prolink-offline.exe` for USB export checks and saved captures; `bin/prolink.exe` for live discovery and sharing on a selected wired adapter. |
 | macOS Intel or Apple Silicon | `bin/prolink` for offline checks and live LINK. |
-| Linux x64 | `bin/prolink` for offline checks and live LINK. |
+| Linux x64 or Arm64 | `bin/prolink` for offline checks and live LINK. |
 
 From the extracted folder, check `./bin/prolink --version` (PowerShell:
 `.\bin\prolink.exe --version`). On Windows, use `.\bin\prolink-offline.exe`
@@ -104,7 +136,8 @@ packages. **Library Workbench users:** Follow the
 it requires the hash of the extracted executable, not the ZIP.
 
 Adapter listing, `devices`, and `status` without `--announce` are passive.
-`doctor`, `tracks`, and `pcap` read local inputs. Announcing, sharing, and
+`doctor`, `tracks`, `phrases` and `pcap` read local inputs. `osc` without
+`--announce` is passive on LINK and sends OSC only to the target you name. Announcing, sharing, and
 directly querying a deck can send traffic. Use a dedicated wired DJ network
 and start sharing only when you intend to expose the selected export.
 
@@ -131,6 +164,19 @@ the play state and the **tempo master** are published only in status packets,
 which a player unicasts to peers that have announced themselves — so those need
 `--announce`, which takes a device number outside the 1–6 player range and
 cannot collide with hardware.
+
+### Bridging to lighting, VJ and show software (OSC)
+
+```sh
+prolink osc --target 127.0.0.1:9000              # beats and tempo master, passively
+prolink osc --target 192.168.1.50:7000 --announce # ...plus play state and sync per player
+```
+
+Every beat, tempo change, master handover and stop becomes an OSC 1.0
+message such as `/prolink/master/beat 1 128.0 2`, for Resolume,
+TouchDesigner, QLab, Max or a lighting desk. See [`docs/OSC.md`](docs/OSC.md)
+for the address space. Ableton Link, MIDI clock and timecode are tracked in
+[#18](https://github.com/fantuz/prolink/issues/18).
 
 ### What media the players have
 
@@ -201,6 +247,7 @@ and leaves whoever was reading holding a stale mount.
 
 ```sh
 prolink pcap run.pcap                       # what Pro DJ Link traffic is in a capture
+prolink phrases /path/to/PIONEER/USBANLZ/P016/0000875E/ANLZ0000.EXT   # phrase analysis
 prolink doctor /path/to/export --check-analysis
 ```
 
@@ -211,9 +258,11 @@ Device Library references and optionally reads ANLZ sidecars. Use the JSON
 report for automation and review it before sharing, since it can contain track
 paths from the export. See [the report format and exit codes](docs/EXPORT-INTEGRITY.md).
 
-If `exportLibrary.db` is present, the checker reports **OneLibrary detected**;
-it does not read, compare, write or serve that catalog. A valid classic report
-is not proof that the OneLibrary playlists match. See [AlphaTheta’s OneLibrary
+If `exportLibrary.db` is present, the checker reports **OneLibrary detected**.
+Builds with the `onelibrary` feature (`cargo build --release --locked -p prolink-cli --features onelibrary`)
+also open it read-only and report its track and playlist counts, missing
+audio files and unsafe paths; Prolink never writes or serves that catalog.
+A valid classic report is not proof that the OneLibrary playlists match. See [AlphaTheta’s OneLibrary
 FAQ](https://rekordbox.com/en/support/faq/onelibrary-7/).
 
 For real players, use the [deck qualification procedure](docs/DECK-QUALIFICATION.md)
@@ -281,8 +330,21 @@ them — several of them in the *type system*, so the mistake cannot be written.
 | [`prolink-rekordbox`](crates/prolink-rekordbox) | [![crates.io](https://img.shields.io/crates/v/prolink-rekordbox.svg)](https://crates.io/crates/prolink-rekordbox) | Classic Device Library `export.pdb`, selected ANLZ fields, device settings, and the joined USB library model. |
 | [`prolink-capture`](crates/prolink-capture) | [![crates.io](https://img.shields.io/crates/v/prolink-capture.svg)](https://crates.io/crates/prolink-capture) | Reading Pro DJ Link traffic out of pcap/pcapng, with TCP reassembly. What lets the codecs be tested against real hardware traffic. |
 | [`prolink`](crates/prolink) | [![crates.io](https://img.shields.io/crates/v/prolink.svg)](https://crates.io/crates/prolink) | Sockets, timers and state machines: discovery, the virtual CDJ, the NFS and dbserver clients and servers. |
-| [`prolink-cli`](crates/prolink-cli) | [![crates.io](https://img.shields.io/crates/v/prolink-cli.svg)](https://crates.io/crates/prolink-cli) | The `prolink` binary. |
+| [`prolink-cli`](crates/prolink-cli) | [![crates.io](https://img.shields.io/crates/v/prolink-cli.svg)](https://crates.io/crates/prolink-cli) | The `prolink` binary (live LINK, OSC bridge) and `prolink-offline` (file-only). Optional `onelibrary` feature. |
 | [`prolink-cxx`](crates/prolink-cxx) | [![crates.io](https://img.shields.io/crates/v/prolink-cxx.svg)](https://crates.io/crates/prolink-cxx) | A C++ binding over `prolink`, generated by [`cxx`](https://cxx.rs). The one crate that does not inherit the workspace's `unsafe_code = "forbid"`. |
+| [`prolink-win-net`](crates/prolink-win-net) | fork only | The Windows-only Win32 calls (wired adapter discovery and binding), kept apart so every other crate can forbid `unsafe`. Not published to crates.io. |
+
+Outside the crates:
+
+| Path | What |
+|---|---|
+| [`fuzz/`](fuzz) | cargo-fuzz targets for every network and file parser ([`docs/FUZZING.md`](docs/FUZZING.md)). Its own workspace, built with nightly. |
+| [`desktop/`](desktop) | Prolink Desktop, the Python/Tk GUI that drives the CLI ([`docs/DESKTOP.md`](docs/DESKTOP.md)). |
+| [`packaging/`](packaging) | Reproducible CLI and Desktop packaging, release verification and the Homebrew formula generator. |
+| [`install.sh`](install.sh), [`install.ps1`](install.ps1), [`Formula/`](Formula) | Verified installers and the Homebrew tap. |
+| [`captures/`](captures), [`emu-captures/`](emu-captures) | Committed pcap corpus of real CDJ traffic that the tests replay. |
+| [`testdata/export.pdb`](testdata), [`deckA-usb.pdb`](deckA-usb.pdb) | A real 651-track rekordbox `export.pdb`, read off the stick, and the same database as the CDJ held it while playing. They differ only in the header write counter (F13). Both are test and fuzz fixtures. This is a rekordbox DeviceSQL file, not an Arduino or debugger `.pdb`. |
+| [`work_log/`](work_log) | How each piece was worked out, in order. |
 
 ## Design
 
@@ -310,7 +372,7 @@ rekordbox, does not bundle its code, and is not endorsed by AlphaTheta.
 | --- | --- |
 | Classic Device Library (`PIONEER/rekordbox/export.pdb`) | Read-only DeviceSQL parsing for track metadata, playlist order, and the references used by the player-source share. |
 | Referenced ANLZ files (`.DAT`, `.EXT` and other recognized sidecars) | The built-in reader handles selected analysis data. `doctor --check-analysis` checks container and tag framing, not the meaning of every tag or whether a deck can play the track. |
-| OneLibrary (`PIONEER/rekordbox/exportLibrary.db`) | `doctor` reports the filename’s presence only. Prolink does not open, compare, write, or serve this catalog. When both formats are present, a passing report covers only the classic catalog. |
+| OneLibrary (`PIONEER/rekordbox/exportLibrary.db`) | `doctor` reports its presence. With the `onelibrary` build feature it opens the encrypted SQLite catalog read-only and checks tracks, playlists and audio paths. Prolink does not write or serve this catalog. When both formats are present, a passing report covers only the classic catalog. |
 | Desktop `master.db`, backup ZIPs, collection XML and computer LINK Export | Outside the classic USB reader’s scope. Desktop inspection and migration are separate jobs handled by tools such as [Library Workbench](https://github.com/fantuz/rekordbox-migration-helper). |
 
 The local checker never contacts a deck or decodes audio. The virtual player
@@ -357,6 +419,9 @@ account for the stream exactly, and 60,138 ONC RPC calls that must parse into th
 shape their procedure implies. Zero failures. A checkout without the captures —
 the published crates carry none — makes those tests skip, and a committed fixture
 floor keeps them meaningful anyway.
+
+Fuzzing is separate: see [`docs/FUZZING.md`](docs/FUZZING.md). CI runs every
+parser under libFuzzer on each parser change and weekly.
 
 `crates/prolink/tests/loopback.rs` runs this library's servers against its own
 clients over loopback: a real 651-track `export.pdb` served, browsed, drilled,

@@ -958,6 +958,8 @@ indistinguishable would mean being wrong.
 | `FOLDER` | Served for a plain medium (§5.12), from emulated captures only; not offered on a rekordbox medium |
 | Auto number selection | Not "lowest free"; possibly remembered |
 | `0x1400` argument 2 | Names a menu but the reply is the same regardless |
+| rekordbox's own LINK identity | rekordbox 7.3.0 ships `PSvLinkSysMgrINI.xml` beside `rekordbox.exe` with `Device Id="17"`, `Device Type="4"` and timers `Discovery`/`Id`/`RunWait` 100, `Random` 300, `ConfNotif` 2, `Aging` 10, `IdRetry` 5 (units not stated). We model `0x03` as rekordbox and `0x04` as seen only in a CDJ-3000 hello (`device.rs`), and 17 is outside 1–6. Whether these are wire values needs a capture of rekordbox 7 joining a link ([#22](https://github.com/fantuz/prolink/issues/22)). |
+| Encrypted PRO DJ LINK | CDJ-3000 3.64+ / CDJ-3000X 1.83+ firmware (2026-12-10). No public wire analysis; discovery counts undecodable datagrams per source ([`ENCRYPTED-LINK.md`](ENCRYPTED-LINK.md)). |
 
 ---
 
