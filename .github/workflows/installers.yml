@@ -58,7 +58,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15-intel]
+        include:
+          # Apple Silicon only for releases and manual runs: its runners are
+          # scarce enough to stall pull requests.
+          - os: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch') && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

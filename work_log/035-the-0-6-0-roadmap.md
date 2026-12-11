@@ -52,6 +52,10 @@ identical `Library` values. It also seeds the `pdb` fuzz corpus.
   break.
 - Linux Arm64 joins the package matrix on `ubuntu-22.04-arm` (glibc 2.35,
   the same floor as x64).
+- Apple Silicon (`macos-15`) runners were so scarce that pull-request jobs
+  sat unassigned for 20 minutes and were cancelled. Only `Package Rust CLI`
+  (and `install.sh` on releases) still asks for one. The macOS type check,
+  the offline CLI and the installer test run on `macos-15-intel`.
 
 ## Fuzzing
 
