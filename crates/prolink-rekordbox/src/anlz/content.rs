@@ -50,6 +50,12 @@ fn bounded_bytes(len: usize) -> BinResult<Vec<u8>> {
     }
 }
 
+/// [`bounded_bytes`], decoded as the UTF-16BE text rekordbox writes.
+#[binrw::parser(reader, endian)]
+fn bounded_utf16be(len: usize) -> BinResult<String> {
+    bounded_bytes(reader, endian, (len,)).map(|raw| utf16be(&raw))
+}
+
 /// A decoded tag payload.
 ///
 /// Only the tags with a known meaning appear here. Anything else leaves
@@ -583,8 +589,7 @@ pub struct ExtendedCue {
     #[br(temp, if(entry_len > 43, 0))]
     len_comment: u32,
     /// The DJ's comment, UTF-16BE with a trailing NUL in the file.
-    #[br(parse_with = bounded_bytes, args(usize::try_from(len_comment).unwrap_or(0)))]
-    #[br(map = |raw: Vec<u8>| utf16be(&raw))]
+    #[br(parse_with = bounded_utf16be, args(usize::try_from(len_comment).unwrap_or(0)))]
     pub comment: String,
     /// Index into rekordbox's hot-cue colour table.
     #[br(if(entry_len.saturating_sub(len_comment) > 44, 0))]
