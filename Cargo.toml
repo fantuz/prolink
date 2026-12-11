@@ -28,7 +28,7 @@ prolink-rekordbox = { version = "0.6.0", path = "crates/prolink-rekordbox" }
 binrw = "0.15"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
-etherparse = "0.19.1"
+etherparse = "0.21.1"
 # Reading a plain file's tags when a player asks for them. 0.24, not 0.25:
 # 0.25.3 and 0.25.4 do not build without their default feature (compressed
 # ID3v2 frames), and that one brings flate2 and four crates more.
