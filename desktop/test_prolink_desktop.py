@@ -60,6 +60,39 @@ class ProcessTests(unittest.TestCase):
                             doctor_report=True)
 
 
+class TestDeckTests(unittest.TestCase):
+    def test_test_deck_preserves_path_and_does_not_select_a_lan_adapter(self):
+        with tempfile.TemporaryDirectory(prefix="Unicode café ") as tmp:
+            root = Path(tmp)
+            catalog = root / "PIONEER" / "rekordbox"
+            catalog.mkdir(parents=True)
+            (catalog / "export.pdb").write_bytes(b"fixture")
+            report = {
+                "schema_version": 1, "mode": "loopback", "menus": [], "rows": [
+                    {"id": 7, "title": "São Paulo", "kind": "track"},
+                ], "entries_returned_by_server": 1, "load": None,
+            }
+            helper = SimpleNamespace(live=Path("pinned-helper"))
+            with patch.object(desktop, "capture", return_value=json.dumps(report)) as capture:
+                self.assertEqual(desktop.test_deck(helper, root, ("--search=São Paulo",)), report)
+                capture.assert_called_once_with(
+                    (helper.live, "test-deck", "--search=São Paulo", "--", root), 32,
+                )
+            report["mode"] = "live"
+            with patch.object(desktop, "capture", return_value=json.dumps(report)):
+                with self.assertRaisesRegex(ValueError, "Unexpected test deck report"):
+                    desktop.test_deck(helper, root)
+
+    def test_one_library_only_does_not_start_helper(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(desktop, "capture") as capture:
+            catalog = Path(tmp) / "PIONEER" / "rekordbox"
+            catalog.mkdir(parents=True)
+            (catalog / "exportLibrary.db").write_bytes(b"fixture")
+            with self.assertRaisesRegex(ValueError, "export.pdb"):
+                desktop.test_deck(SimpleNamespace(live="helper"), Path(tmp))
+            capture.assert_not_called()
+
+
 class AdapterTests(unittest.TestCase):
     def test_explicit_single_adapter_even_with_spaces(self):
         fake = SimpleNamespace(live="live")

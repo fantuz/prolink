@@ -33,6 +33,7 @@ use tracing_subscriber::EnvFilter;
 
 mod doctor;
 mod offline;
+mod test_deck;
 
 use offline::{BoxedError, list_tracks, summarise_capture, truncate};
 
@@ -226,6 +227,9 @@ enum Command {
     /// or alter host-wide port policy to get around a bind failure.
     Serve(ServeArgs),
 
+    /// Test a classic USB export with a simulated deck over loopback only.
+    TestDeck(test_deck::Args),
+
     /// Inspect a local USB export without modifying it.
     Doctor(doctor::Args),
 
@@ -320,6 +324,7 @@ async fn main() -> ExitCode {
         &cli.command,
         Command::Interfaces { json: true }
             | Command::Devices { json: true, .. }
+            | Command::TestDeck(_)
             | Command::Serve(ServeArgs {
                 stop_on_stdin_eof: true,
                 ..
@@ -367,6 +372,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
         Command::Interfaces { .. }
             | Command::Devices { .. }
             | Command::Serve(_)
+            | Command::TestDeck(_)
             | Command::Doctor(_)
             | Command::Tracks { .. }
             | Command::Pcap { .. }
@@ -451,6 +457,7 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             .await
         }
         Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
+        Command::TestDeck(args) => test_deck::run(args).await,
         Command::Doctor(args) => doctor::run(&args),
         Command::Tracks {
             file,

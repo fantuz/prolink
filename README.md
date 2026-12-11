@@ -77,7 +77,9 @@ Opening the app is offline. Select an active wired adapter, then click
 **Check USB export** runs locally
 and can save a JSON report. **Share export** requires explicit confirmation and
 serves only the selected classic export, not your entire desktop library.
-Use **Stop sharing** to eject. See [the Desktop guide](docs/DESKTOP.md) for
+Use **Stop sharing** to eject. At launch, choose **Test Deck** instead to
+browse and exercise a classic USB export over loopback without a real CDJ,
+an Ethernet adapter, or LINK announcements. See [the Desktop guide](docs/DESKTOP.md) for
 setup, limitations and physical-deck checks.
 
 ### Portable command-line tools
