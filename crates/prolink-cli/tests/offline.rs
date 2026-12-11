@@ -316,6 +316,10 @@ fn doctor_reads_an_encrypted_onelibrary_read_only() -> Result<(), Box<dyn std::e
         .collect();
     assert!(codes.contains(&"one_library_track_missing"), "{codes:?}");
     assert!(!codes.contains(&"one_library_unreadable"), "{codes:?}");
-    assert_eq!(std::fs::read(&database)?, before, "doctor must not write the stick");
+    assert_eq!(
+        std::fs::read(&database)?,
+        before,
+        "doctor must not write the stick"
+    );
     Ok(())
 }

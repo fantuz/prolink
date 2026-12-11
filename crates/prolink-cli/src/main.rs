@@ -32,9 +32,10 @@ use tracing_subscriber::EnvFilter;
 
 mod doctor;
 mod offline;
+mod osc;
 mod test_deck;
 
-use offline::{BoxedError, list_tracks, summarise_capture, truncate};
+use offline::{BoxedError, list_tracks, print_phrases, summarise_capture, truncate};
 
 /// Browse and serve Pioneer Pro DJ Link media.
 #[derive(Debug, Parser)]
@@ -107,6 +108,23 @@ enum Command {
         /// **This transmits.** It takes a device number outside the 1–6 player
         /// range, so it cannot collide with hardware, and it does not emit
         /// status of its own — announcing is all it takes to be told.
+        #[arg(long)]
+        announce: bool,
+    },
+
+    /// Forward beats, tempo, play state and tempo master as OSC over UDP.
+    ///
+    /// For lighting desks, VJ software and show control (TouchDesigner,
+    /// Resolume, QLab, Max). Passive by default: beats and tempo only. Add
+    /// `--announce` for play state, master and sync, which players publish
+    /// only to announced peers. See `docs/OSC.md` for the address map.
+    #[cfg_attr(windows, command(hide = true))]
+    Osc {
+        /// Where to send, e.g. 127.0.0.1:9000.
+        #[arg(long, default_value = "127.0.0.1:9000")]
+        target: std::net::SocketAddr,
+
+        /// Announce as a virtual CDJ outside the player range (transmits).
         #[arg(long)]
         announce: bool,
     },
@@ -253,6 +271,17 @@ enum Command {
         /// The capture file.
         file: PathBuf,
     },
+
+    /// Print the phrase structure (PSSI: intro, up, chorus, ...) of an
+    /// ANLZ*.EXT analysis file.
+    Phrases {
+        /// The analysis file, usually PIONEER/USBANLZ/.../ANLZ0000.EXT.
+        file: PathBuf,
+
+        /// Print a versioned JSON document instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -379,6 +408,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             | Command::Doctor(_)
             | Command::Tracks { .. }
             | Command::Pcap { .. }
+            | Command::Phrases { .. }
     ) {
         return Err(
             "Windows LINK supports interfaces, devices, serve, test-deck, pull-db and browse on a selected Ethernet adapter"
@@ -407,6 +437,12 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
         } => {
             let interface = choose_interface(cli.interface.as_deref())?;
             watch_status(interface, watch, Duration::from_secs_f32(seconds), announce).await
+        }
+        Command::Osc { target, announce } => {
+            let interface = choose_interface(cli.interface.as_deref())?;
+            let (monitor, announcing) = open_monitor(interface, announce).await?;
+            let _held = &announcing;
+            osc::bridge(&monitor, target).await
         }
         Command::Announce {
             claim,
@@ -483,6 +519,7 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             search,
         } => list_tracks(&file, playlists, search.as_deref()),
         Command::Pcap { file } => summarise_capture(&file),
+        Command::Phrases { file, json } => print_phrases(&file, json),
     }
 }
 
@@ -1031,7 +1068,19 @@ fn device_snapshot(discovery: &Discovery) -> serde_json::Value {
             })
         })
         .collect();
-    serde_json::json!({"schema_version": 1, "devices": rows})
+    let undecodable: Vec<_> = discovery
+        .undecodable()
+        .iter()
+        .map(|source| {
+            serde_json::json!({
+                "address": source.from,
+                "datagrams": source.count,
+                "last_bytes": source.last_len,
+                "has_magic": source.has_magic,
+            })
+        })
+        .collect();
+    serde_json::json!({"schema_version": 1, "devices": rows, "undecodable": undecodable})
 }
 
 async fn watch_device_snapshots(
@@ -1047,6 +1096,26 @@ async fn watch_device_snapshots(
             result = tokio::signal::ctrl_c() => return Ok(result?),
             _ = tick.tick() => println!("{}", device_snapshot(discovery)),
         }
+    }
+}
+
+/// Name the addresses whose discovery datagrams did not decode, with the most
+/// likely reason, rather than leaving a deck silently missing from the list.
+fn report_undecodable(discovery: &Discovery) {
+    for source in discovery.undecodable() {
+        eprintln!(
+            "note: {} sent {} datagram(s) on UDP 50000 this version cannot decode ({} bytes, {}). \
+             A deck on encrypted PRO DJ LINK firmware (CDJ-3000 3.64+, CDJ-3000X 1.83+) looks \
+             like this; see docs/ENCRYPTED-LINK.md.",
+            source.from,
+            source.count,
+            source.last_len,
+            if source.has_magic {
+                "Pro DJ Link header present"
+            } else {
+                "no Pro DJ Link header"
+            },
+        );
     }
 }
 
@@ -1068,6 +1137,7 @@ async fn watch_devices(
         for device in devices {
             println!("{device}");
         }
+        report_undecodable(discovery);
         return Ok(());
     }
 
@@ -1143,36 +1213,9 @@ async fn watch_status(
     duration: Duration,
     announce: bool,
 ) -> Result<(), BoxedError> {
+    let (monitor, announcing) = open_monitor(interface, announce).await?;
     // Held for as long as the monitor runs: dropping either stops announcing,
     // and peers stop unicasting status a few seconds later.
-    let mut announcing: Option<(Discovery, VirtualCdj)> = None;
-
-    let monitor = if announce {
-        eprintln!("listening on {interface} (announcing, which transmits)");
-        let discovery = Discovery::start(interface.clone()).await?;
-        // Watch first, so the virtual CDJ knows whether it was alone.
-        tokio::time::sleep(SCAN_DURATION).await;
-        let config = VirtualCdjConfig {
-            // Announcing is all it takes to be *told* status; emitting our own
-            // would take port 50002 away from the monitor for nothing, since
-            // two sockets in a SO_REUSEPORT group do not both get a unicast
-            // datagram.
-            emit_status: false,
-            ..VirtualCdjConfig::default()
-        };
-        let cdj = VirtualCdj::observe(&discovery, config).await?;
-        eprintln!(
-            "announcing as device {} — players will unicast their status to us",
-            cdj.number()
-        );
-        let monitor = Monitor::with_status(interface, &cdj).await?;
-        announcing = Some((discovery, cdj));
-        monitor
-    } else {
-        eprintln!("listening on {interface} (transmitting nothing)");
-        eprintln!("{NO_STATUS_NOTE}");
-        Monitor::start(interface).await?
-    };
     let _held = &announcing;
 
     if !watch {
@@ -1209,6 +1252,44 @@ async fn watch_status(
             }
         }
     }
+}
+
+/// Start a monitor, announcing first when asked so that players unicast their
+/// status to us. The returned pair must be held for as long as the monitor
+/// is used.
+async fn open_monitor(
+    interface: Interface,
+    announce: bool,
+) -> Result<(Monitor, Option<(Discovery, VirtualCdj)>), BoxedError> {
+    let mut announcing: Option<(Discovery, VirtualCdj)> = None;
+
+    let monitor = if announce {
+        eprintln!("listening on {interface} (announcing, which transmits)");
+        let discovery = Discovery::start(interface.clone()).await?;
+        // Watch first, so the virtual CDJ knows whether it was alone.
+        tokio::time::sleep(SCAN_DURATION).await;
+        let config = VirtualCdjConfig {
+            // Announcing is all it takes to be *told* status; emitting our own
+            // would take port 50002 away from the monitor for nothing, since
+            // two sockets in a SO_REUSEPORT group do not both get a unicast
+            // datagram.
+            emit_status: false,
+            ..VirtualCdjConfig::default()
+        };
+        let cdj = VirtualCdj::observe(&discovery, config).await?;
+        eprintln!(
+            "announcing as device {} — players will unicast their status to us",
+            cdj.number()
+        );
+        let monitor = Monitor::with_status(interface, &cdj).await?;
+        announcing = Some((discovery, cdj));
+        monitor
+    } else {
+        eprintln!("listening on {interface} (transmitting nothing)");
+        eprintln!("{NO_STATUS_NOTE}");
+        Monitor::start(interface).await?
+    };
+    Ok((monitor, announcing))
 }
 
 /// One line per player, plus a header.

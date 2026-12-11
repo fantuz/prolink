@@ -168,3 +168,65 @@ pub(crate) fn summarise_capture(path: &std::path::Path) -> Result<(), BoxedError
     }
     Ok(())
 }
+
+/// Print the phrase structure (`PSSI`) of an `ANLZ*.EXT` analysis file.
+///
+/// rekordbox writes PSSI when phrase analysis is on; CDJ-3000s show it as the
+/// coloured phrase bar and Lighting mode drives fixtures from it. rekordbox 6+
+/// masks the tag body; the parser unmasks it.
+pub(crate) fn print_phrases(path: &std::path::Path, json: bool) -> Result<(), BoxedError> {
+    let raw = std::fs::read(path)?;
+    let file = prolink_rekordbox::AnlzFile::parse(&raw)?;
+    let Some(structure) = file.song_structure() else {
+        return Err(
+            "no PSSI song structure in this file; phrases are in ANLZ*.EXT when rekordbox phrase analysis is on"
+                .into(),
+        );
+    };
+    let mood = structure.mood;
+    let phrases: Vec<(u16, u16, String, bool)> = structure
+        .phrases
+        .iter()
+        .map(|phrase| {
+            (
+                phrase.index,
+                phrase.beat,
+                phrase
+                    .label(mood)
+                    .map_or_else(|| format!("kind {}", phrase.kind), str::to_owned),
+                phrase.fill != 0,
+            )
+        })
+        .collect();
+    let bank = structure
+        .bank
+        .name()
+        .map_or_else(|| format!("bank {}", structure.bank.0), str::to_owned);
+    if json {
+        let value = serde_json::json!({
+            "schema_version": 1,
+            "mood": format!("{mood:?}"),
+            "bank": bank,
+            "end_beat": structure.end_beat,
+            "was_masked": structure.was_masked,
+            "phrases": phrases.iter().map(|(index, beat, label, fill)| serde_json::json!({
+                "index": index, "beat": beat, "label": label, "fill": fill,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    println!(
+        "mood {mood:?}, bank {bank}, {} phrases, last phrase ends at beat {}",
+        phrases.len(),
+        structure.end_beat
+    );
+    println!("{:>3}  {:>5}  {:<10}  FILL", "#", "BEAT", "PHRASE");
+    for (index, beat, label, fill) in &phrases {
+        println!(
+            "{index:>3}  {beat:>5}  {label:<10}  {}",
+            if *fill { "fill-in" } else { "-" }
+        );
+    }
+    Ok(())
+}

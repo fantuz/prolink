@@ -80,7 +80,7 @@ mod error;
 mod socket;
 
 pub use device::{Device, DeviceEvent, DeviceTable};
-pub use discovery::Discovery;
+pub use discovery::{Discovery, Undecodable};
 pub use error::{Error, Result};
 pub use interface::Interface;
 pub use media::{MediaDescription, MediaSource};

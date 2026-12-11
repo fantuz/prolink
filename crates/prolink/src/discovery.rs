@@ -41,6 +41,29 @@ const EVENT_CAPACITY: usize = 256;
 /// How often silent devices are checked for staleness.
 const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Datagrams from one address on UDP 50000 that did not decode.
+///
+/// Counted per source so that a peer speaking a form this crate does not model
+/// is reported instead of silently missing from the device list. Since
+/// 2026-12-10 AlphaTheta encrypts PRO DJ LINK on patched firmware (CDJ-3000
+/// 3.64+, CDJ-3000X 1.83+), and no public description of the encrypted form
+/// exists yet; a deck that is on the cable but never appears, while this
+/// counter grows for its address, is the first thing to suspect. See
+/// `docs/ENCRYPTED-LINK.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Undecodable {
+    /// The sending address.
+    pub from: Ipv4Addr,
+    /// How many datagrams from it failed to decode.
+    pub count: u64,
+    /// Size of the most recent one.
+    pub last_len: usize,
+    /// Whether the most recent one still began with the Pro DJ Link magic.
+    /// `false` with a steady count is what a fully encrypted datagram would
+    /// look like; `true` is more likely a packet kind we do not model.
+    pub has_magic: bool,
+}
+
 /// One decoded discovery datagram and where it came from.
 #[derive(Clone, Debug)]
 pub struct Announcement {
@@ -61,6 +84,7 @@ pub struct Discovery {
     table: Arc<Mutex<DeviceTable>>,
     events: broadcast::Sender<DeviceEvent>,
     announcements: broadcast::Sender<Announcement>,
+    undecodable: Arc<Mutex<std::collections::BTreeMap<Ipv4Addr, Undecodable>>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -85,6 +109,7 @@ impl Discovery {
             table,
             events,
             announcements,
+            undecodable: Arc::default(),
             tasks: Vec::new(),
         };
         discovery.tasks.push(discovery.spawn_receiver());
@@ -138,6 +163,16 @@ impl Discovery {
         self.with_table_mut(|table| table.ignore(mac));
     }
 
+    /// Sources whose datagrams on 50000 did not decode, by address.
+    ///
+    /// Empty on a healthy legacy link. See [`Undecodable`].
+    pub fn undecodable(&self) -> Vec<Undecodable> {
+        match self.undecodable.lock() {
+            Ok(map) => map.values().copied().collect(),
+            Err(poisoned) => poisoned.into_inner().values().copied().collect(),
+        }
+    }
+
     /// Subscribe to changes in the device table.
     pub fn subscribe(&self) -> broadcast::Receiver<DeviceEvent> {
         self.events.subscribe()
@@ -174,6 +209,7 @@ impl Discovery {
         let table = Arc::clone(&self.table);
         let events = self.events.clone();
         let announcements = self.announcements.clone();
+        let undecodable = Arc::clone(&self.undecodable);
 
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
@@ -196,6 +232,7 @@ impl Discovery {
                         // Something else on port 50000, or a form we do not
                         // model. Not worth a warning at every keep-alive.
                         trace!(%error, bytes = len, "undecodable datagram on 50000");
+                        record_undecodable(&undecodable, *from.ip(), datagram);
                         continue;
                     }
                 };
@@ -267,5 +304,54 @@ impl Discovery {
         Error::NoBrowsableNumber {
             taken: self.numbers_seen().into_iter().collect(),
         }
+    }
+}
+
+/// Count one undecodable datagram, and say so once per source.
+fn record_undecodable(
+    map: &Mutex<std::collections::BTreeMap<Ipv4Addr, Undecodable>>,
+    from: Ipv4Addr,
+    datagram: &[u8],
+) {
+    let mut map = match map.lock() {
+        Ok(map) => map,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let has_magic = datagram.starts_with(&prolink_proto::MAGIC);
+    let entry = map.entry(from).or_insert(Undecodable {
+        from,
+        count: 0,
+        last_len: 0,
+        has_magic,
+    });
+    entry.count = entry.count.saturating_add(1);
+    entry.last_len = datagram.len();
+    entry.has_magic = has_magic;
+    if entry.count == 1 {
+        warn!(
+            %from,
+            bytes = datagram.len(),
+            has_magic,
+            "a device on UDP 50000 sends datagrams this version cannot decode; \
+             if it is a deck on encrypted PRO DJ LINK firmware it will not appear \
+             (see docs/ENCRYPTED-LINK.md)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod undecodable_tests {
+    use super::*;
+
+    #[test]
+    fn counts_per_source_and_tracks_the_magic() {
+        let map = Mutex::new(std::collections::BTreeMap::new());
+        let deck = Ipv4Addr::new(169, 254, 1, 2);
+        record_undecodable(&map, deck, &[0xde, 0xad, 0xbe, 0xef]);
+        record_undecodable(&map, deck, b"Qspt1WmJOL\xff\xff");
+        let seen = map.lock().unwrap().get(&deck).copied().unwrap();
+        assert_eq!(seen.count, 2);
+        assert_eq!(seen.last_len, 12);
+        assert!(seen.has_magic);
     }
 }
