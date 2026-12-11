@@ -65,6 +65,9 @@ jobs:
       - name: Seed the corpus from committed fixtures
         run: |
           mkdir -p fuzz/corpus/${{ matrix.target }}
+          # Inputs that once crashed or exhausted memory, kept so they are
+          # replayed on every run (see docs/FUZZING.md).
+          if [ -d fuzz/regressions/${{ matrix.target }} ]; then cp fuzz/regressions/${{ matrix.target }}/* fuzz/corpus/${{ matrix.target }}/; fi
           case "${{ matrix.target }}" in
             pdb) cp testdata/export.pdb deckA-usb.pdb fuzz/corpus/pdb/ ;;
             capture) find captures emu-captures -name '*.pcap*' -size -2M | head -20 | xargs -r -I{} cp {} fuzz/corpus/capture/ ;;

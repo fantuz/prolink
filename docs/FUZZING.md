@@ -46,3 +46,12 @@ pinned stable toolchain.
 
 When a crash is fixed, add the minimised input as a unit test in the
 parser's crate, so the regression is caught without a fuzzer.
+
+## Regressions
+
+`fuzz/regressions/<target>/` keeps every input that once crashed or exhausted
+memory. CI copies them into the corpus, so each run replays them first.
+
+| Target | Input | Finding |
+|---|---|---|
+| `anlz` | `oom-4186d4c5…` | A `PCP2` cue whose comment length read `0xdbdbdbdb`. binrw's `Vec<u8>` reader reserves the whole declared length before reading, so a 410-byte file asked for 3.7 GB. Byte fields in ANLZ are now read through a bounded reader that grows only as bytes arrive. |
