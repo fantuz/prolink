@@ -43,13 +43,13 @@ $Executables = @('prolink.exe', 'prolink-offline.exe')
 
 function Write-Step([string] $Message) { Write-Host "prolink-install: $Message" }
 
-function Get-UserPathEntries {
+function Get-UserPathList {
     $current = [Environment]::GetEnvironmentVariable('Path', 'User')
     if ([string]::IsNullOrEmpty($current)) { return @() }
     return @($current.Split(';') | Where-Object { $_ -ne '' })
 }
 
-function Set-UserPathEntries([string[]] $Entries) {
+function Write-UserPathList([string[]] $Entries) {
     [Environment]::SetEnvironmentVariable('Path', ($Entries -join ';'), 'User')
 }
 
@@ -64,9 +64,9 @@ if ($Uninstall) {
     if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
         Remove-Item -LiteralPath $InstallDir -Force
     }
-    $entries = Get-UserPathEntries
+    $entries = Get-UserPathList
     if ($entries -contains $InstallDir) {
-        Set-UserPathEntries @($entries | Where-Object { $_ -ne $InstallDir })
+        Write-UserPathList @($entries | Where-Object { $_ -ne $InstallDir })
         Write-Step "removed $InstallDir from the user PATH"
     }
     return
@@ -125,9 +125,9 @@ try {
     $installed = & (Join-Path $InstallDir 'prolink-offline.exe') --version
     Write-Step "installed $installed to $InstallDir"
 
-    $entries = Get-UserPathEntries
+    $entries = Get-UserPathList
     if (-not $NoModifyPath -and $entries -notcontains $InstallDir) {
-        Set-UserPathEntries ($entries + $InstallDir)
+        Write-UserPathList ($entries + $InstallDir)
         Write-Step "added $InstallDir to the user PATH (open a new terminal to use it)"
     }
     if (($env:Path -split ';') -notcontains $InstallDir) { $env:Path = "$env:Path;$InstallDir" }
