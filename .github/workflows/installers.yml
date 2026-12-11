@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Exercise install.sh / install.ps1 against the latest published release on
+# every supported OS, lint them, and unit-test the Homebrew formula generator.
+name: Installers
+
+on:
+  pull_request:
+    paths:
+      - 'install.sh'
+      - 'install.ps1'
+      - 'packaging/homebrew_formula.py'
+      - 'packaging/test_homebrew_formula.py'
+      - 'Formula/**'
+      - '.github/workflows/installers.yml'
+      - '.github/workflows/homebrew.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'install.sh'
+      - 'install.ps1'
+      - 'packaging/homebrew_formula.py'
+      - 'Formula/**'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: shellcheck, PSScriptAnalyzer, formula generator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck --shell=sh install.sh
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $issues = Invoke-ScriptAnalyzer -Path install.ps1 -Severity Error,Warning -ExcludeRule PSAvoidUsingWriteHost
+          $issues | Format-Table -AutoSize
+          if ($issues) { exit 1 }
+      - run: python3 -m unittest discover -s packaging -p test_homebrew_formula.py
+
+  unix:
+    name: install.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install, run, uninstall
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/prolink-bin"
+          # Releases before 0.6.0 have no Linux Arm64 package; say so instead of failing.
+          if ! sh install.sh --dir "$dir"; then
+            if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
+              echo "::notice::latest release has no Linux Arm64 package yet"; exit 0
+            fi
+            exit 1
+          fi
+          "$dir/prolink" --version
+          sh install.sh --dir "$dir" --uninstall
+          test ! -e "$dir/prolink"
+      - name: A corrupted checksum list must abort
+        run: |
+          set -eu
+          # Serve a SHA256SUMS whose digests are all zero through a fake curl.
+          mkdir -p "$RUNNER_TEMP/fake"
+          cat > "$RUNNER_TEMP/fake/curl" <<'SH'
+          #!/bin/sh
+          out=""; url=""
+          while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
+          /usr/bin/curl -fsSL -o "$out" "$url"
+          case "$url" in */SHA256SUMS) sed -E -i.bak 's/^[0-9a-f]{64}/0000000000000000000000000000000000000000000000000000000000000000/' "$out" ;; esac
+          SH
+          chmod +x "$RUNNER_TEMP/fake/curl"
+          if PATH="$RUNNER_TEMP/fake:$PATH" sh install.sh --dir "$RUNNER_TEMP/bad" 2> err.txt; then
+            echo "install.sh accepted a bad checksum"; exit 1
+          fi
+          grep -Eq "checksum mismatch|no package" err.txt
+          test ! -e "$RUNNER_TEMP/bad/prolink"
+
+  windows:
+    name: install.ps1 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install, run, uninstall
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'prolink-bin'
+          ./install.ps1 -InstallDir $dir -NoModifyPath
+          & (Join-Path $dir 'prolink.exe') --version
+          & (Join-Path $dir 'prolink-offline.exe') --version
+          ./install.ps1 -InstallDir $dir -Uninstall -NoModifyPath
+          if (Test-Path (Join-Path $dir 'prolink.exe')) { throw 'uninstall left prolink.exe' }
