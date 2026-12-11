@@ -418,6 +418,10 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
     run_commands(cli).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm per subcommand; splitting it would only move the dispatch table"
+)]
 async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
     match cli.command {
         Command::Interfaces { json } => list_interfaces(json),
