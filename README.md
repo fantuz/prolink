@@ -230,11 +230,17 @@ default adapter; copy the exact eligible name shown by `interfaces`.
 ```powershell
 .\prolink.exe interfaces
 .\prolink.exe --interface 'Ethernet' devices
+.\prolink.exe --interface 'Ethernet' pull-db 169.254.42.6 --slot usb --output 'cdj-export.pdb'
+.\prolink.exe --interface 'Ethernet' browse 169.254.42.6 --slot usb --tracks
 .\prolink.exe --interface 'Ethernet' serve --usb 'E:/'
 ```
 
 The selected physical adapter must have a link-local IPv4 address
-(`169.254.x.x/16`). Sharing requires a local classic Device Library export.
+(`169.254.x.x/16`). Use the player address shown by `devices`. `pull-db` copies
+its classic catalog to a new file without claiming a player number; some
+players may refuse an unannounced peer. `browse` joins LINK using a free
+player number and never starts a share. Sharing requires a local classic
+Device Library export.
 The command does not change Windows network policy, firewall settings or
 privileges. Press Ctrl+C once for graceful eject. See the
 [Windows wired LINK guide](docs/WINDOWS-LINK-EXPERIMENT.md) for the deployment

@@ -30,7 +30,7 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 fs4 = { version = "=1.1.0", default-features = false }
-prolink-win-net = { version = "=0.5.5", path = "../prolink-win-net" }
+prolink-win-net = { version = "=0.5.6", path = "../prolink-win-net" }
 
 [lints]
 workspace = true
