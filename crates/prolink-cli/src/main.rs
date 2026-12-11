@@ -8,13 +8,12 @@
 
 //! Command line tools for the Pioneer Pro DJ Link protocol.
 //!
-//! Every command except `announce`, `serve` and `status --announce` is
-//! **passive**: it transmits nothing on any Pro DJ Link port, so it can be run
-//! beside a live rig without contending for a device number.
+//! Discovery listens only. Reading files sends unicast requests without claiming a
+//! player number. Browsing, sharing, and explicit announcements join the LINK network.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write as _};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,8 +32,10 @@ use tracing_subscriber::EnvFilter;
 
 mod doctor;
 mod offline;
+mod osc;
+mod test_deck;
 
-use offline::{BoxedError, list_tracks, summarise_capture, truncate};
+use offline::{BoxedError, list_tracks, print_phrases, summarise_capture, truncate};
 
 /// Browse and serve Pioneer Pro DJ Link media.
 #[derive(Debug, Parser)]
@@ -111,6 +112,23 @@ enum Command {
         announce: bool,
     },
 
+    /// Forward beats, tempo, play state and tempo master as OSC over UDP.
+    ///
+    /// For lighting desks, VJ software and show control (TouchDesigner,
+    /// Resolume, QLab, Max). Passive by default: beats and tempo only. Add
+    /// `--announce` for play state, master and sync, which players publish
+    /// only to announced peers. See `docs/OSC.md` for the address map.
+    #[cfg_attr(windows, command(hide = true))]
+    Osc {
+        /// Where to send, e.g. 127.0.0.1:9000.
+        #[arg(long, default_value = "127.0.0.1:9000")]
+        target: std::net::SocketAddr,
+
+        /// Announce as a virtual CDJ outside the player range (transmits).
+        #[arg(long)]
+        announce: bool,
+    },
+
     /// Announce as a virtual CDJ, so peers will unicast their status to us.
     ///
     /// **This transmits.** Without `--claim` it takes a device number outside
@@ -173,8 +191,7 @@ enum Command {
         address: Ipv4Addr,
     },
 
-    /// Pull a player's rekordbox database over NFS. Passive.
-    #[cfg_attr(windows, command(hide = true))]
+    /// Copy a player's classic export.pdb over NFS without claiming a player number.
     PullDb {
         /// The player's address.
         address: Ipv4Addr,
@@ -183,7 +200,7 @@ enum Command {
         #[arg(long, default_value = "usb", value_parser = slot)]
         slot: Slot,
 
-        /// Where to write it. Defaults to `export.pdb` in the current directory.
+        /// New output file (default: export.pdb in the current directory). Never overwrites.
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
@@ -191,8 +208,7 @@ enum Command {
     /// Browse a player's library the way its LINK button does.
     ///
     /// **This transmits.** dbserver needs a device number in 1–4, so this
-    /// announces as a virtual CDJ first and contends for one.
-    #[cfg_attr(windows, command(hide = true))]
+    /// announces as a virtual CDJ first and contends for one. Use a dedicated wired DJ network.
     Browse {
         /// The player's address.
         address: Ipv4Addr,
@@ -216,6 +232,10 @@ enum Command {
         /// The device number to try first.
         #[arg(long, value_parser = browsable_number)]
         number: Option<BrowsableDeviceNumber>,
+
+        /// LINK generation: 0x00 for legacy, 0x64 for CDJ-3000 setups.
+        #[arg(long, default_value_t = 0x00, value_parser = maybe_hex)]
+        generation: u8,
     },
 
     /// Serve local media to real CDJs, as a virtual player: a rekordbox
@@ -225,6 +245,9 @@ enum Command {
     /// the helper. Use a dedicated wired DJ network; do not elevate Recordbox
     /// or alter host-wide port policy to get around a bind failure.
     Serve(ServeArgs),
+
+    /// Test a classic USB export with a simulated deck over loopback only.
+    TestDeck(test_deck::Args),
 
     /// Inspect a local USB export without modifying it.
     Doctor(doctor::Args),
@@ -247,6 +270,17 @@ enum Command {
     Pcap {
         /// The capture file.
         file: PathBuf,
+    },
+
+    /// Print the phrase structure (PSSI: intro, up, chorus, ...) of an
+    /// ANLZ*.EXT analysis file.
+    Phrases {
+        /// The analysis file, usually PIONEER/USBANLZ/.../ANLZ0000.EXT.
+        file: PathBuf,
+
+        /// Print a versioned JSON document instead of a table.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -320,6 +354,7 @@ async fn main() -> ExitCode {
         &cli.command,
         Command::Interfaces { json: true }
             | Command::Devices { json: true, .. }
+            | Command::TestDeck(_)
             | Command::Serve(ServeArgs {
                 stop_on_stdin_eof: true,
                 ..
@@ -367,18 +402,26 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
         Command::Interfaces { .. }
             | Command::Devices { .. }
             | Command::Serve(_)
+            | Command::TestDeck(_)
+            | Command::PullDb { .. }
+            | Command::Browse { .. }
             | Command::Doctor(_)
             | Command::Tracks { .. }
             | Command::Pcap { .. }
+            | Command::Phrases { .. }
     ) {
         return Err(
-            "Windows LINK supports interfaces, devices and serve on a selected Ethernet adapter"
+            "Windows LINK supports interfaces, devices, serve, test-deck, pull-db and browse on a selected Ethernet adapter"
                 .into(),
         );
     }
     run_commands(cli).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm per subcommand; splitting it would only move the dispatch table"
+)]
 async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
     match cli.command {
         Command::Interfaces { json } => list_interfaces(json),
@@ -398,6 +441,12 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
         } => {
             let interface = choose_interface(cli.interface.as_deref())?;
             watch_status(interface, watch, Duration::from_secs_f32(seconds), announce).await
+        }
+        Command::Osc { target, announce } => {
+            let interface = choose_interface(cli.interface.as_deref())?;
+            let (monitor, announcing) = open_monitor(interface, announce).await?;
+            let _held = &announcing;
+            osc::bridge(&monitor, target).await
         }
         Command::Announce {
             claim,
@@ -425,7 +474,18 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             slot,
             output,
         } => {
-            let interface = choose_interface(cli.interface.as_deref()).ok();
+            validate_pull_slot(slot)?;
+            #[cfg(windows)]
+            let interface = {
+                let interface = choose_interface(cli.interface.as_deref())?;
+                validate_wired_peer(&interface, address)?;
+                Some(interface)
+            };
+            #[cfg(not(windows))]
+            let interface = match cli.interface.as_deref() {
+                Some(name) => Some(choose_interface(Some(name))?),
+                None => choose_interface(None).ok(),
+            };
             pull_db(address, slot, output.as_deref(), interface.as_ref()).await
         }
         Command::Browse {
@@ -435,8 +495,11 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             search,
             track,
             number,
+            generation,
         } => {
             let interface = choose_interface(cli.interface.as_deref())?;
+            #[cfg(windows)]
+            validate_wired_peer(&interface, address)?;
             browse(
                 interface,
                 address,
@@ -447,10 +510,12 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
                     track,
                 },
                 number,
+                generation,
             )
             .await
         }
         Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
+        Command::TestDeck(args) => test_deck::run(args).await,
         Command::Doctor(args) => doctor::run(&args),
         Command::Tracks {
             file,
@@ -458,6 +523,7 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             search,
         } => list_tracks(&file, playlists, search.as_deref()),
         Command::Pcap { file } => summarise_capture(&file),
+        Command::Phrases { file, json } => print_phrases(&file, json),
     }
 }
 
@@ -481,28 +547,74 @@ async fn rpcinfo(address: Ipv4Addr, interface: Option<&Interface>) -> Result<(),
     Ok(())
 }
 
-/// Pull a player's rekordbox database. Passive: a CDJ exports to the whole
-/// link-local subnet, so a host that has never announced is already permitted.
+#[cfg(any(windows, test))]
+fn validate_wired_peer(interface: &Interface, peer: Ipv4Addr) -> Result<(), BoxedError> {
+    if !peer.is_link_local()
+        || !interface.contains(peer)
+        || peer == interface.ip
+        || peer == Interface::LINK_LOCAL
+        || peer == interface.broadcast()
+    {
+        return Err("Choose a different player at a unicast 169.254.x.x address on the selected Ethernet adapter".into());
+    }
+    Ok(())
+}
+
+fn validate_pull_slot(slot: Slot) -> Result<(), BoxedError> {
+    if matches!(slot, Slot::USB | Slot::SD) {
+        Ok(())
+    } else {
+        Err("pull-db supports the player's usb or sd slot only".into())
+    }
+}
+
+const MAX_PULLED_DB: u64 = 256 * 1024 * 1024;
+
+/// Copy a classic export without claiming a player number. Decks that require a
+/// known host can refuse the mount; never silently announce on their behalf.
 async fn pull_db(
     address: Ipv4Addr,
     slot: Slot,
     output: Option<&std::path::Path>,
     interface: Option<&Interface>,
 ) -> Result<(), BoxedError> {
+    let default = PathBuf::from("export.pdb");
+    let path = output.unwrap_or(&default);
+    if path.symlink_metadata().is_ok() {
+        return Err(format!(
+            "Output already exists: {}. Choose a new --output path.",
+            path.display()
+        )
+        .into());
+    }
+
     let mut client = NfsClient::connect(address, interface).await?;
     let mounted = client.mount_slot(slot).await?;
     eprintln!("mounted {} on {address}", mounted.export());
-
-    let file = client
-        .open(&mounted, prolink::consume::nfs::EXPORT_PDB)
-        .await?;
-    eprintln!("export.pdb is {} bytes", file.size());
-    let bytes = client.read_file(&file).await?;
-
-    let default = PathBuf::from("export.pdb");
-    let path = output.unwrap_or(&default);
-    std::fs::write(path, &bytes)?;
-
+    let received = tokio::time::timeout(Duration::from_mins(3), async {
+        let file = client
+            .open(&mounted, prolink::consume::nfs::EXPORT_PDB)
+            .await?;
+        if file.size() > MAX_PULLED_DB {
+            return Err(format!(
+                "The classic export is {} bytes; pull-db is limited to 256 MiB.",
+                file.size()
+            )
+            .into());
+        }
+        eprintln!("export.pdb is {} bytes", file.size());
+        Ok::<_, BoxedError>(client.read_file(&file).await?)
+    })
+    .await;
+    let unmounted = client.unmount(&mounted).await;
+    let bytes = received??;
+    if let Err(error) = unmounted {
+        eprintln!("warning: the deck did not confirm unmount: {error}");
+    }
+    let library = prolink_rekordbox::Library::parse(&bytes)?;
+    let summary = library.summary();
+    let mut file = std::fs::File::create_new(path)?;
+    file.write_all(&bytes)?;
     let stats = client.stats();
     eprintln!(
         "wrote {} to {} ({} reads, {} retries)",
@@ -511,14 +623,10 @@ async fn pull_db(
         stats.reads,
         stats.retries,
     );
-
-    let library = prolink_rekordbox::Library::parse(&bytes)?;
-    let summary = library.summary();
     println!(
         "{} tracks, {} artists, {} albums, {} playlists",
         summary.tracks, summary.artists, summary.albums, summary.playlists
     );
-    let _ = client.unmount(&mounted).await;
     Ok(())
 }
 
@@ -536,15 +644,35 @@ async fn browse(
     slot: Slot,
     what: BrowseWhat,
     preferred: Option<BrowsableDeviceNumber>,
+    generation: u8,
 ) -> Result<(), BoxedError> {
     let discovery = Discovery::start(interface).await?;
     eprintln!("watching before claiming a device number…");
     tokio::time::sleep(SCAN_DURATION).await;
+    #[cfg(windows)]
+    {
+        let online = discovery.online();
+        if !online.iter().any(|peer| {
+            peer.ip == address
+                && peer.number.is_player()
+                && peer.kind != prolink_proto::DeviceKind::MIXER
+        }) {
+            return Err("That player did not announce on the selected adapter. Run devices and recheck the address. Nothing was announced.".into());
+        }
+        if generation != 0x64
+            && online
+                .iter()
+                .any(|peer| peer.generation == 0x64 && peer.number.get() > 4)
+        {
+            return Err("A newer player is using number 5 or 6. Retry on the dedicated link with --generation 0x64. Nothing was announced.".into());
+        }
+    }
 
     let cdj = VirtualCdj::observe(
         &discovery,
         VirtualCdjConfig {
             numbering: Numbering::Claim { preferred },
+            generation,
             ..VirtualCdjConfig::default()
         },
     )
@@ -554,7 +682,7 @@ async fn browse(
         .ok_or("no browsable device number is free")?;
     eprintln!("announced as device {device}");
 
-    let mut client = DbClient::connect(address, device).await?;
+    let mut client = DbClient::connect_on(address, device, discovery.interface()).await?;
     eprintln!(
         "connected to device {} on port {}",
         client.server(),
@@ -573,6 +701,7 @@ async fn browse(
         let info = client.track_info(slot, id).await?;
         println!("path     {}", info.path);
         println!("size     {} bytes", info.size);
+        client.close().await?;
         return Ok(());
     }
 
@@ -943,7 +1072,19 @@ fn device_snapshot(discovery: &Discovery) -> serde_json::Value {
             })
         })
         .collect();
-    serde_json::json!({"schema_version": 1, "devices": rows})
+    let undecodable: Vec<_> = discovery
+        .undecodable()
+        .iter()
+        .map(|source| {
+            serde_json::json!({
+                "address": source.from,
+                "datagrams": source.count,
+                "last_bytes": source.last_len,
+                "has_magic": source.has_magic,
+            })
+        })
+        .collect();
+    serde_json::json!({"schema_version": 1, "devices": rows, "undecodable": undecodable})
 }
 
 async fn watch_device_snapshots(
@@ -959,6 +1100,26 @@ async fn watch_device_snapshots(
             result = tokio::signal::ctrl_c() => return Ok(result?),
             _ = tick.tick() => println!("{}", device_snapshot(discovery)),
         }
+    }
+}
+
+/// Name the addresses whose discovery datagrams did not decode, with the most
+/// likely reason, rather than leaving a deck silently missing from the list.
+fn report_undecodable(discovery: &Discovery) {
+    for source in discovery.undecodable() {
+        eprintln!(
+            "note: {} sent {} datagram(s) on UDP 50000 this version cannot decode ({} bytes, {}). \
+             A deck on encrypted PRO DJ LINK firmware (CDJ-3000 3.64+, CDJ-3000X 1.83+) looks \
+             like this; see docs/ENCRYPTED-LINK.md.",
+            source.from,
+            source.count,
+            source.last_len,
+            if source.has_magic {
+                "Pro DJ Link header present"
+            } else {
+                "no Pro DJ Link header"
+            },
+        );
     }
 }
 
@@ -980,6 +1141,7 @@ async fn watch_devices(
         for device in devices {
             println!("{device}");
         }
+        report_undecodable(discovery);
         return Ok(());
     }
 
@@ -1055,36 +1217,9 @@ async fn watch_status(
     duration: Duration,
     announce: bool,
 ) -> Result<(), BoxedError> {
+    let (monitor, announcing) = open_monitor(interface, announce).await?;
     // Held for as long as the monitor runs: dropping either stops announcing,
     // and peers stop unicasting status a few seconds later.
-    let mut announcing: Option<(Discovery, VirtualCdj)> = None;
-
-    let monitor = if announce {
-        eprintln!("listening on {interface} (announcing, which transmits)");
-        let discovery = Discovery::start(interface.clone()).await?;
-        // Watch first, so the virtual CDJ knows whether it was alone.
-        tokio::time::sleep(SCAN_DURATION).await;
-        let config = VirtualCdjConfig {
-            // Announcing is all it takes to be *told* status; emitting our own
-            // would take port 50002 away from the monitor for nothing, since
-            // two sockets in a SO_REUSEPORT group do not both get a unicast
-            // datagram.
-            emit_status: false,
-            ..VirtualCdjConfig::default()
-        };
-        let cdj = VirtualCdj::observe(&discovery, config).await?;
-        eprintln!(
-            "announcing as device {} — players will unicast their status to us",
-            cdj.number()
-        );
-        let monitor = Monitor::with_status(interface, &cdj).await?;
-        announcing = Some((discovery, cdj));
-        monitor
-    } else {
-        eprintln!("listening on {interface} (transmitting nothing)");
-        eprintln!("{NO_STATUS_NOTE}");
-        Monitor::start(interface).await?
-    };
     let _held = &announcing;
 
     if !watch {
@@ -1121,6 +1256,44 @@ async fn watch_status(
             }
         }
     }
+}
+
+/// Start a monitor, announcing first when asked so that players unicast their
+/// status to us. The returned pair must be held for as long as the monitor
+/// is used.
+async fn open_monitor(
+    interface: Interface,
+    announce: bool,
+) -> Result<(Monitor, Option<(Discovery, VirtualCdj)>), BoxedError> {
+    let mut announcing: Option<(Discovery, VirtualCdj)> = None;
+
+    let monitor = if announce {
+        eprintln!("listening on {interface} (announcing, which transmits)");
+        let discovery = Discovery::start(interface.clone()).await?;
+        // Watch first, so the virtual CDJ knows whether it was alone.
+        tokio::time::sleep(SCAN_DURATION).await;
+        let config = VirtualCdjConfig {
+            // Announcing is all it takes to be *told* status; emitting our own
+            // would take port 50002 away from the monitor for nothing, since
+            // two sockets in a SO_REUSEPORT group do not both get a unicast
+            // datagram.
+            emit_status: false,
+            ..VirtualCdjConfig::default()
+        };
+        let cdj = VirtualCdj::observe(&discovery, config).await?;
+        eprintln!(
+            "announcing as device {} — players will unicast their status to us",
+            cdj.number()
+        );
+        let monitor = Monitor::with_status(interface, &cdj).await?;
+        announcing = Some((discovery, cdj));
+        monitor
+    } else {
+        eprintln!("listening on {interface} (transmitting nothing)");
+        eprintln!("{NO_STATUS_NOTE}");
+        Monitor::start(interface).await?
+    };
+    Ok((monitor, announcing))
 }
 
 /// One line per player, plus a header.
@@ -1404,6 +1577,57 @@ async fn announce(
 
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod wired_client_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_nonlocal_self_and_nonunicast_destinations() {
+        let local = Ipv4Addr::new(169, 254, 42, 5);
+        let interface = Interface {
+            name: "Wired test interface".into(),
+            index: 4,
+            ip: local,
+            netmask: Ipv4Addr::new(255, 255, 0, 0),
+            mac: prolink_proto::MacAddress([2, 0, 0, 0, 0, 4]),
+        };
+        assert!(validate_wired_peer(&interface, Ipv4Addr::new(169, 254, 42, 6)).is_ok());
+        for rejected in [
+            local,
+            Ipv4Addr::new(192, 168, 1, 5),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::BROADCAST,
+            Ipv4Addr::UNSPECIFIED,
+            Interface::LINK_LOCAL,
+            interface.broadcast(),
+        ] {
+            assert!(
+                validate_wired_peer(&interface, rejected).is_err(),
+                "{rejected} is not an eligible peer"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn existing_output_is_rejected_before_network_access() {
+        let root =
+            std::env::temp_dir().join(format!("prolink-pull-preserve-{}", std::process::id()));
+        std::fs::create_dir(&root).expect("test scratch directory");
+        let path = root.join("export.pdb");
+        std::fs::write(&path, b"the existing export").expect("existing output");
+        let error = pull_db(Ipv4Addr::LOCALHOST, Slot::USB, Some(&path), None)
+            .await
+            .expect_err("refuse to overwrite");
+        assert!(error.to_string().contains("Output already exists"));
+        assert_eq!(
+            std::fs::read(&path).expect("unchanged file"),
+            b"the existing export"
+        );
+        std::fs::remove_file(path).expect("remove fixture");
+        std::fs::remove_dir(root).expect("remove scratch directory");
+    }
 }
 
 #[cfg(test)]

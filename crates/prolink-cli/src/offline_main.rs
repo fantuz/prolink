@@ -38,12 +38,18 @@ enum Command {
     },
     /// Summarise PRO DJ LINK traffic in an existing local pcap or pcapng file.
     Pcap { file: PathBuf },
+    /// Print the phrase structure (PSSI) of an ANLZ*.EXT analysis file.
+    Phrases {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 mod doctor;
 mod offline;
 
-use offline::{list_tracks, summarise_capture};
+use offline::{list_tracks, print_phrases, summarise_capture};
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
@@ -54,6 +60,7 @@ fn main() -> ExitCode {
             search,
         } => list_tracks(&file, playlists, search.as_deref()),
         Command::Pcap { file } => summarise_capture(&file),
+        Command::Phrases { file, json } => print_phrases(&file, json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

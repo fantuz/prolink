@@ -27,9 +27,34 @@
 
 use std::io::Cursor;
 
-use binrw::{BinRead, binread, helpers::until_eof};
+use binrw::{BinRead, BinResult, binread, helpers::until_eof};
 
 use super::{FourCc, decode};
+
+/// Read exactly `len` bytes without reserving `len` first.
+///
+/// binrw's own `Vec<u8>` reader calls `reserve_exact(len)` before reading, so
+/// a corrupt length field in an analysis file (`0xdbdbdbdb`, found by the
+/// `anlz` fuzz target) asks for gigabytes before it can fail. Reading through
+/// `take` grows the buffer only as bytes actually arrive, so a lie costs at
+/// most the size of the tag body.
+#[binrw::parser(reader)]
+fn bounded_bytes(len: usize) -> BinResult<Vec<u8>> {
+    let mut out = Vec::new();
+    let limit = u64::try_from(len).unwrap_or(u64::MAX);
+    let read = std::io::Read::read_to_end(&mut std::io::Read::take(&mut *reader, limit), &mut out)?;
+    if read == len {
+        Ok(out)
+    } else {
+        Err(binrw::Error::Io(std::io::ErrorKind::UnexpectedEof.into()))
+    }
+}
+
+/// [`bounded_bytes`], decoded as the UTF-16BE text rekordbox writes.
+#[binrw::parser(reader, endian)]
+fn bounded_utf16be(len: usize) -> BinResult<String> {
+    bounded_bytes(reader, endian, (len,)).map(|raw| utf16be(&raw))
+}
 
 /// A decoded tag payload.
 ///
@@ -504,7 +529,7 @@ pub struct Cue {
     pub loop_time: u32,
     /// Trailing bytes whose meaning is unknown; 16 on every entry reported,
     /// read from the declared length so a longer entry survives.
-    #[br(count = usize::try_from(entry_len.saturating_sub(CUE_FIXED_LEN)).unwrap_or(0))]
+    #[br(parse_with = bounded_bytes, args(usize::try_from(entry_len.saturating_sub(CUE_FIXED_LEN)).unwrap_or(0)))]
     pub trailing: Vec<u8>,
 }
 
@@ -564,8 +589,7 @@ pub struct ExtendedCue {
     #[br(temp, if(entry_len > 43, 0))]
     len_comment: u32,
     /// The DJ's comment, UTF-16BE with a trailing NUL in the file.
-    #[br(count = usize::try_from(len_comment).unwrap_or(0))]
-    #[br(map = |raw: Vec<u8>| utf16be(&raw))]
+    #[br(parse_with = bounded_utf16be, args(usize::try_from(len_comment).unwrap_or(0)))]
     pub comment: String,
     /// Index into rekordbox's hot-cue colour table.
     #[br(if(entry_len.saturating_sub(len_comment) > 44, 0))]
@@ -580,11 +604,11 @@ pub struct ExtendedCue {
     #[br(if(entry_len.saturating_sub(len_comment) > 47, 0))]
     pub hot_cue_color_blue: u8,
     /// Anything past the fields this version declares.
-    #[br(count = usize::try_from(
+    #[br(parse_with = bounded_bytes, args(usize::try_from(
         entry_len
             .saturating_sub(len_comment)
             .saturating_sub(EXTENDED_CUE_FIXED_LEN + 8)
-    ).unwrap_or(0))]
+    ).unwrap_or(0)))]
     pub trailing: Vec<u8>,
 }
 

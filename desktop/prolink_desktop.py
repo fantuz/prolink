@@ -809,9 +809,221 @@ class Desktop:
             self.root.after(80, self.poll)
 
 
+
+def test_deck(helpers, path, selection=()):
+    if not (path / "PIONEER" / "rekordbox" / "export.pdb").is_file():
+        raise ValueError("Choose the folder containing PIONEER/rekordbox/export.pdb.")
+    raw = capture((helpers.live, "test-deck", *selection, "--", path), 32)
+    report = json.loads(raw)
+    for key in ("menus", "rows"):
+        rows = envelope(raw, key)
+        if len(rows) > 500 or any(
+            not isinstance(row, dict) or type(row.get("id")) is not int
+            or not 0 <= row["id"] < 2**32 or not isinstance(row.get("title"), str)
+            or row.get("kind") not in ("menu", "folder", "playlist", "track")
+            for row in rows
+        ):
+            raise ValueError("Unexpected test deck menu.")
+    total = report.get("entries_returned_by_server")
+    if report.get("mode") != "loopback" or type(total) is not int or total < len(report["rows"]):
+        raise ValueError("Unexpected test deck report.")
+    loaded = report.get("load")
+    if loaded is not None:
+        if (not isinstance(loaded, dict)
+                or any(not isinstance(loaded.get(key), str) for key in ("title", "artist"))
+                or any(type(loaded.get(key)) is not int or loaded[key] < 0
+                       for key in ("size", "cue_response_bytes", "beat_grid_response_bytes"))
+                or not isinstance(loaded.get("reads"), list) or not 1 <= len(loaded["reads"]) <= 3
+                or any(not isinstance(row, dict)
+                       or type(row.get("offset")) is not int or row["offset"] < 0
+                       or type(row.get("bytes")) is not int or not 1 <= row["bytes"] <= 4096
+                       or row["offset"] + row["bytes"] > loaded["size"]
+                       for row in loaded["reads"])):
+            raise ValueError("Unexpected test deck audio report.")
+    if (loaded is not None) != (bool(selection) and selection[0] == "--track"):
+        raise ValueError("The test deck did not report the requested operation.")
+    return report
+
+
+class TestDeck:
+    def __init__(self, root, helpers):
+        self.root, self.helpers = root, helpers
+        self.path = tk.StringVar(root)
+        self.search = tk.StringVar(root)
+        self.status = tk.StringVar(root, "Choose a classic USB export folder to begin.")
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prolink-test-deck")
+        self.future = None
+        self.rows = []
+        self.closing = False
+        root.title(f"Prolink Desktop {helpers.version} | Test Deck")
+        root.minsize(610, 510)
+        root.geometry("820x680")
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        panel = ttk.Frame(root, padding=18)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Test Deck", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
+        ttk.Label(
+            panel, wraplength=560,
+            text="Browse a read-only USB share using Prolink's real server and client. "
+                 "This runs only on this PC. Nothing is announced to physical decks.",
+        ).pack(anchor="w", pady=(5, 10))
+        picker = ttk.Frame(panel)
+        picker.pack(fill="x")
+        self.path_entry = ttk.Entry(picker, textvariable=self.path)
+        self.path_entry.pack(side="left", fill="x", expand=True)
+        self.choose_button = ttk.Button(picker, text="Choose export…", command=self.choose)
+        self.choose_button.pack(side="left", padx=(8, 0))
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x", pady=8)
+        self.tracks_button = ttk.Button(actions, text="Tracks", command=self.submit)
+        self.tracks_button.pack(side="left")
+        self.playlists_button = ttk.Button(actions, text="Playlists", command=lambda: self.submit("--folder", "0"))
+        self.playlists_button.pack(side="left", padx=6)
+        self.search_entry = ttk.Entry(actions, textvariable=self.search, width=21)
+        self.search_entry.pack(side="left", padx=(12, 4))
+        self.search_entry.bind("<Return>", lambda _event: self.find())
+        self.find_button = ttk.Button(actions, text="Find track titles", command=self.find)
+        self.find_button.pack(side="left")
+        self.open_button = ttk.Button(actions, text="Open / test load", command=self.open_selected)
+        self.open_button.pack(side="right")
+        body = ttk.Frame(panel)
+        body.pack(fill="both", expand=True)
+        self.listing = ttk.Treeview(body, columns=("kind", "name", "id"), show="headings", selectmode="browse",
+                                    height=10)
+        for col, title, width in (("kind", "Type", 80), ("name", "Title", 380), ("id", "ID", 70)):
+            self.listing.heading(col, text=title)
+            self.listing.column(col, width=width, stretch=col == "name")
+        bar = ttk.Scrollbar(body, orient="vertical", command=self.listing.yview)
+        self.listing.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.listing.pack(side="left", fill="both", expand=True)
+        self.listing.bind("<<TreeviewSelect>>", lambda _event: self.sync())
+        self.listing.bind("<Double-1>", lambda _event: self.open_selected())
+        self.listing.bind("<Return>", lambda _event: self.open_selected())
+        ttk.Label(panel, textvariable=self.status, wraplength=595).pack(anchor="w", pady=(8, 0))
+        self.output = Desktop.text_area(panel)
+        self.output.configure(height=6)
+        self.path.trace_add("write", self.path_changed)
+        self.sync()
+        root.after(80, self.poll)
+
+    def path_changed(self, *_):
+        self.rows = []
+        self.listing.delete(*self.listing.get_children())
+        Desktop.display(self.output, "")
+        self.status.set("Choose Tracks or Playlists to open this export." if self.path.get().strip()
+                        else "Choose a classic USB export folder to begin.")
+        self.sync()
+
+    def choose(self):
+        path = filedialog.askdirectory(parent=self.root, title="Choose the folder containing PIONEER")
+        if path:
+            self.path.set(path)
+            self.submit()
+
+    def find(self):
+        query = self.search.get().strip()
+        if query:
+            self.submit("--search=" + query[:256])
+
+    def selected(self):
+        selection = self.listing.selection()
+        if selection:
+            return self.rows[int(selection[0])]
+        return None
+
+    def open_selected(self):
+        row = self.selected()
+        if row:
+            self.submit({"folder": "--folder", "playlist": "--playlist", "track": "--track"}[row["kind"]],
+                        str(row["id"]))
+
+    def sync(self):
+        idle = not self.closing and self.future is None
+        loaded = idle and bool(self.path.get().strip())
+        for control in (self.path_entry, self.choose_button):
+            control.configure(state="normal" if idle else "disabled")
+        for control in (self.tracks_button, self.playlists_button, self.search_entry, self.find_button):
+            control.configure(state="normal" if loaded else "disabled")
+        self.open_button.configure(state="normal" if loaded and self.selected() else "disabled")
+
+    def submit(self, *args):
+        path = self.path.get().strip()
+        if not path or self.future is not None or self.closing:
+            return
+        self.status.set("Running a private loopback request…")
+        Desktop.display(self.output, "")
+        self.future = self.pool.submit(test_deck, self.helpers, Path(path), args)
+        self.sync()
+
+    def show_report(self, report):
+        loaded = report["load"]
+        if loaded is None:
+            self.listing.delete(*self.listing.get_children())
+            self.rows = report["rows"]
+            for i, row in enumerate(self.rows):
+                self.listing.insert("", "end", iid=str(i), values=(row["kind"].title(), clean(row["title"]), row["id"]))
+            total = report["entries_returned_by_server"]
+            self.status.set(f"Server returned {total:,} entries; showing {len(self.rows):,}.")
+            Desktop.display(self.output, "Deck menus: " + ", ".join(clean(row["title"]) for row in report["menus"]))
+        else:
+            self.status.set("Audio ranges received from the server. This is not a playback or hardware test.")
+            samples = ", ".join(f'{row["bytes"]:,} bytes at {row["offset"]:,}' for row in loaded["reads"])
+            Desktop.display(
+                self.output, f'{clean(loaded["title"])} · {clean(loaded["artist"])}\n'
+                f'Audio file: {loaded["size"]:,} bytes\nNFS reads: {samples}\n'
+                f'DB responses: {loaded["cue_response_bytes"]:,} cue bytes, '
+                f'{loaded["beat_grid_response_bytes"]:,} beat-grid bytes (not decoded)',
+            )
+
+    def poll(self):
+        if self.future is not None and self.future.done():
+            future, self.future = self.future, None
+            if not self.closing:
+                try:
+                    self.show_report(future.result())
+                except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as error:
+                    self.status.set(clean(error) or type(error).__name__)
+                self.sync()
+        if self.closing and self.future is None:
+            self.pool.shutdown(wait=False)
+            self.root.destroy()
+        else:
+            self.root.after(80, self.poll)
+
+    def close(self):
+        self.closing = True
+        self.status.set("Closing after the current helper exits…")
+        self.sync()
+
+
+class RolePicker:
+    def __init__(self, root, helpers):
+        self.root, self.helpers = root, helpers
+        self.app = None
+        root.title(f"Prolink Desktop {helpers.version}")
+        root.geometry("570x285")
+        root.minsize(470, 270)
+        self.panel = ttk.Frame(root, padding=24)
+        self.panel.pack(fill="both", expand=True)
+        ttk.Label(self.panel, text="Choose a Prolink role", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
+        for label, info, mode in (
+            ("Share / Monitor", "Find decks, check an export, or share to a dedicated wired DJ network.", "share"),
+            ("Test Deck", "Test an export with a simulated client on this computer only.", "test-deck"),
+        ):
+            ttk.Button(self.panel, text=label, command=lambda role=mode: self.select(role)).pack(anchor="w", pady=(12, 2))
+            ttk.Label(self.panel, text=info, wraplength=430).pack(anchor="w")
+
+    def select(self, role):
+        self.panel.destroy()
+        self.app = TestDeck(self.root, self.helpers) if role == "test-deck" else Desktop(self.root, self.helpers)
+        return self.app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper-dir", type=Path, help="Source checkout only: directory with built CLI helpers")
+    parser.add_argument("--role", choices=("share", "test-deck"), help="Open a role without the startup chooser")
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--self-test", action="store_true", help="Verify bundled helper identities without display")
     tests.add_argument("--smoke-test", action="store_true", help="Check helper and launch the UI without LINK traffic")
@@ -827,7 +1039,34 @@ def main():
         root = tk.Tk()
         if args.smoke_test:
             root.withdraw()
-        app = Desktop(root, helpers)
+        picker = RolePicker(root, helpers)
+        if args.smoke_test:
+            # Test both the normal startup step and the pre-existing Share / Monitor mode.
+            if picker.app is not None or not picker.panel.winfo_exists():
+                raise ValueError("The startup role chooser did not load.")
+            app = picker.select("share")
+            preview = tk.Toplevel(root)
+            test_role = TestDeck(preview, helpers)
+            if test_role.future is not None or test_role.rows or not test_role.open_button.instate(["disabled"]):
+                raise ValueError("Test Deck did not launch in its idle state.")
+            with tempfile.TemporaryDirectory(prefix="prolink test deck ") as fixture:
+                fixture_root = Path(fixture)
+                catalog = fixture_root / "PIONEER" / "rekordbox"
+                catalog.mkdir(parents=True)
+                # A classic export with an empty table directory, no music needed.
+                (catalog / "export.pdb").write_bytes(bytes.fromhex("00 00 00 00 00 10 00 00 01 00 00 00")
+                                                     + bytes(4096 - 12))
+                test_role.path.set(str(fixture_root))
+                test_role.tracks_button.invoke()
+                deadline = time.monotonic() + 12
+                while test_role.future is not None and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.02)
+                if test_role.status.get() != "Server returned 0 entries; showing 0.":
+                    raise ValueError("Test Deck could not browse the synthetic export: " + test_role.status.get())
+            test_role.close()
+        elif args.role:
+            picker.select(args.role)
         if args.smoke_test:
             parse_adapters(capture((helpers.live, "interfaces", "--json")))
             with tempfile.TemporaryDirectory(prefix="prolink desktop smoke ") as fixture:

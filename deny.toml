@@ -29,6 +29,13 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# SQLCipher, behind the optional `onelibrary` feature. SQLite itself is under
+# the public-domain "blessing", and libtomcrypt under WTFPL; both are
+# permissive and GPL-compatible. Allowed for this crate only, not globally.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

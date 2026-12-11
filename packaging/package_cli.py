@@ -78,13 +78,13 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     commands = {line.split()[0] for line in help_text.splitlines() if line.startswith("  ") and line.split()}
     if not {"tracks", "pcap", "doctor"} <= commands:
         raise ValueError("Missing offline CLI commands")
-    if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db"}:
+    if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db", "test-deck"}:
         raise ValueError("Windows offline artifact exposes live network operations")
-    if not offline and not {"devices", "serve"} <= commands:
+    if not offline and not {"devices", "serve", "test-deck"} <= commands:
         raise ValueError("Live artifact lacks device discovery or serving help")
     if wired:
-        if not {"interfaces", "devices", "serve"} <= commands or commands & {
-            "status", "announce", "media", "rpcinfo", "browse", "pull-db",
+        if not {"interfaces", "devices", "serve", "browse", "pull-db"} <= commands or commands & {
+            "status", "announce", "media", "rpcinfo",
         }:
             raise ValueError("Windows wired CLI exposes the wrong network commands")
         # All these invocations must fail before opening a socket.
@@ -92,6 +92,10 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
             (["devices"], b"--interface"),
             (["--interface", "__prolink_nonexistent_adapter__", "devices"], b"No eligible"),
             (["serve", "--usb", "missing"], b"--interface"),
+            (["browse", "169.254.42.6"], b"--interface"),
+            (["pull-db", "169.254.42.6"], b"--interface"),
+            (["--interface", "__prolink_nonexistent_adapter__", "browse", "169.254.42.6"], b"No eligible"),
+            (["--interface", "__prolink_nonexistent_adapter__", "pull-db", "169.254.42.6"], b"No eligible"),
             (["rpcinfo", "127.0.0.1"], b"Windows LINK supports"),
         ):
             failure = subprocess.run([exe, *argv], cwd=stage, capture_output=True, timeout=10)
@@ -124,6 +128,15 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     doctor = json.loads(run([exe, "doctor", root, "--json", "--check-analysis"], stage, capture=True, timeout=15))
     if doctor.get("schema_version") != 1 or doctor.get("format") != "both" or sentinel.read_bytes() != before:
         raise ValueError("Built executable did not inspect the synthetic two-format export read-only")
+    if not offline:
+        catalog_before = (catalog / "export.pdb").read_bytes()
+        test_deck = json.loads(run([exe, "test-deck", "--", root], stage, capture=True, timeout=30))
+        if (test_deck.get("schema_version") != 1 or test_deck.get("mode") != "loopback"
+                or not test_deck.get("menus") or test_deck.get("rows") != []
+                or test_deck.get("entries_returned_by_server") != 0
+                or (catalog / "export.pdb").read_bytes() != catalog_before
+                or sentinel.read_bytes() != before):
+            raise ValueError("Built executable did not browse the synthetic export over loopback")
     return version
 
 
@@ -184,7 +197,11 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
             raise ValueError(f"Expected a native {target} runner, got:\n{compiler}")
         cargo = ["cargo", f"+{toolchain}"]
         env = dict(os.environ)
-        env["CARGO_TARGET_DIR"] = str(stage / "target")
+        # CI points PROLINK_PACKAGE_TARGET_DIR at a cached directory so release
+        # builds reuse compiled vendored dependencies between runs. Unset, every
+        # build starts from an empty target directory inside the stage.
+        target_dir = Path(os.environ.get("PROLINK_PACKAGE_TARGET_DIR") or stage / "target")
+        env["CARGO_TARGET_DIR"] = str(target_dir)
         vendor = run([*cargo, "vendor", "--locked", "--versioned-dirs", "vendor"],
                      source, capture=True, env=env)
         config = source / ".cargo" / "config.toml"
@@ -205,7 +222,7 @@ def build(repo: Path, target: str, mode: str, out: Path, install: bool):
             if offline:
                 build_args.append("--no-default-features")
             run([*cargo, *build_args], source, env=env)
-            exe = stage / "target" / target / "release" / (stem + (".exe" if wired else ""))
+            exe = target_dir / target / "release" / (stem + (".exe" if wired else ""))
             if target.endswith("-apple-darwin"):
                 # Seal the native helper before it enters the CLI ZIP so the
                 # Finder application can bundle the identical signed bytes.

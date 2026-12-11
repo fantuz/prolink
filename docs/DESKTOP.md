@@ -53,6 +53,35 @@ stop any competing Prolink share and check the log. Do not run the app elevated
 or change machine-wide networking to get past a bind error. The installer does
 not configure the firewall or start background services.
 
+## Test Deck: try an export without a CDJ
+
+Choose **Test Deck** at launch (or pass `--role test-deck`). Pick the
+folder containing `PIONEER/rekordbox/export.pdb` from AlphaTheta rekordbox
+or another tool that produced a **classic Device Library export**. A Workbench
+project/database, rekordbox XML, or a OneLibrary-only export is not a classic
+USB export. If both formats exist, this mode tests only the classic one.
+
+- **Tracks** lists the first 500 results. **Find track titles** helps find a
+  track outside that list. **Playlists** browses folders and playlist order.
+- Select a track and choose **Open / test load** to request metadata, query
+  analysis responses, mount the share, and read up to 4 KiB at each of the
+  start, middle and end of its audio file. The analysis byte counts are
+  protocol evidence, not cue counts or a decoder result.
+- Each request runs a temporary share through the real dbserver and NFS
+  handlers on `127.0.0.1` and closes it afterward. It needs no Ethernet
+  adapter or privileged ports, and does not expose the selected export to
+  the LAN. It does not connect to an already running live share or test
+  discovery, physical CDJ behavior, playback, or network performance.
+
+The same check is available through the main CLI, including the Windows
+wired build, without selecting an adapter:
+
+```sh
+prolink test-deck -- "/path/to/export"
+prolink test-deck --folder 0 -- "/path/to/export"
+prolink test-deck --track 123 -- "/path/to/export"
+```
+
 ## Test and build
 
 The release tests check native package startup, the offline checker and, on

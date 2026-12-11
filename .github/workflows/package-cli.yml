@@ -34,10 +34,10 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
         include:
           - {os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, mode: live, python_arch: x64}
+          - {os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, mode: live, python_arch: arm64}
           - {os: macos-15-intel, target: x86_64-apple-darwin, mode: live, python_arch: x64}
           - {os: macos-15, target: aarch64-apple-darwin, mode: live, python_arch: arm64}
           - {os: windows-2022, target: x86_64-pc-windows-msvc, mode: wired, python_arch: x64}
@@ -52,9 +52,17 @@ jobs:
           # Use a published native build on every packaged target (including Windows Arm64).
           python-version: '3.14.10'
           architecture: ${{ matrix.python_arch }}
+      # Release builds reuse compiled vendored dependencies across runs. The
+      # package source is still staged fresh from the commit every time.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: package-${{ matrix.target }}
+          workspaces: ". -> ${{ runner.temp }}/prolink-package-target"
       - name: Test release verification with synthetic archives
         run: python -m unittest discover -s packaging -p test_verify_release.py
       - name: Build, smoke-test and archive from the checked-out source
+        env:
+          PROLINK_PACKAGE_TARGET_DIR: ${{ runner.temp }}/prolink-package-target
         run: >
           python packaging/package_cli.py
           --install-toolchain

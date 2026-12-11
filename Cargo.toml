@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 # The floor is the toolchain this is built with (rust-toolchain.toml), Sam's
 # call for 0.5.0: "I want to use the most modern rust". It was 1.88, the
@@ -11,8 +11,8 @@ edition = "2024"
 # whatever its own manifest says (it seeks an `io::Take`).
 rust-version = "1.97"
 license = "GPL-3.0-only"
-repository = "https://github.com/usr-ein/prolink"
-homepage = "https://github.com/usr-ein/prolink"
+repository = "https://github.com/fantuz/prolink"
+homepage = "https://github.com/fantuz/prolink"
 # `documentation` is deliberately not inherited: it differs per crate, and one
 # workspace-wide value would point every crate's crates.io page at the same
 # docs.rs URL. Each manifest names its own.
@@ -20,10 +20,10 @@ keywords = ["dj", "pioneer", "cdj", "rekordbox", "prolink"]
 categories = ["network-programming", "multimedia::audio", "parser-implementations"]
 
 [workspace.dependencies]
-prolink = { version = "0.5.4", path = "crates/prolink" }
-prolink-capture = { version = "0.5.4", path = "crates/prolink-capture" }
-prolink-proto = { version = "0.5.4", path = "crates/prolink-proto" }
-prolink-rekordbox = { version = "0.5.4", path = "crates/prolink-rekordbox" }
+prolink = { version = "0.6.0", path = "crates/prolink" }
+prolink-capture = { version = "0.6.0", path = "crates/prolink-capture" }
+prolink-proto = { version = "0.6.0", path = "crates/prolink-proto" }
+prolink-rekordbox = { version = "0.6.0", path = "crates/prolink-rekordbox" }
 
 binrw = "0.15"
 bytes = "1"

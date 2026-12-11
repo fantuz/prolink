@@ -91,7 +91,9 @@
 //! captured, which is precisely why it reads as structural padding, and it is
 //! the one thing a load needs that browsing does not (F31).
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+#[cfg(test)]
+use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use prolink_proto::dbserver::{
@@ -103,7 +105,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, trace, warn};
 
-use crate::{Error, Result};
+use crate::{Error, Interface, Result, socket};
 
 /// The count a player answers with when the thing asked for does not exist.
 ///
@@ -457,14 +459,22 @@ impl DbClient {
     /// The query port is fixed by the protocol; this exists so that a test can
     /// stand a player up next to whatever else is already bound.
     pub async fn query_port_at(peer: Ipv4Addr, query_port: u16, timeout: Duration) -> Result<u16> {
-        let address = SocketAddr::V4(SocketAddrV4::new(peer, query_port));
-        let mut stream = tokio::time::timeout(timeout, TcpStream::connect(address))
+        Self::query_port_via(peer, query_port, timeout, None).await
+    }
+
+    async fn query_port_via(
+        peer: Ipv4Addr,
+        query_port: u16,
+        timeout: Duration,
+        interface: Option<&Interface>,
+    ) -> Result<u16> {
+        let address = SocketAddrV4::new(peer, query_port);
+        let mut stream = tokio::time::timeout(timeout, socket::connect_tcp(address, interface))
             .await
             .map_err(|_| Error::Timeout {
                 what: "connecting to the dbserver port query",
                 after: timeout,
-            })?
-            .map_err(Error::io("connecting to the dbserver port query"))?;
+            })??;
         stream
             .write_all(&dbserver::PORT_QUERY)
             .await
@@ -496,6 +506,26 @@ impl DbClient {
         Self::connect_at(peer, port, device, config).await
     }
 
+    /// Ask for the port and open the dbserver session on the selected interface.
+    ///
+    /// Both TCP connections are pinned, with no fallback to the default route.
+    /// The caller is responsible for announcing its browsable number first.
+    pub async fn connect_on(
+        peer: Ipv4Addr,
+        device: BrowsableDeviceNumber,
+        interface: &Interface,
+    ) -> Result<Self> {
+        let config = DbConfig::default();
+        let port = Self::query_port_via(
+            peer,
+            dbserver::PORT_QUERY_PORT,
+            config.connect_timeout,
+            Some(interface),
+        )
+        .await?;
+        Self::connect_at_via(peer, port, device, config, Some(interface)).await
+    }
+
     /// Connect to a known port and introduce ourselves.
     ///
     /// The preamble goes out with the `INTRODUCE` behind it, without waiting
@@ -507,14 +537,26 @@ impl DbClient {
         device: BrowsableDeviceNumber,
         config: DbConfig,
     ) -> Result<Self> {
-        let address = SocketAddr::V4(SocketAddrV4::new(peer, port));
-        let stream = tokio::time::timeout(config.connect_timeout, TcpStream::connect(address))
-            .await
-            .map_err(|_| Error::Timeout {
-                what: "connecting to a dbserver",
-                after: config.connect_timeout,
-            })?
-            .map_err(Error::io("connecting to a dbserver"))?;
+        Self::connect_at_via(peer, port, device, config, None).await
+    }
+
+    async fn connect_at_via(
+        peer: Ipv4Addr,
+        port: u16,
+        device: BrowsableDeviceNumber,
+        config: DbConfig,
+        interface: Option<&Interface>,
+    ) -> Result<Self> {
+        let address = SocketAddrV4::new(peer, port);
+        let stream = tokio::time::timeout(
+            config.connect_timeout,
+            socket::connect_tcp(address, interface),
+        )
+        .await
+        .map_err(|_| Error::Timeout {
+            what: "connecting to a dbserver",
+            after: config.connect_timeout,
+        })??;
 
         let mut client = Self {
             stream,

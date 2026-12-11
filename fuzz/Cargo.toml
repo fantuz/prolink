@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# cargo-fuzz targets for every parser that reads bytes from the network or a
+# USB stick. Its own workspace (nightly + libFuzzer), so the main workspace and
+# its lockfile stay on the pinned stable toolchain. See docs/FUZZING.md.
+[package]
+name = "prolink-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+prolink-proto = { path = "../crates/prolink-proto" }
+prolink-rekordbox = { path = "../crates/prolink-rekordbox" }
+prolink-capture = { path = "../crates/prolink-capture" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "djl"
+path = "fuzz_targets/djl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "beat"
+path = "fuzz_targets/beat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "status"
+path = "fuzz_targets/status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbserver"
+path = "fuzz_targets/dbserver.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc"
+path = "fuzz_targets/rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdb"
+path = "fuzz_targets/pdb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anlz"
+path = "fuzz_targets/anlz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "settings"
+path = "fuzz_targets/settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capture"
+path = "fuzz_targets/capture.rs"
+test = false
+doc = false
+bench = false

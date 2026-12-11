@@ -14,15 +14,15 @@ bind 111.
   survive a reboot. This is the right answer on a deployed unit.
 - **macOS**: there is no equivalent. It needs `sudo`.
 
-Everything else — `devices`, `status`, `rpcinfo`, `pull-db`, `browse`, `tracks`,
-`pcap` — runs as an ordinary user.
+Everything else — `devices`, `status`, `osc`, `rpcinfo`, `pull-db`, `browse`,
+`tracks`, `phrases`, `pcap` — runs as an ordinary user.
 
 ## Not retyping your password on macOS
 
 Install to a root-owned path and add a `sudo` rule scoped to exactly that path:
 
 ```sh
-./install.sh                       # builds, and installs to /usr/local/bin/prolink
+sh install.sh --dir /usr/local/bin  # root-owned copy (sudo for that step); add --from-source to build this checkout
 
 sudo tee /etc/sudoers.d/prolink >/dev/null <<'RULE'
 your-username ALL=(root) NOPASSWD: /usr/local/bin/prolink
@@ -32,7 +32,7 @@ sudo visudo -cf /etc/sudoers.d/prolink   # verify before trusting it
 ```
 
 Then `sudo prolink serve --usb /Volumes/MY_STICK` runs without a prompt. Re-run
-`./install.sh` after each rebuild — the rule points at the installed copy, not
+`sh install.sh --from-source --dir /usr/local/bin` after each rebuild — the rule points at the installed copy, not
 at `target/release`.
 
 **What this does and does not give away.** It does not grant you any privilege
@@ -40,7 +40,9 @@ you did not already have: you can run `sudo` anyway, so this only removes the
 prompt. What it *does* remove is the pause in which you would notice something
 running `prolink` as root on your behalf. Because the rule names a path only
 root can write, a program running as you cannot replace the binary — which is
-why `install.sh` installs to `/usr/local/bin` as root rather than pointing the
+why the rule names a copy installed into `/usr/local/bin` as root (the
+installer's default, `~/.local/bin`, is yours to write and must not be used
+here) rather than pointing the
 rule at your build directory. **Do not point it at `target/release/prolink`**:
 anything you run could then overwrite that file and be executed as root without
 a password.
@@ -101,3 +103,17 @@ betting a session on.
 
 **Verify with unicast, never with broadcast.** Seeing keep-alives proves only
 that the cable is live. The check that matters is `tcp port 1051`.
+
+## Automated tests that need no deck
+
+| What | Where | Runs |
+|---|---|---|
+| Unit, corpus replay and loopback tests | `cargo test --workspace --all-features` | CI on Linux x64 and Arm64; Windows LINK checks; a macOS build check |
+| Real rekordbox exports | `testdata/export.pdb` and `deckA-usb.pdb` in `crates/prolink-rekordbox/tests/pdb.rs` | with the tests above |
+| OneLibrary (`onelibrary` feature) | `crates/prolink-cli/tests/offline.rs` builds an encrypted `exportLibrary.db` and checks `doctor` reads it without changing it | with `--all-features` |
+| Fuzzing | [`FUZZING.md`](FUZZING.md) | 45 s per parser on changes, 15 min weekly |
+| Installers | `.github/workflows/installers.yml` runs `install.sh` / `install.ps1` against the latest release on six runners and checks that a bad checksum aborts | on installer changes and each release |
+| Packages | `Package Rust CLI` builds and smoke-tests every platform package | on every push |
+
+Testing against a deck is still needed for anything the corpus does not
+show; use the [deck qualification plan](DECK-QUALIFICATION.md).
