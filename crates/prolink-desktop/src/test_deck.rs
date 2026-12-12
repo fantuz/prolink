@@ -431,7 +431,12 @@ impl TestDeckState {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
     use super::*;
     use prolink_rekordbox::Library;
     use serde_json::json;
@@ -441,7 +446,7 @@ mod tests {
         json!({"id": id, "kind": kind, "title": title})
     }
 
-    fn listing(rows: Vec<Value>, total: u64) -> Value {
+    fn listing(rows: &[Value], total: u64) -> Value {
         json!({
             "schema_version": 1, "mode": "loopback",
             "menus": [row(1, "menu", "PLAYLIST"), row(2, "menu", "TRACK")],
@@ -452,7 +457,7 @@ mod tests {
     #[test]
     fn rows_are_cleaned_and_capped_at_500() {
         let hostile = format!("a\u{202e}b\u{7}{}", "x".repeat(900));
-        let report = listing(vec![row(7, "track", &hostile)], 1);
+        let report = listing(&[row(7, "track", &hostile)], 1);
         let parsed = Parsed::from_value(&report, false).unwrap();
         let title = &parsed.rows.first().unwrap().title;
         assert!(title.starts_with("a b "), "{title}");
@@ -462,7 +467,7 @@ mod tests {
             .map(|id| row(1, "track", &id.to_string()))
             .collect();
         assert_eq!(
-            Parsed::from_value(&listing(many.clone(), 40_000), false)
+            Parsed::from_value(&listing(&many, 40_000), false)
                 .unwrap()
                 .rows
                 .len(),
@@ -471,24 +476,24 @@ mod tests {
         let mut over = many;
         over.push(row(1, "track", "one too many"));
         assert_eq!(
-            Parsed::from_value(&listing(over, 501), false).unwrap_err(),
+            Parsed::from_value(&listing(&over, 501), false).unwrap_err(),
             "Unexpected test deck menu."
         );
     }
 
     #[test]
     fn a_malformed_report_is_refused_with_the_tk_wording() {
-        let bad_kind = listing(vec![row(1, "album", "x")], 1);
+        let bad_kind = listing(&[row(1, "album", "x")], 1);
         assert_eq!(
             Parsed::from_value(&bad_kind, false).unwrap_err(),
             "Unexpected test deck menu."
         );
-        let too_few = listing(vec![row(1, "track", "x")], 0);
+        let too_few = listing(&[row(1, "track", "x")], 0);
         assert_eq!(
             Parsed::from_value(&too_few, false).unwrap_err(),
             "Unexpected test deck report."
         );
-        let mut remote = listing(vec![], 0);
+        let mut remote = listing(&[], 0);
         remote["mode"] = json!("network");
         assert_eq!(
             Parsed::from_value(&remote, false).unwrap_err(),
@@ -496,14 +501,14 @@ mod tests {
         );
         // A listing where a test load was requested, and the reverse.
         assert_eq!(
-            Parsed::from_value(&listing(vec![], 0), true).unwrap_err(),
+            Parsed::from_value(&listing(&[], 0), true).unwrap_err(),
             "The test deck did not report the requested operation."
         );
     }
 
     #[test]
     fn a_test_load_reads_back_as_the_tk_panel() {
-        let mut report = listing(vec![], 0);
+        let mut report = listing(&[], 0);
         report["load"] = json!({
             "title": "Song\u{7}", "artist": "Band", "size": 1_234_567,
             "reads": [
@@ -534,8 +539,7 @@ mod tests {
         assert_eq!(grouped(999), "999");
         assert_eq!(grouped(1000), "1,000");
         assert_eq!(grouped(1_234_567), "1,234,567");
-        let parsed =
-            Parsed::from_value(&listing(vec![row(1, "track", "t")], 12_345), false).unwrap();
+        let parsed = Parsed::from_value(&listing(&[row(1, "track", "t")], 12_345), false).unwrap();
         assert_eq!(
             parsed.status(),
             "Server returned 12,345 entries; showing 1."
@@ -594,7 +598,7 @@ mod tests {
         assert_eq!(state.note, "bad   export");
 
         assert!(state.begin(&Query::Tracks).is_some());
-        state.finished(&Ok(listing(vec![row(3, "track", "Song")], 1)));
+        state.finished(&Ok(listing(&[row(3, "track", "Song")], 1)));
         assert_eq!(state.rows.len(), 1);
         state.selected = Some(0);
         assert_eq!(state.selected_row().map(|row| row.id), Some(3));
@@ -603,7 +607,7 @@ mod tests {
             .begin(&Query::Open(state.rows.first().unwrap().clone()))
             .unwrap();
         assert_eq!(open.track, Some(3));
-        state.finished(&Ok(listing(vec![], 0)));
+        state.finished(&Ok(listing(&[], 0)));
         assert!(state.note.starts_with("The test deck did not report"));
         assert_eq!(state.rows.len(), 1);
     }
