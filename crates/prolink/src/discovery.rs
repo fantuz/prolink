@@ -173,7 +173,6 @@ impl Discovery {
         }
     }
 
-    /// Subscribe to changes in the device table.
     /// Reads the online devices without borrowing `self`, for a task that
     /// outlives the borrow (a subscriber rebuilding after it lagged).
     pub(crate) fn online_reader(&self) -> impl Fn() -> Vec<Device> + Send + Sync + 'static {
@@ -184,6 +183,7 @@ impl Discovery {
         }
     }
 
+    /// Subscribe to changes in the device table.
     pub fn subscribe(&self) -> broadcast::Receiver<DeviceEvent> {
         self.events.subscribe()
     }

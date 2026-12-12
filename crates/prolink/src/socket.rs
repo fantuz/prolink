@@ -319,7 +319,7 @@ pub(crate) async fn recv_from(
             }
             Err(error) => {
                 failures = failures.saturating_add(1);
-                if failures == 1 || failures % 100 == 0 {
+                if failures == 1 || failures.is_multiple_of(100) {
                     warn!(%error, what, failures, "receive failed; retrying");
                 }
                 tokio::time::sleep(backoff(failures)).await;
@@ -482,7 +482,7 @@ mod tests {
             listen(Ipv4Addr::UNSPECIFIED, 0, Some(&interface), "listening").expect("listen");
         // Linux refuses it at once; macOS lets the connection wait unanswered.
         let connected = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            Duration::from_secs(1),
             TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&listener))),
         )
         .await;

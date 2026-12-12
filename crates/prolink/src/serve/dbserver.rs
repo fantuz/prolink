@@ -496,7 +496,7 @@ where
                         }
                         Err(error) => {
                             failures = failures.saturating_add(1);
-                            if failures == 1 || failures % 100 == 0 {
+                            if failures == 1 || failures.is_multiple_of(100) {
                                 warn!(%error, failures, "dbserver accept failed; retrying");
                             }
                             tokio::time::sleep(ACCEPT_BACKOFF).await;

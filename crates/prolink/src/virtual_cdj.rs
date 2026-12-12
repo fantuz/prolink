@@ -1915,13 +1915,13 @@ impl Drop for PeerAddresses {
 #[cfg(test)]
 mod tests {
     fn peer(number: u8, generation: u8) -> crate::device::Device {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         crate::device::Device {
             mac: prolink_proto::MacAddress([2, 0, 0, 0, 0, number]),
-            ip: std::net::Ipv4Addr::new(169, 254, 0, number),
-            name: prolink_proto::DeviceName::new("CDJ-3000"),
-            number: prolink_proto::DeviceNumber::new(number).expect("a device number"),
-            kind: prolink_proto::DeviceKind::CDJ,
+            ip: Ipv4Addr::new(169, 254, 0, number),
+            name: DeviceName::new("CDJ-3000"),
+            number: DeviceNumber::new(number).expect("a device number"),
+            kind: DeviceKind::CDJ,
             peer_count: 2,
             generation,
             first_seen: now,
@@ -1933,7 +1933,6 @@ mod tests {
 
     #[test]
     fn a_cdj3000_on_five_or_six_makes_us_announce_its_generation() {
-        use super::{CDJ3000_GENERATION, coexisting_generation};
         assert_eq!(coexisting_generation(0x00, &[]), 0x00);
         assert_eq!(
             coexisting_generation(0x00, &[peer(2, CDJ3000_GENERATION)]),
