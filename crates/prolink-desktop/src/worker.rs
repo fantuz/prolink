@@ -167,6 +167,35 @@ fn start_share(
     }
 }
 
+/// Open a native dialog as a task, so the worker keeps serving commands:
+/// the report save dialog when `save`, otherwise the export folder picker.
+fn open_dialog(
+    runtime: &tokio::runtime::Runtime,
+    ctx: &egui::Context,
+    events: &Sender<Event>,
+    save: bool,
+) {
+    let (ctx, events) = (ctx.clone(), events.clone());
+    runtime.spawn(async move {
+        let event = if save {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Save the export report")
+                .set_file_name(check::DEFAULT_REPORT_NAME)
+                .add_filter("JSON report", &["json"])
+                .save_file()
+                .await;
+            Event::ReportFilePicked(picked.map(|handle| handle.path().to_path_buf()))
+        } else {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Choose the folder containing PIONEER")
+                .pick_folder()
+                .await;
+            Event::FolderPicked(picked.map(|handle| handle.path().to_path_buf()))
+        };
+        emit(&ctx, &events, event);
+    });
+}
+
 /// The worker's main loop, on its own thread.
 fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>) {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -233,31 +262,8 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                     emit(&ctx, &events, Event::Checked(result));
                 });
             }
-            // Dialogs run as tasks, so the worker keeps serving commands.
-            Command::PickFolder => {
-                let (ctx, events) = (ctx.clone(), events.clone());
-                runtime.spawn(async move {
-                    let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Choose the folder containing PIONEER")
-                        .pick_folder()
-                        .await
-                        .map(|handle| handle.path().to_path_buf());
-                    emit(&ctx, &events, Event::FolderPicked(picked));
-                });
-            }
-            Command::PickReportFile => {
-                let (ctx, events) = (ctx.clone(), events.clone());
-                runtime.spawn(async move {
-                    let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Save the export report")
-                        .set_file_name(check::DEFAULT_REPORT_NAME)
-                        .add_filter("JSON report", &["json"])
-                        .save_file()
-                        .await
-                        .map(|handle| handle.path().to_path_buf());
-                    emit(&ctx, &events, Event::ReportFilePicked(picked));
-                });
-            }
+            Command::PickFolder => open_dialog(&runtime, ctx, events, false),
+            Command::PickReportFile => open_dialog(&runtime, ctx, events, true),
             Command::StartShare {
                 request,
                 helper_dir,
