@@ -4,9 +4,9 @@
 //! drawing. The UI sends [`Command`]s and drains [`Event`]s; after every event
 //! the worker asks egui for a repaint, so the UI never has to poll.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -139,16 +139,123 @@ fn share_notifier(ctx: &egui::Context, events: &Sender<Event>) -> share::Notify 
     Arc::new(move |event| emit(&ctx, &events, Event::Share(event)))
 }
 
-/// Start sharing unless a session already runs. The checks run here, on the
-/// worker thread, so a share can never be spawned behind a `Shutdown`: the
-/// commands queue meanwhile, and the UI stays responsive.
+/// Sends an event to the UI from any thread.
+type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// An [`Emit`] that wakes the UI.
+fn emitter(ctx: &egui::Context, events: &Sender<Event>) -> Emit {
+    let (ctx, events) = (ctx.clone(), events.clone());
+    Arc::new(move |event| emit(&ctx, &events, event))
+}
+
+/// The outcome when Stop (or closing the window) came before the helper ran.
+const CANCELLED: &str = "Sharing was cancelled before it started.";
+
+/// The outcome when the checks before sharing stopped unexpectedly (a
+/// hostile or broken export must not take the worker down with it).
+const PREFLIGHT_LOST: &str =
+    "The checks before sharing stopped unexpectedly; sharing did not start.";
+
+/// What one share session holds, under one lock: Stop sets `cancelled`, and
+/// the session spawns its helper only while holding the lock and only if
+/// `cancelled` is still false, so a Stop can never be overtaken by a spawn.
+#[derive(Debug, Default)]
+struct Slot {
+    cancelled: bool,
+    running: Option<Supervisor>,
+}
+
+/// One share, from its checks to the end of its helper.
+#[derive(Debug)]
+struct Session {
+    slot: Arc<Mutex<Slot>>,
+    /// The checks and the launch; finished once the helper runs (or not).
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Session {
+    /// Run `checks` off the worker loop (a panic in them is contained), then
+    /// `launch` what they returned unless the session was cancelled first.
+    /// Every refusal goes out as a [`ShareStatus::Failed`].
+    fn begin<T, C, L>(runtime: &tokio::runtime::Handle, emit: Emit, checks: C, launch: L) -> Self
+    where
+        T: Send + 'static,
+        C: FnOnce() -> Result<T, String> + Send + 'static,
+        L: FnOnce(T) -> Result<Supervisor, String> + Send + 'static,
+    {
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let shared = Arc::clone(&slot);
+        let task = runtime.spawn(async move {
+            let checked = tokio::task::spawn_blocking(checks)
+                .await
+                .unwrap_or_else(|_| Err(PREFLIGHT_LOST.to_owned()));
+            let started =
+                checked.and_then(|prepared| launch_unless_cancelled(&shared, prepared, launch));
+            if let Err(reason) = started {
+                emit(Event::Share(ShareEvent::Status(ShareStatus::Failed(
+                    reason,
+                ))));
+            }
+        });
+        Self { slot, task }
+    }
+
+    /// Whether the checks still run or the helper has not finished.
+    fn busy(&self) -> bool {
+        !self.task.is_finished()
+            || share::lock(&self.slot)
+                .running
+                .as_ref()
+                .is_some_and(Supervisor::running)
+    }
+
+    /// Stop: a helper not yet spawned never will be; a running one is asked
+    /// to eject and exit (its final status follows).
+    fn cancel(&self) {
+        let mut slot = share::lock(&self.slot);
+        slot.cancelled = true;
+        if let Some(running) = &slot.running {
+            running.stop();
+        }
+    }
+
+    /// Cancel, then wait for a helper that did start to eject (dropping the
+    /// supervisor waits up to [`share::STOP_GRACE`]; see [`Supervisor`]).
+    fn finish(self) {
+        let running = {
+            let mut slot = share::lock(&self.slot);
+            slot.cancelled = true;
+            slot.running.take()
+        };
+        drop(running);
+    }
+}
+
+/// Launch `prepared` with the session lock held, unless it was cancelled.
+fn launch_unless_cancelled<T>(
+    slot: &Mutex<Slot>,
+    prepared: T,
+    launch: impl FnOnce(T) -> Result<Supervisor, String>,
+) -> Result<(), String> {
+    let mut slot = share::lock(slot);
+    if slot.cancelled {
+        return Err(CANCELLED.to_owned());
+    }
+    slot.running = Some(launch(prepared)?);
+    Ok(())
+}
+
+/// Start sharing unless a session already runs or a listener does. The
+/// checks run off the worker loop, so Stop and Shutdown are served while
+/// they run, and a session cancelled meanwhile never spawns its helper.
 fn start_share(
-    emit: impl Fn(Event),
+    runtime: &tokio::runtime::Handle,
+    emit: Emit,
     notify: share::Notify,
-    sharing: &mut Option<Supervisor>,
+    session: &mut Option<Session>,
     listening: bool,
-    request: &ShareRequest,
-    helper_dir: Option<&Path>,
+    request: ShareRequest,
+    helper_dir: Option<PathBuf>,
 ) {
     let refuse = |reason: &str| {
         emit(Event::Share(ShareEvent::Status(ShareStatus::Failed(
@@ -157,18 +264,19 @@ fn start_share(
     };
     if listening {
         refuse("Stop listening first");
-    } else if sharing.as_ref().is_some_and(Supervisor::running) {
+    } else if session.as_ref().is_some_and(Session::busy) {
         // Not a status: the running share must not look finished.
         emit(Event::Share(ShareEvent::Line(
             "Sharing is already running.".to_owned(),
         )));
     } else {
-        // A finished supervisor, if any, is dropped (it returns at once).
-        *sharing = None;
-        match share::start_checked(request, helper_dir, notify) {
-            Ok(started) => *sharing = Some(started),
-            Err(reason) => refuse(&reason),
-        }
+        // A finished session, if any, is dropped (it returns at once).
+        *session = Some(Session::begin(
+            runtime,
+            emit,
+            move || share::preflight(&request, helper_dir.as_deref()),
+            move |prepared: share::Prepared| prepared.launch(notify),
+        ));
     }
 }
 
@@ -216,7 +324,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
         }
     };
     let mut listener: Option<Listener> = None;
-    let mut sharing: Option<Supervisor> = None;
+    let mut sharing: Option<Session> = None;
     // `recv` fails only when the UI dropped its sender: treat it as Shutdown.
     while let Ok(command) = commands.recv() {
         match command {
@@ -239,7 +347,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
             }
             Command::StartMonitor(interface) => {
                 // The UI refuses this already; never two sessions at once.
-                if sharing.as_ref().is_some_and(Supervisor::running) {
+                if sharing.as_ref().is_some_and(Session::busy) {
                     let reason = "Stop sharing first".to_owned();
                     emit(ctx, events, Event::Listen(ListenStatus::Failed { reason }));
                     continue;
@@ -285,17 +393,18 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                     .as_ref()
                     .is_some_and(|running| !running.task.is_finished());
                 start_share(
-                    |event| emit(ctx, events, event),
+                    runtime.handle(),
+                    emitter(ctx, events),
                     share_notifier(ctx, events),
                     &mut sharing,
                     listening,
-                    &request,
-                    helper_dir.as_deref(),
+                    request,
+                    helper_dir,
                 );
             }
             Command::StopShare => {
-                if let Some(running) = &sharing {
-                    running.stop();
+                if let Some(session) = &sharing {
+                    session.cancel();
                 }
             }
             Command::StopMonitor => retire(&mut listener, |event| emit(ctx, events, event)),
@@ -306,11 +415,14 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
     if let Some(running) = listener.take() {
         running.stop.cancel();
     }
-    // Before the runtime, and not bound by its short timeout: dropping the
-    // supervisor closes the helper's stdin and waits for its eject (up to
-    // `STOP_GRACE`; the helper is ended only after that). Its statuses still
-    // go out while it waits.
-    drop(sharing.take());
+    // Before the runtime, and not bound by its short timeout: a session still
+    // in its checks is cancelled and never spawns; a running helper's
+    // supervisor is dropped, which closes its stdin and waits for its eject
+    // (up to `STOP_GRACE`; the helper is ended only after that). Its statuses
+    // still go out while it waits.
+    if let Some(session) = sharing.take() {
+        session.finish();
+    }
     runtime.shutdown_timeout(SHUTDOWN_GRACE);
 }
 
@@ -332,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_session_is_retired_without_a_stopped_event() {
-        let sent = std::sync::Mutex::new(Vec::new());
+        let sent = Mutex::new(Vec::new());
         let note = |event| sent.lock().unwrap().push(event);
         // A session that ended by itself (Failed, AdapterChanged).
         let task = tokio::spawn(async {});
@@ -359,10 +471,51 @@ mod tests {
         ));
     }
 
+    /// A runtime like the worker's.
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// An [`Emit`] that collects, and the collection.
+    fn collector() -> (Emit, mpsc::Receiver<Event>) {
+        let (sender, receiver) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        let emit: Emit = Arc::new(move |event| {
+            let _ = share::lock(&sender).send(event);
+        });
+        (emit, receiver)
+    }
+
+    /// Wait until the session's checks and launch are over.
+    fn settle(runtime: &tokio::runtime::Runtime, session: &Session) {
+        runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while !session.task.is_finished() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        assert!(session.task.is_finished(), "the session never settled");
+    }
+
+    /// The reasons of every `Failed` share status, refusing any other event.
+    fn failures(events: &mpsc::Receiver<Event>) -> Vec<String> {
+        events
+            .try_iter()
+            .map(|event| match event {
+                Event::Share(ShareEvent::Status(ShareStatus::Failed(reason))) => reason,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
     #[test]
     fn share_is_refused_while_listening_and_on_a_blocking_export() {
-        let sent = std::sync::Mutex::new(Vec::new());
-        let note = |event| sent.lock().unwrap().push(event);
+        let runtime = runtime();
+        let (emit, events) = collector();
         let notify: share::Notify = Arc::new(|_: ShareEvent| panic!("nothing may start"));
         let empty =
             std::env::temp_dir().join(format!("prolink-worker-share-{}", std::process::id()));
@@ -375,29 +528,116 @@ mod tests {
         };
         let mut sharing = None;
         start_share(
-            note,
+            runtime.handle(),
+            Arc::clone(&emit),
             Arc::clone(&notify),
             &mut sharing,
             true,
-            &request,
+            request.clone(),
             None,
         );
-        start_share(note, notify, &mut sharing, false, &request, None);
+        assert!(sharing.is_none(), "refused at once while listening");
+        start_share(
+            runtime.handle(),
+            emit,
+            notify,
+            &mut sharing,
+            false,
+            request,
+            None,
+        );
+        settle(&runtime, sharing.as_ref().unwrap());
         std::fs::remove_dir_all(&empty).unwrap();
-        assert!(sharing.is_none());
-        let sent = sent.into_inner().unwrap();
-        let reasons: Vec<&str> = sent
-            .iter()
-            .map(|event| match event {
-                Event::Share(ShareEvent::Status(ShareStatus::Failed(reason))) => reason.as_str(),
-                other => panic!("unexpected {other:?}"),
-            })
-            .collect();
-        assert_eq!(reasons.len(), 2);
-        assert_eq!(reasons.first(), Some(&"Stop listening first"));
+        assert!(!sharing.as_ref().unwrap().busy());
+        let reasons = failures(&events);
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert_eq!(
+            reasons.first().map(String::as_str),
+            Some("Stop listening first")
+        );
         assert!(reasons.get(1).unwrap().starts_with(share::BLOCKED));
     }
 
+    #[test]
+    fn stop_during_the_checks_spawns_nothing() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let runtime = runtime();
+        let (emit, events) = collector();
+        let launched = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&launched);
+        // Slow checks: they finish only when the test lets them.
+        let (release, wait) = mpsc::channel::<()>();
+        let session = Session::begin(
+            runtime.handle(),
+            emit,
+            move || {
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+                Ok(())
+            },
+            move |()| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Err("the helper must not be spawned".to_owned())
+            },
+        );
+        assert!(session.busy(), "the checks are still running");
+        // StopShare arrives while the checks run: the loop serves it at once.
+        session.cancel();
+        release.send(()).unwrap();
+        settle(&runtime, &session);
+        assert_eq!(launched.load(Ordering::SeqCst), 0, "a helper was spawned");
+        assert_eq!(failures(&events), [CANCELLED.to_owned()]);
+        assert!(!session.busy());
+    }
+
+    #[test]
+    fn a_panicking_preflight_fails_the_share_not_the_worker() {
+        let runtime = runtime();
+        let (emit, events) = collector();
+        let session = Session::begin(
+            runtime.handle(),
+            emit,
+            || -> Result<(), String> { panic!("a hostile export") },
+            |()| panic!("nothing may launch"),
+        );
+        settle(&runtime, &session);
+        assert_eq!(failures(&events), [PREFLIGHT_LOST.to_owned()]);
+        assert!(!session.busy());
+        // Shutdown after it returns at once.
+        session.finish();
+    }
+
+    #[test]
+    fn shutdown_during_the_checks_spawns_nothing() {
+        let runtime = runtime();
+        let (emit, events) = collector();
+        let (release, wait) = mpsc::channel::<()>();
+        let session = Session::begin(
+            runtime.handle(),
+            emit,
+            move || {
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+                Ok(())
+            },
+            |()| -> Result<Supervisor, String> { panic!("nothing may launch") },
+        );
+        let slot = Arc::clone(&session.slot);
+        // What `run` does on Shutdown; it does not wait for the checks.
+        let started = std::time::Instant::now();
+        session.finish();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "finish waited for the checks"
+        );
+        release.send(()).unwrap();
+        runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while Arc::strong_count(&slot) > 1 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        assert!(share::lock(&slot).running.is_none(), "a helper was spawned");
+        assert_eq!(failures(&events), [CANCELLED.to_owned()]);
+    }
     #[test]
     fn refresh_answers_and_shutdown_joins() {
         let (commands, events, handle) = spawn(egui::Context::default());

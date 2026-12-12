@@ -308,7 +308,7 @@ async fn watch<E>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(
         clippy::unwrap_used,
         clippy::expect_used,
@@ -418,8 +418,9 @@ mod tests {
         Ok(vec![moved])
     }
 
-    /// The network tests bind the same UDP ports; run them one at a time.
-    static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// The network tests bind the same UDP ports; run them one at a time
+    /// (the real-helper share test takes it too).
+    pub(crate) static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// A test that cannot exercise its path here is skipped, except on the
     /// Linux CI runners, where it must run.

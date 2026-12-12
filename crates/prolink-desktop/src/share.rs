@@ -278,18 +278,25 @@ fn verify_within(path: &Path, timeout: Duration) -> Result<(), String> {
     }
 }
 
+/// A share that passed every check: the verified helper and what to share.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    helper: PathBuf,
+    request: ShareRequest,
+}
+
 /// Everything that must hold before a helper is spawned, in Tk's order: the
 /// export folder exists and the check finds nothing blocking, the adapter is
 /// still eligible under the strict wired rules, and the helper is found and
-/// is this version. Then the helper starts.
+/// is this version. Nothing is spawned here but the `--version` probe; the
+/// caller decides whether to [`Prepared::launch`] (Stop may have come first).
 ///
 /// # Errors
-/// Why sharing did not start, ready to show. Nothing was spawned.
-pub(crate) fn start_checked(
+/// Why sharing cannot start, ready to show.
+pub(crate) fn preflight(
     request: &ShareRequest,
     helper_dir: Option<&Path>,
-    notify: Notify,
-) -> Result<Supervisor, String> {
+) -> Result<Prepared, String> {
     if !request.root.is_absolute() || !request.root.is_dir() {
         return Err(BAD_ROOT.to_owned());
     }
@@ -308,8 +315,21 @@ pub(crate) fn start_checked(
         .map_err(|error| clean(&format!("The adapter cannot be used: {error}"), LABEL_LIMIT))?;
     let helper = helper_path(helper_dir).map_err(|error| clean(&error.to_string(), LABEL_LIMIT))?;
     verify_helper(&helper)?;
-    Supervisor::start(&helper, request, notify)
-        .map_err(|error| clean(&format!("Cannot start the helper: {error}"), LABEL_LIMIT))
+    Ok(Prepared {
+        helper,
+        request: request.clone(),
+    })
+}
+
+impl Prepared {
+    /// Start the checked helper.
+    ///
+    /// # Errors
+    /// Why the helper did not start, ready to show.
+    pub(crate) fn launch(self, notify: Notify) -> Result<Supervisor, String> {
+        Supervisor::start(&self.helper, &self.request, notify)
+            .map_err(|error| clean(&format!("Cannot start the helper: {error}"), LABEL_LIMIT))
+    }
 }
 
 /// What the helper has said on stdout so far.
@@ -331,7 +351,7 @@ struct Control {
 }
 
 /// Lock `mutex`, carrying on past a panicked holder: the state stays usable.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -576,6 +596,7 @@ fn watch(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use std::fs;
+    use std::io::Write as _;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
@@ -768,7 +789,6 @@ mod tests {
             .unwrap();
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let (notify, events) = collector();
         let request = ShareRequest {
             interface: "eth0".to_owned(),
             // No PIONEER folder: the check blocks.
@@ -776,7 +796,7 @@ mod tests {
             preferred: None,
             cdj3000: false,
         };
-        let refused = start_checked(&request, Some(&helpers.0), Arc::clone(&notify)).unwrap_err();
+        let refused = preflight(&request, Some(&helpers.0)).unwrap_err();
         assert!(refused.starts_with(BLOCKED), "{refused}");
         // A relative or missing folder is refused the same way.
         let relative = ShareRequest {
@@ -784,11 +804,10 @@ mod tests {
             ..request.clone()
         };
         assert_eq!(
-            start_checked(&relative, Some(&helpers.0), notify).unwrap_err(),
+            preflight(&relative, Some(&helpers.0)).unwrap_err(),
             BAD_ROOT
         );
         assert!(!marker.exists(), "the helper must not run");
-        assert!(events.try_recv().is_err(), "nothing started");
     }
 
     /// Write an executable script (callers retry the brief "text file busy"
@@ -835,28 +854,103 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
-    /// `sh -c script` as a supervised helper.
-    #[cfg(unix)]
-    fn shell(script: &str) -> Command {
-        let mut command = Command::new("sh");
-        command.arg("-c").arg(script);
+    /// Set in the environment of a re-run of this test binary: it then acts
+    /// as a fake helper (see [`fake_helper_entry`]) instead of testing.
+    const FAKE_HELPER: &str = "PROLINK_DESKTOP_FAKE_HELPER";
+
+    /// This test binary, re-run as a fake helper in `mode`. Portable, unlike
+    /// a shell script: the supervision pipe, the Windows `CREATE_NO_WINDOW`
+    /// spawn and the kill after the grace run the same way everywhere.
+    fn fake(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "share::tests::fake_helper_entry",
+                "--nocapture",
+                "--test-threads=1",
+                "-q",
+            ])
+            .env(FAKE_HELPER, mode);
         command
     }
 
-    #[cfg(unix)]
+    /// Write `bytes` of `x` as 100-character lines, the last one shorter.
+    fn flood(out: &mut impl io::Write, bytes: usize) {
+        let line = [b'x'; 100];
+        let mut left = bytes;
+        while left > 0 {
+            let take = left.min(line.len());
+            out.write_all(line.get(..take).unwrap()).unwrap();
+            out.write_all(b"\n").unwrap();
+            left -= take;
+        }
+        out.flush().unwrap();
+    }
+
+    /// Print one line on stdout, flushed.
+    fn say(line: &str) {
+        let mut out = io::stdout().lock();
+        // A blank line first: the test harness may have left its own text
+        // unterminated, and the contract lines must stand alone.
+        writeln!(out, "\n{line}").unwrap();
+        out.flush().unwrap();
+    }
+
+    /// Not a real test: the fake helper's entry point. Run normally it does
+    /// nothing; with [`FAKE_HELPER`] set it plays that mode and exits.
+    #[test]
+    fn fake_helper_entry() {
+        let Some(mode) = std::env::var_os(FAKE_HELPER) else {
+            return;
+        };
+        let drain = || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        };
+        let code = match mode.to_string_lossy().as_ref() {
+            // Ready; on EOF of stdin, eject and exit 0.
+            "eject" => {
+                say(prolink_cli::share_lines::READY);
+                drain();
+                say(prolink_cli::share_lines::EJECTED);
+                0
+            }
+            // 3 MiB on each stream, then wait for EOF, then 3 MiB more and
+            // the eject line: a reader that stopped at the cap would leave
+            // the helper blocked on a full pipe, and it would be ended after
+            // the grace instead of ejecting.
+            "flood" => {
+                say(prolink_cli::share_lines::READY);
+                flood(&mut io::stdout().lock(), 3 * 1024 * 1024);
+                flood(&mut io::stderr().lock(), 3 * 1024 * 1024);
+                drain();
+                flood(&mut io::stdout().lock(), 3 * 1024 * 1024);
+                say(prolink_cli::share_lines::EJECTED);
+                0
+            }
+            // Ready, then deaf to EOF.
+            "ignore" => {
+                say(prolink_cli::share_lines::READY);
+                loop {
+                    thread::sleep(Duration::from_secs(1));
+                }
+            }
+            // A start-up failure before ready.
+            "fail" => {
+                let mut err = io::stderr().lock();
+                writeln!(err, "\nport busy").unwrap();
+                err.flush().unwrap();
+                1
+            }
+            other => panic!("unknown fake helper mode {other}"),
+        };
+        std::process::exit(code);
+    }
+
     #[test]
     fn closing_the_gui_lets_the_helper_eject() {
         let (notify, events) = collector();
-        let supervisor = Supervisor::spawn(
-            shell(&format!(
-                "echo '{}'; cat >/dev/null; echo '{}'",
-                prolink_cli::share_lines::READY,
-                prolink_cli::share_lines::EJECTED
-            )),
-            STOP_GRACE,
-            notify,
-        )
-        .unwrap();
+        let supervisor = Supervisor::spawn(fake("eject"), STOP_GRACE, notify).unwrap();
         await_status(&events, &ShareStatus::Sharing);
         assert!(supervisor.running());
         // What closing the window does: the supervisor goes away.
@@ -865,26 +959,10 @@ mod tests {
         assert_eq!(statuses(&events).last(), Some(&ShareStatus::Ejected));
     }
 
-    #[cfg(unix)]
     #[test]
     fn output_past_the_cap_is_drained() {
         let (notify, events) = collector();
-        // 3 MiB on each stream, then wait for EOF, then 3 MiB more and the
-        // eject line: a reader that stopped at the cap would leave the helper
-        // blocked on a full pipe, and it would be ended after the grace
-        // instead of ejecting. `echo` ends fold's last partial line, so the
-        // eject line stands on its own.
-        let flood = "head -c 3145728 /dev/zero | tr '\\0' 'x' | fold -w 100; echo";
-        let supervisor = Supervisor::spawn(
-            shell(&format!(
-                "echo '{}'; {flood}; ({flood}) >&2; cat >/dev/null; {flood}; echo '{}'",
-                prolink_cli::share_lines::READY,
-                prolink_cli::share_lines::EJECTED
-            )),
-            STOP_GRACE,
-            notify,
-        )
-        .unwrap();
+        let supervisor = Supervisor::spawn(fake("flood"), STOP_GRACE, notify).unwrap();
         await_status(&events, &ShareStatus::Sharing);
         let stopped = Instant::now();
         drop(supervisor);
@@ -905,20 +983,11 @@ mod tests {
         assert_eq!(all.last(), Some(&ShareEvent::Status(ShareStatus::Ejected)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_helper_ignoring_eof_is_ended_only_after_the_grace() {
         let (notify, events) = collector();
         let grace = Duration::from_millis(1500);
-        let supervisor = Supervisor::spawn(
-            shell(&format!(
-                "echo '{}'; while :; do sleep 1; done",
-                prolink_cli::share_lines::READY
-            )),
-            grace,
-            notify,
-        )
-        .unwrap();
+        let supervisor = Supervisor::spawn(fake("ignore"), grace, notify).unwrap();
         await_status(&events, &ShareStatus::Sharing);
         let stopped = Instant::now();
         drop(supervisor);
@@ -932,12 +1001,10 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_helper_exiting_before_ready_fails() {
         let (notify, events) = collector();
-        let supervisor =
-            Supervisor::spawn(shell("echo 'port busy' >&2; exit 1"), STOP_GRACE, notify).unwrap();
+        let supervisor = Supervisor::spawn(fake("fail"), STOP_GRACE, notify).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while supervisor.running() && Instant::now() < deadline {
             thread::sleep(POLL);
@@ -949,6 +1016,85 @@ mod tests {
             Some(&ShareEvent::Status(ShareStatus::Failed(
                 NOT_READY.to_owned()
             )))
+        );
+    }
+
+    /// The real `prolink` helper, as `cargo test --workspace` builds it beside
+    /// this test binary, shares the fixture export, reports ready, and ejects
+    /// and exits 0 once the supervisor goes away.
+    ///
+    /// The helper cannot serve on `lo`: `Interface::list` leaves loopback out
+    /// on purpose. CI creates a dummy interface with a link-local address and
+    /// lets unprivileged processes bind port 111 (see ci.yml), then names it
+    /// in `PROLINK_TEST_SERVE_INTERFACE`. Elsewhere the test is skipped, but
+    /// never on Linux CI.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_real_helper_shares_and_ejects() {
+        let skip = |why: &str| {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "must not be skipped on Linux CI: {why}"
+            );
+            eprintln!("skipped: {why}");
+        };
+        let Ok(interface) = std::env::var("PROLINK_TEST_SERVE_INTERFACE") else {
+            skip("PROLINK_TEST_SERVE_INTERFACE names no test interface");
+            return;
+        };
+        // target/<profile>/deps/<this test> -> target/<profile>/prolink
+        let exe = std::env::current_exe().unwrap();
+        let helper = exe
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join(HELPER_NAME);
+        if !helper.is_file() {
+            skip("no built prolink beside the test binary (run cargo test --workspace)");
+            return;
+        }
+        let export = Scratch::new();
+        let library = export.0.join("PIONEER").join("rekordbox");
+        fs::create_dir_all(&library).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/export.pdb"),
+            library.join("export.pdb"),
+        )
+        .unwrap();
+        // The listener tests use the same UDP ports.
+        let _ports = crate::listen::tests::PORTS.blocking_lock();
+        let (notify, events) = collector();
+        let request = ShareRequest {
+            interface,
+            root: export.0.clone(),
+            preferred: None,
+            cdj3000: false,
+        };
+        let supervisor = Supervisor::start(&helper, &request, notify).unwrap();
+        let (mut seen, mut ready) = (Vec::new(), false);
+        let deadline = Instant::now() + READY_DEADLINE + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match events.recv_timeout(Duration::from_millis(200)) {
+                Ok(ShareEvent::Status(ShareStatus::Sharing)) => {
+                    ready = true;
+                    break;
+                }
+                Ok(ShareEvent::Status(ShareStatus::Starting)) | Err(_) => {}
+                Ok(event) => {
+                    let finished = matches!(event, ShareEvent::Status(_));
+                    seen.push(event);
+                    assert!(!finished, "the helper did not get ready: {seen:#?}");
+                }
+            }
+        }
+        assert!(ready, "never ready: {seen:#?}");
+        drop(supervisor);
+        seen.extend(events.try_iter());
+        // Ejected means the eject line and exit status 0.
+        assert_eq!(
+            seen.last(),
+            Some(&ShareEvent::Status(ShareStatus::Ejected)),
+            "{seen:#?}"
         );
     }
 }

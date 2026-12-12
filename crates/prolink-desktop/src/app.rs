@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use prolink::Interface;
@@ -70,6 +71,9 @@ const SHARING: &str = "Stop sharing first";
 /// The status line while the window waits for the eject before closing.
 const CLOSING: &str = "Stopping sharing; waiting for decks to eject\u{2026}";
 
+/// Shown everywhere once the worker thread is gone.
+const WORKER_GONE: &str = "The background worker stopped unexpectedly; restart Prolink Desktop.";
+
 /// The running application.
 #[derive(Debug)]
 pub(crate) struct App {
@@ -113,6 +117,8 @@ pub(crate) struct App {
     closing: bool,
     /// Development-only helper location (`--helper-dir`).
     helper_dir: Option<PathBuf>,
+    /// The worker thread ended (it panicked): nothing more will happen.
+    worker_gone: bool,
     ctx: egui::Context,
 }
 
@@ -149,6 +155,7 @@ impl App {
             cdj3000: false,
             closing: false,
             helper_dir,
+            worker_gone: false,
             ctx,
         };
         if let Some(role) = role {
@@ -172,64 +179,100 @@ impl App {
         let _ = self.commands.send(Command::RefreshAdapters);
     }
 
-    /// Apply everything the worker has said since the last frame.
+    /// Apply everything the worker has said since the last frame, and notice
+    /// a worker that is gone.
     fn pump(&mut self) {
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                Event::Adapters(Ok(found), _) if !found.is_empty() => {
-                    // Keep the same adapter chosen across a refresh when it
-                    // is still there; otherwise start from the first.
-                    let previous = self.chosen().map(|chosen| (chosen.name, chosen.ip));
-                    self.selected = previous
-                        .and_then(|(name, ip)| {
-                            found
-                                .iter()
-                                .position(|other| other.name == name && other.ip == ip)
-                        })
-                        .unwrap_or(0);
-                    self.adapters = Adapters::Found(found);
+        loop {
+            match self.events.try_recv() {
+                Ok(event) => self.apply(event),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker_lost();
+                    return;
                 }
-                Event::Adapters(listed, reason) => {
-                    self.adapters = Adapters::Unavailable(
-                        reason
-                            .map(str::to_owned)
-                            .or_else(|| listed.err())
-                            .unwrap_or_else(|| "No eligible adapter.".to_owned()),
+            }
+        }
+        // Supervisor threads may still hold a sender; the thread is the truth.
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.worker_lost();
+        }
+    }
+
+    /// The worker died (a panic): end every activity so nothing stays pinned
+    /// on it, and let the window close. Its helper, if any, was given its
+    /// eject while the worker unwound.
+    fn worker_lost(&mut self) {
+        if self.worker_gone {
+            return;
+        }
+        self.worker_gone = true;
+        self.share_ended(WORKER_GONE);
+        self.stop_listening(WORKER_GONE);
+        self.check_phase = check_view::Phase::Idle;
+        WORKER_GONE.clone_into(&mut self.check_note);
+        self.deck.phase = test_deck::Phase::Idle;
+        WORKER_GONE.clone_into(&mut self.deck.note);
+        if matches!(self.adapters, Adapters::Pending) {
+            self.adapters = Adapters::Unavailable(WORKER_GONE.to_owned());
+        }
+    }
+
+    /// Apply one event from the worker.
+    fn apply(&mut self, event: Event) {
+        match event {
+            Event::Adapters(Ok(found), _) if !found.is_empty() => {
+                // Keep the same adapter chosen across a refresh when it
+                // is still there; otherwise start from the first.
+                let previous = self.chosen().map(|chosen| (chosen.name, chosen.ip));
+                self.selected = previous
+                    .and_then(|(name, ip)| {
+                        found
+                            .iter()
+                            .position(|other| other.name == name && other.ip == ip)
+                    })
+                    .unwrap_or(0);
+                self.adapters = Adapters::Found(found);
+            }
+            Event::Adapters(listed, reason) => {
+                self.adapters = Adapters::Unavailable(
+                    reason
+                        .map(str::to_owned)
+                        .or_else(|| listed.err())
+                        .unwrap_or_else(|| "No eligible adapter.".to_owned()),
+                );
+            }
+            Event::Decks(rows) => {
+                self.decks = rows;
+                if self.phase == Phase::Scanning {
+                    self.phase = Phase::Idle;
+                    self.note = format!(
+                        "Scan finished: {} device(s) heard. Nothing was sent.",
+                        self.decks.len()
                     );
                 }
-                Event::Decks(rows) => {
-                    self.decks = rows;
-                    if self.phase == Phase::Scanning {
-                        self.phase = Phase::Idle;
-                        self.note = format!(
-                            "Scan finished: {} device(s) heard. Nothing was sent.",
-                            self.decks.len()
-                        );
-                    }
-                }
-                Event::Tile(tile) => {
-                    self.tiles.insert(tile.number, tile);
-                }
-                Event::Listen(status) => self.listen_status(status),
-                Event::Checked(result) => self.checked(result),
-                Event::FolderPicked(folder) if self.role == Some(Role::TestDeck) => {
-                    // Like Tk: choosing an export lists its tracks.
-                    if self.deck.folder_picked(folder) {
-                        self.deck_query(&Query::Tracks);
-                    }
-                }
-                Event::FolderPicked(folder) => {
-                    self.check_phase = check_view::Phase::Idle;
-                    if let Some(folder) = folder {
-                        self.check_root = Some(folder);
-                        self.report = None;
-                        "Ready to check.".clone_into(&mut self.check_note);
-                    }
-                }
-                Event::ReportFilePicked(path) => self.save_to(path),
-                Event::Share(event) => self.share_event(event),
-                Event::TestDeck(result) => self.deck.finished(&result),
             }
+            Event::Tile(tile) => {
+                self.tiles.insert(tile.number, tile);
+            }
+            Event::Listen(status) => self.listen_status(status),
+            Event::Checked(result) => self.checked(result),
+            Event::FolderPicked(folder) if self.role == Some(Role::TestDeck) => {
+                // Like Tk: choosing an export lists its tracks.
+                if self.deck.folder_picked(folder) {
+                    self.deck_query(&Query::Tracks);
+                }
+            }
+            Event::FolderPicked(folder) => {
+                self.check_phase = check_view::Phase::Idle;
+                if let Some(folder) = folder {
+                    self.check_root = Some(folder);
+                    self.report = None;
+                    "Ready to check.".clone_into(&mut self.check_note);
+                }
+            }
+            Event::ReportFilePicked(path) => self.save_to(path),
+            Event::Share(event) => self.share_event(event),
+            Event::TestDeck(result) => self.deck.finished(&result),
         }
     }
 
@@ -665,7 +708,15 @@ impl eframe::App for App {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        // A worker that dies sends nothing more: keep looking while a share
+        // or a close is pending, so the window never waits on it for ever.
+        if self.share_phase.active() || self.closing {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.role {
+            _ if self.worker_gone => {
+                ui.heading(WORKER_GONE);
+            }
             None => self.chooser(ui),
             Some(Role::Share) => self.share_screen(ui),
             Some(Role::TestDeck) => self.test_deck_screen(ui),
@@ -737,6 +788,28 @@ mod tests {
         assert_eq!(app.share_phase, share_view::Phase::Idle);
         assert_eq!(app.share_note, "Media ejected. Sharing is off.");
         assert!(app.close_requested());
+    }
+
+    #[test]
+    fn a_lost_worker_resets_every_phase_and_lets_the_window_close() {
+        let mut app = app();
+        app.share_status(ShareStatus::Starting);
+        assert!(!app.close_requested(), "the window waits for the share");
+        assert_eq!(app.share_phase, share_view::Phase::Stopping);
+        app.phase = Phase::Monitoring;
+        app.check_phase = check_view::Phase::Checking;
+        app.deck.phase = test_deck::Phase::Running;
+        // The worker thread died: its event channel is closed.
+        let (sender, closed) = std::sync::mpsc::channel();
+        drop(sender);
+        app.events = closed;
+        app.pump();
+        assert_eq!(app.share_phase, share_view::Phase::Idle);
+        assert_eq!(app.share_note, WORKER_GONE);
+        assert_eq!(app.phase, Phase::Idle);
+        assert_eq!(app.check_phase, check_view::Phase::Idle);
+        assert_eq!(app.deck.phase, test_deck::Phase::Idle);
+        assert!(app.close_requested(), "the window must be able to close");
     }
 
     #[test]

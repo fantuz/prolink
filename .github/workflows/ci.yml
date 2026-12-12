@@ -75,8 +75,21 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked
 
+      # The real-helper share test (prolink-desktop) runs the built `prolink`
+      # on a fixture export. Loopback is never a LINK interface, so it gets a
+      # dummy one with a link-local address, and port 111 (the portmapper a
+      # deck asks for) is opened to unprivileged processes on this runner.
+      - name: Prepare a test interface for the real-helper share test
+        run: |
+          sudo ip link add prolink0 type dummy
+          sudo ip addr add 169.254.77.1/16 dev prolink0
+          sudo ip link set prolink0 up
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
+
       - name: Tests
         run: cargo test --workspace --all-features --locked
+        env:
+          PROLINK_TEST_SERVE_INTERFACE: prolink0
 
       - name: Documentation
         run: cargo doc --workspace --no-deps --all-features --locked
