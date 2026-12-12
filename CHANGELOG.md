@@ -17,7 +17,8 @@ No wire change.
   published as CI artifacts only; the Tk app remains the released Desktop.
   Live deck tiles (tempo and beat-in-bar, listen-only), export check, share
   and Test Deck. Packages: Windows Setup (installs beside the Tk app), macOS
-  DMG (ad-hoc signed), Linux `.deb` and `.tar.gz`. See
+  DMG (ad-hoc signed), Linux `.deb` and `.tar.gz`
+  (Apple Silicon DMG on manual dispatch only). See
   [`docs/DESKTOP.md`](docs/DESKTOP.md).
 - `prolink::adapters` holds the adapter rules (permissive or strict wired)
   that the CLI and the native Desktop share; CLI behaviour is unchanged.

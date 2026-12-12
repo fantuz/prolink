@@ -35,7 +35,9 @@ listed. A configured IPv4 address needs to be on the decks' subnet. If adapters
 or addresses change, refresh rather than selecting another route automatically.
 
 To share, select a **disposable local classic export** in the USB tab, then
-open **Share export** and confirm the source folder and wired adapter. It checks
+open **Share export** and confirm the source folder and wired adapter. Tick
+**CDJ-3000 players numbered 5 or 6** if CDJ-3000s on the network use those
+player numbers, so the export announces the CDJ-3000 generation they expect. It checks
 for blocking classic-export findings first. It presents that export, including
 its playlists and media, to decks on the selected network. It is **not** an
 implementation of AlphaTheta's computer LINK Export and does not serve your
@@ -122,7 +124,10 @@ What it adds or changes compared with Tk:
   same time as listening. Closing the window mid-share keeps it open with
   "Stopping sharing; waiting for decks to eject..." for up to 30 seconds (Tk
   waits 8); the helper is ended only if it has not stopped by then. Helper
-  output is capped at 2 MiB on screen but always read.
+  output is capped at 2 MiB on screen but always read. Tick **CDJ-3000 players
+  numbered 5 or 6** when CDJ-3000s on the network use those player numbers: the
+  shared export then announces the CDJ-3000 generation they expect (the helper
+  gets `--generation 0x64`).
 - **Test Deck** is the same local loopback probe (first 500 rows, find,
   playlists, open / test load).
 
@@ -142,8 +147,7 @@ sits next to the Tk app instead of replacing it. Layout and CI checks:
   cannot open it and reports "egui_glow requires opengl 2.0+". CI works around
   this with a software renderer for its smoke test only; nothing is bundled.
   Use the Tk app there.
-- The live tiles are not
-  yet qualified on a real Windows rig; follow the
+- The live tiles are not yet qualified on a real Windows rig; follow the
   [deck qualification checklist](DECK-QUALIFICATION.md).
 - Not part of this preview: switching releases to the native app, taking over
   the Tk installer identity and removing the Tk app.
