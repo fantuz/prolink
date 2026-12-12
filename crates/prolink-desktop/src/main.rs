@@ -2,6 +2,10 @@
 
 //! Prolink Desktop: the native application for the Pro DJ Link tools.
 
+// A release build on Windows is a GUI program: no console window opens with
+// it. Debug builds keep the console for development output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod check;
 mod listen;
@@ -12,10 +16,18 @@ mod views;
 mod worker;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Parser;
 
 use crate::app::{App, Role, title};
+use crate::text::{LABEL_LIMIT, clean};
+
+/// Set (to anything) to skip the window-failure dialog, for unattended runs.
+const NO_DIALOG: &str = "PROLINK_DESKTOP_NO_DIALOG";
+
+/// The title of the dialog shown when the window cannot open.
+const FAILURE_TITLE: &str = "Prolink Desktop cannot open its window";
 
 /// Command line of the desktop application.
 #[derive(Debug, Parser)]
@@ -55,7 +67,38 @@ impl eframe::App for SmokeExit {
     }
 }
 
-fn main() -> eframe::Result {
+/// What the window-failure dialog says. A missing OpenGL 2.0 (a PC or VM
+/// without a GPU driver offers only Microsoft's OpenGL 1.1) is named as such.
+fn failure_text(detail: &str) -> String {
+    let cause = if detail.to_ascii_lowercase().contains("opengl") {
+        "This computer's graphics driver does not provide OpenGL 2.0 or newer, \
+         which Prolink Desktop needs"
+    } else {
+        "The window could not be created"
+    };
+    format!(
+        "{cause} (details: {detail}). Update the graphics driver, or use the \
+         Prolink Desktop (Tk) app on this computer."
+    )
+}
+
+/// Tell the user why there is no window: a GUI program has no console to
+/// print to. Skipped for `--smoke-exit` and with [`NO_DIALOG`] set, so an
+/// unattended run never hangs on a modal dialog.
+fn report_failure(detail: &str, smoke_exit: bool) {
+    eprintln!("prolink-desktop: cannot open the window: {detail}");
+    if smoke_exit || std::env::var_os(NO_DIALOG).is_some() {
+        return;
+    }
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(FAILURE_TITLE)
+        .set_description(failure_text(detail))
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+fn main() -> ExitCode {
     let args = Args::parse();
     let smoke_exit = args.smoke_exit;
     let options = eframe::NativeOptions {
@@ -64,7 +107,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([520.0, 360.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let opened = eframe::run_native(
         &title(),
         options,
         Box::new(move |cc| {
@@ -78,7 +121,14 @@ fn main() -> eframe::Result {
                 Ok(Box::new(app))
             }
         }),
-    )
+    );
+    match opened {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report_failure(&clean(&error.to_string(), LABEL_LIMIT), smoke_exit);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -102,5 +152,24 @@ mod tests {
         assert_eq!(share.role, Some(Role::Share));
         let deck = Args::try_parse_from(["prolink-desktop", "--role", "test-deck"]).unwrap();
         assert_eq!(deck.role, Some(Role::TestDeck));
+    }
+
+    #[test]
+    fn the_failure_dialog_names_a_missing_opengl() {
+        let text = failure_text("egui_glow requires opengl 2.0+.");
+        assert!(
+            text.starts_with("This computer's graphics driver does not provide OpenGL 2.0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("(details: egui_glow requires opengl 2.0+.)"),
+            "{text}"
+        );
+        assert!(text.ends_with("use the Prolink Desktop (Tk) app on this computer."));
+        let other = failure_text("no display");
+        assert!(
+            other.starts_with("The window could not be created"),
+            "{other}"
+        );
     }
 }

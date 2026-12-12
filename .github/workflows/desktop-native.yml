@@ -45,6 +45,8 @@ jobs:
           - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
     env:
       CARGO_TERM_COLOR: always
+      # A window that cannot open must fail the job, never wait on a dialog.
+      PROLINK_DESKTOP_NO_DIALOG: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +66,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.97.1
+          components: clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -197,3 +200,16 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+
+      # The desktop's own tests and lints on the platforms the CI workflow
+      # does not test: supervision through a fake helper (stdin EOF, eject,
+      # CREATE_NO_WINDOW, the kill after the grace), listening and the worker.
+      # Debug profile on the host target, so this is a second compile (no
+      # crt-static RUSTFLAGS, which would not save it); the cost is accepted.
+      - name: Clippy and tests (prolink-desktop)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          cargo clippy --locked -p prolink-desktop --all-targets -- -D warnings
+          cargo test --locked -p prolink-desktop
+

@@ -121,7 +121,9 @@ What it adds or changes compared with Tk:
 - **Share export** runs the bundled `prolink serve --stop-on-stdin-eof` as a
   supervised child after a preflight: a wired adapter, no blocking doctor
   finding, and a helper whose version equals the app's. It cannot run at the
-  same time as listening. Closing the window mid-share keeps it open with
+  same time as listening. Stop (or closing the window) while the preflight
+  runs cancels the share before the helper starts. Closing the window
+  mid-share keeps it open with
   "Stopping sharing; waiting for decks to eject..." for up to 30 seconds (Tk
   waits 8); the helper is ended only if it has not stopped by then. Helper
   output is capped at 2 MiB on screen but always read. Tick **CDJ-3000 players
@@ -144,9 +146,14 @@ sits next to the Tk app instead of replacing it. Layout and CI checks:
 
 - The window needs OpenGL 2.0 or newer. A Windows PC or VM with no GPU driver
   (some remote sessions and GPU-less VMs offer only Microsoft's OpenGL 1.1)
-  cannot open it and reports "egui_glow requires opengl 2.0+". CI works around
-  this with a software renderer for its smoke test only; nothing is bundled.
-  Use the Tk app there.
+  cannot open it: a "Prolink Desktop cannot open its window" dialog says the
+  graphics driver does not provide OpenGL 2.0 (details: "egui_glow requires
+  opengl 2.0+") and suggests updating the driver or using the Tk app; the app
+  then exits with an error. CI works around this with a software renderer for
+  its smoke test only; nothing is bundled.
+- On Windows the release build is a GUI program: it opens no console window,
+  so `--version` prints only when its output is redirected or piped (for
+  example `prolink-desktop --version | more`).
 - The live tiles are not yet qualified on a real Windows rig; follow the
   [deck qualification checklist](DECK-QUALIFICATION.md).
 - Not part of this preview: switching releases to the native app, taking over

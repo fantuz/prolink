@@ -92,13 +92,19 @@ The Tk desktop and its installers are unchanged. Windows binaries use the
 static CRT, set by `RUSTFLAGS` in this workflow only. Smoke tests: `--version`,
 a headless window launch (`--smoke-exit`, a hidden flag that closes the window
 after one frame; Xvfb and Mesa on Linux), `dpkg-deb` content checks, DMG mount
-and signature checks, and a Windows install, upgrade and uninstall.
+and signature checks, and a Windows install, upgrade and uninstall. The
+Windows and macOS legs also run `cargo clippy` and `cargo test` for
+`prolink-desktop` (the CI workflow tests it on Linux only), including the
+helper supervision tests, which re-run the test binary as a fake helper so
+they work without a shell. `PROLINK_DESKTOP_NO_DIALOG` keeps a failed window
+from waiting on its error dialog.
 
 Windows runners have no GPU, so the window smoke there uses Mesa's software
 `opengl32.dll` (mmozeiko/build-mesa, pinned by version and SHA-256), copied in
 CI only and never packaged. Without a GPU driver, a real PC or VM that offers
-only Microsoft's OpenGL 1.1 renderer cannot open the window (`egui_glow
-requires opengl 2.0+`).
+only Microsoft's OpenGL 1.1 renderer cannot open the window: the app shows a
+"Prolink Desktop cannot open its window" dialog naming OpenGL 2.0 (`egui_glow
+requires opengl 2.0+` in its details) and exits with an error.
 
 The preview Windows Setup has its own identity so it installs next to the Tk
 app instead of over it: `%LOCALAPPDATA%\Programs\Prolink Desktop Preview`,
