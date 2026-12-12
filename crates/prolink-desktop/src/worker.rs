@@ -186,7 +186,7 @@ mod tests {
             stop: CancellationToken::new(),
             task,
         });
-        retire(&mut listener, &note);
+        retire(&mut listener, note);
         assert!(listener.is_none());
         assert!(sent.lock().unwrap().is_empty(), "spurious Stopped");
         // A live session is cancelled and reported.
@@ -195,7 +195,7 @@ mod tests {
             stop: CancellationToken::new(),
             task,
         });
-        retire(&mut listener, &note);
+        retire(&mut listener, note);
         assert!(matches!(
             sent.lock().unwrap().as_slice(),
             [Event::Listen(ListenStatus::Stopped)]
