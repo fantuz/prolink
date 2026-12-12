@@ -13,7 +13,7 @@ use clap::Args as ClapArgs;
 use prolink_rekordbox::{Library, Pdb, pdb::PlaylistEntryRow};
 use serde::Serialize;
 
-use crate::offline::BoxedError;
+use crate::BoxedError;
 
 const CLASSIC: &str = "PIONEER/rekordbox/export.pdb";
 const ONE_LIBRARY: &str = "PIONEER/rekordbox/exportLibrary.db";
@@ -22,8 +22,9 @@ const ANALYSIS_BYTES: u64 = 16 * 1024 * 1024;
 const ANALYSIS_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_FINDINGS: usize = 500;
 
+/// Arguments of the `doctor` command.
 #[derive(Debug, ClapArgs)]
-pub(crate) struct Args {
+pub struct Args {
     /// The mounted or copied USB root (the directory containing PIONEER).
     root: PathBuf,
     /// Emit a versioned machine-readable report; do not emit text on stdout.
@@ -89,9 +90,10 @@ struct Counts {
 }
 
 // Keep these independent status flags as stable JSON fields for CLI consumers.
+/// The versioned health report; serialised as the `doctor --json` output.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Serialize)]
-struct Report {
+pub struct Report {
     schema_version: u8,
     format: Format,
     classic_inspected: bool,
@@ -292,7 +294,9 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, FileIssue> {
     Ok(bytes)
 }
 
-fn check(root: &Path, check_analysis: bool) -> Report {
+/// Inspect a USB-style export root without modifying it.
+#[must_use]
+pub fn check(root: &Path, check_analysis: bool) -> Report {
     let mut report = Report::new(check_analysis);
     if !supported_root(root)
         || !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
@@ -757,7 +761,11 @@ fn valid_analysis_framing(bytes: &[u8]) -> bool {
     true
 }
 
-pub(crate) fn run(args: &Args) -> Result<(), BoxedError> {
+/// Run `doctor`: print the report and fail when it holds a blocking finding.
+///
+/// # Errors
+/// Writing the report fails, or the export check did not pass.
+pub fn run(args: &Args) -> Result<(), BoxedError> {
     let report = check(&args.root, args.check_analysis);
     let mut out = io::stdout().lock();
     if args.json {

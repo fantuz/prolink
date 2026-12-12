@@ -14,6 +14,10 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[lib]
+name = "prolink_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "prolink"
 path = "src/main.rs"

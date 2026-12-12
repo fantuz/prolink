@@ -31,12 +31,11 @@ use prolink::{
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
-mod doctor;
 mod offline;
 mod osc;
-mod test_deck;
 
 use offline::{BoxedError, list_tracks, print_phrases, summarise_capture, truncate};
+use prolink_cli::share_lines;
 
 /// Browse and serve Pioneer Pro DJ Link media.
 #[derive(Debug, Parser)]
@@ -248,10 +247,10 @@ enum Command {
     Serve(ServeArgs),
 
     /// Test a classic USB export with a simulated deck over loopback only.
-    TestDeck(test_deck::Args),
+    TestDeck(prolink_cli::test_deck::Args),
 
     /// Inspect a local USB export without modifying it.
-    Doctor(doctor::Args),
+    Doctor(prolink_cli::doctor::Args),
 
     /// Read a rekordbox `export.pdb` and list what is on it.
     Tracks {
@@ -516,8 +515,8 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             .await
         }
         Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
-        Command::TestDeck(args) => test_deck::run(args).await,
-        Command::Doctor(args) => doctor::run(&args),
+        Command::TestDeck(args) => prolink_cli::test_deck::run(args).await,
+        Command::Doctor(args) => prolink_cli::doctor::run(&args),
         Command::Tracks {
             file,
             playlists,
@@ -837,7 +836,7 @@ async fn serve(
         server.dbserver_port(),
     );
     if server.is_discoverable() {
-        println!("press LINK on a CDJ; we should be listed as a source");
+        println!("{}", share_lines::READY);
     } else if portmap_port == 111 {
         // Recordbox uses the readiness line above. Do not report ready, or
         // leave a half-started source on the LAN, when the browse port is busy.
@@ -878,13 +877,9 @@ async fn serve(
 fn share_stop_line(outcome: ShutdownOutcome) -> String {
     match outcome {
         ShutdownOutcome::NoMounts | ShutdownOutcome::MountsReleased => {
-            "media ejected; stopped".to_owned()
+            share_lines::EJECTED.to_owned()
         }
-        ShutdownOutcome::MountTimeout { remaining } => {
-            format!(
-                "sharing stopped; waiting for deck eject timed out (pending mounts: {remaining})"
-            )
-        }
+        ShutdownOutcome::MountTimeout { remaining } => share_lines::eject_timeout_line(remaining),
     }
 }
 

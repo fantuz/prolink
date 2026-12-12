@@ -323,3 +323,31 @@ fn doctor_reads_an_encrypted_onelibrary_read_only() -> Result<(), Box<dyn std::e
     );
     Ok(())
 }
+
+#[test]
+fn library_check_matches_the_cli_json() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = UsbFixture::create("library parity")?;
+    let catalog =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/export.pdb");
+    // The release source archive omits the upstream hardware fixture; the
+    // parity still holds for the empty export, which reports its findings.
+    if catalog.exists() {
+        std::fs::copy(&catalog, fixture.0.join("PIONEER/rekordbox/export.pdb"))?;
+    }
+    for check_analysis in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_prolink-offline"));
+        command.args(["doctor", "--json"]);
+        if check_analysis {
+            command.arg("--check-analysis");
+        }
+        let output = command.arg("--").arg(&fixture.0).output()?;
+        let cli: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let library = serde_json::to_value(prolink_cli::doctor::check(&fixture.0, check_analysis))?;
+        assert_eq!(library, cli, "check_analysis={check_analysis}");
+        assert!(
+            library.get("schema_version").is_some(),
+            "the report is the unwrapped object"
+        );
+    }
+    Ok(())
+}
