@@ -411,8 +411,17 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
             Command::Shutdown => break,
         }
     }
-    // Shutdown, or the UI is gone.
-    if let Some(running) = listener.take() {
+    wind_down(listener, sharing, runtime);
+}
+
+/// After Shutdown, or when the UI is gone: stop the listener, then the share,
+/// then the runtime.
+fn wind_down(
+    listener: Option<Listener>,
+    sharing: Option<Session>,
+    runtime: tokio::runtime::Runtime,
+) {
+    if let Some(running) = listener {
         running.stop.cancel();
     }
     // Before the runtime, and not bound by its short timeout: a session still
@@ -420,7 +429,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
     // supervisor is dropped, which closes its stdin and waits for its eject
     // (up to `STOP_GRACE`; the helper is ended only after that). Its statuses
     // still go out while it waits.
-    if let Some(session) = sharing.take() {
+    if let Some(session) = sharing {
         session.finish();
     }
     runtime.shutdown_timeout(SHUTDOWN_GRACE);
@@ -481,7 +490,7 @@ mod tests {
     }
 
     /// An [`Emit`] that collects, and the collection.
-    fn collector() -> (Emit, mpsc::Receiver<Event>) {
+    fn collector() -> (Emit, Receiver<Event>) {
         let (sender, receiver) = mpsc::channel();
         let sender = Mutex::new(sender);
         let emit: Emit = Arc::new(move |event| {
@@ -502,7 +511,7 @@ mod tests {
     }
 
     /// The reasons of every `Failed` share status, refusing any other event.
-    fn failures(events: &mpsc::Receiver<Event>) -> Vec<String> {
+    fn failures(events: &Receiver<Event>) -> Vec<String> {
         events
             .try_iter()
             .map(|event| match event {

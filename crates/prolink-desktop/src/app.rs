@@ -76,6 +76,9 @@ const WORKER_GONE: &str = "The background worker stopped unexpectedly; restart P
 
 /// The running application.
 #[derive(Debug)]
+// Independent settings and flags (analysis, CDJ-3000, closing, worker gone),
+// not a state machine in disguise.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct App {
     /// `None` shows the role chooser.
     role: Option<Role>,
