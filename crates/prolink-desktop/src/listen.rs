@@ -390,6 +390,7 @@ mod tests {
         assert!(!adapter_unchanged(&current, &[]));
     }
 
+    #[allow(clippy::unnecessary_wraps, reason = "must match the `list` signature")]
     fn moved_adapters() -> Result<Vec<Interface>> {
         let mut moved = loopback();
         moved.ip = Ipv4Addr::new(169, 254, 9, 9);
