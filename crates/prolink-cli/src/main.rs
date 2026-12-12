@@ -659,13 +659,6 @@ async fn browse(
         }) {
             return Err("That player did not announce on the selected adapter. Run devices and recheck the address. Nothing was announced.".into());
         }
-        if generation != 0x64
-            && online
-                .iter()
-                .any(|peer| peer.generation == 0x64 && peer.number.get() > 4)
-        {
-            return Err("A newer player is using number 5 or 6. Retry on the dedicated link with --generation 0x64. Nothing was announced.".into());
-        }
     }
 
     let cdj = VirtualCdj::observe(

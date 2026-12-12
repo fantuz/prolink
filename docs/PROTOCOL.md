@@ -145,7 +145,8 @@ deck saying `0x02`, and the deck it answers says `0x01` from then on.
   documented, and not the peer count. A deck holding `0x02` keeps it as peers
   join (F9), but it is **not latched**: it is a role the decks settle, below.
 - **Byte `0x35` is `00`** on nexus hardware, not `01` (C3). `0x64` is required
-  for CDJ-3000 coexistence.
+  for CDJ-3000 coexistence: a virtual CDJ switches to it on its own when it
+  sees a CDJ-3000 (generation `0x64`) holding player 5 or 6 before claiming.
 - Byte `0x30` of CLAIM_IP is a **CDJ/mixer role**, not a constant: a
   DJM-2000nexus sends `02`, a CDJ `01` (C1).
 - The device name is 20 bytes, NUL-padded, and `CDJ-2000nexus` is the exact

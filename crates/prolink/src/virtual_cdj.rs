@@ -520,11 +520,24 @@ impl VirtualCdj {
             "starting virtual CDJ"
         );
 
+        let mut config = config;
         let (phase, _) = watch::channel(Phase::Watching);
         let (number, answered) = match config.numbering {
-            Numbering::Observer(number) => (number, false),
+            Numbering::Observer(number) => {
+                config.generation = coexisting_generation(config.generation, &discovery.online());
+                (number, false)
+            }
             Numbering::Claim { preferred } => {
-                match claim(discovery, &config, &interface, preferred, was_first, &phase).await {
+                match claim(
+                    discovery,
+                    &mut config,
+                    &interface,
+                    preferred,
+                    was_first,
+                    &phase,
+                )
+                .await
+                {
                     Ok(claimed) => claimed,
                     Err(error) => {
                         let _ = phase.send(Phase::Failed);
@@ -1593,7 +1606,7 @@ fn play_state_for(playback: &Playback) -> crate::monitor::PlayState {
 /// first-on-network role, which we then leave to it.
 async fn claim(
     discovery: &Discovery,
-    config: &VirtualCdjConfig,
+    config: &mut VirtualCdjConfig,
     interface: &crate::Interface,
     preferred: Option<BrowsableDeviceNumber>,
     was_first: bool,
@@ -1602,6 +1615,7 @@ async fn claim(
     debug!(?preferred, "watching before claiming");
     let _ = phase.send(Phase::Watching);
     tokio::time::sleep(PRESCAN).await;
+    config.generation = coexisting_generation(config.generation, &discovery.online());
 
     let seen = discovery.numbers_seen();
     let mut candidates: Vec<BrowsableDeviceNumber> = preferred
@@ -1789,6 +1803,29 @@ fn contested(
     }
 }
 
+/// Keep-alive byte `0x35` of a CDJ-3000.
+const CDJ3000_GENERATION: u8 = 0x64;
+
+/// The generation byte to announce, given who is already on the network.
+///
+/// A CDJ-3000 set to player 5 or 6 can keep knocking itself off the network
+/// while a peer announces any generation but `0x64` (see
+/// [`VirtualCdjConfig::generation`]). That used to be guarded only by the CLI,
+/// and only on Windows; here every host goes through it, Mixxx included.
+fn coexisting_generation(configured: u8, online: &[crate::device::Device]) -> u8 {
+    let upper_cdj3000 = online
+        .iter()
+        .any(|peer| peer.generation == CDJ3000_GENERATION && peer.number.get() > 4);
+    if upper_cdj3000 && configured != CDJ3000_GENERATION {
+        info!(
+            configured,
+            "a CDJ-3000 holds player 5 or 6; announcing generation 0x64 to coexist with it"
+        );
+        return CDJ3000_GENERATION;
+    }
+    configured
+}
+
 /// Whether a rival at `ip` keeps a number we are both claiming. An address of
 /// nothing outranks nobody: it is not a device anyone could unicast to.
 fn outranks(ip: Ipv4Addr, interface: &crate::Interface) -> bool {
@@ -1877,6 +1914,43 @@ impl Drop for PeerAddresses {
 
 #[cfg(test)]
 mod tests {
+    fn peer(number: u8, generation: u8) -> crate::device::Device {
+        let now = std::time::Instant::now();
+        crate::device::Device {
+            mac: prolink_proto::MacAddress([2, 0, 0, 0, 0, number]),
+            ip: std::net::Ipv4Addr::new(169, 254, 0, number),
+            name: prolink_proto::DeviceName::new("CDJ-3000"),
+            number: prolink_proto::DeviceNumber::new(number).expect("a device number"),
+            kind: prolink_proto::DeviceKind::CDJ,
+            peer_count: 2,
+            generation,
+            first_seen: now,
+            last_seen: now,
+            keep_alives: 1,
+            offline: false,
+        }
+    }
+
+    #[test]
+    fn a_cdj3000_on_five_or_six_makes_us_announce_its_generation() {
+        use super::{CDJ3000_GENERATION, coexisting_generation};
+        assert_eq!(coexisting_generation(0x00, &[]), 0x00);
+        assert_eq!(
+            coexisting_generation(0x00, &[peer(2, CDJ3000_GENERATION)]),
+            0x00,
+            "players 1 to 4 do not need it"
+        );
+        assert_eq!(
+            coexisting_generation(0x00, &[peer(2, 0x00), peer(5, CDJ3000_GENERATION)]),
+            CDJ3000_GENERATION
+        );
+        assert_eq!(
+            coexisting_generation(0x20, &[peer(6, CDJ3000_GENERATION)]),
+            CDJ3000_GENERATION,
+            "whatever was configured"
+        );
+    }
+
     /// Every status packet in a capture, fed through [`observe_loaded`] the way
     /// the live socket feeds it.
     ///
