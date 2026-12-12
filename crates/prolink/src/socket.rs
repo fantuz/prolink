@@ -238,10 +238,12 @@ pub(crate) fn listen(
 /// index through `IP_BOUND_IF`. `socket2` exposes both, and which one is
 /// available is a compile-time fact, so this is a `cfg` rather than a runtime
 /// probe.
-fn pin_to_interface(socket: &Socket, interface: &Interface, _datagram: bool) -> Result<()> {
+fn pin_to_interface(socket: &Socket, interface: &Interface, datagram: bool) -> Result<()> {
+    #[cfg(not(windows))]
+    let _ = datagram;
     #[cfg(windows)]
     {
-        if _datagram {
+        if datagram {
             prolink_win_net::restrict_udp(socket, interface.index)
         } else {
             prolink_win_net::restrict_outgoing(socket, interface.index)
