@@ -71,12 +71,20 @@ function Invoke-Setup([string] $Exe, [string[]] $SetupArgs) {
     if ($p.ExitCode -ne 0) { throw "$Exe $SetupArgs exited $($p.ExitCode)" }
 }
 
+# prolink-desktop.exe is a GUI-subsystem program: PowerShell neither waits for
+# it nor captures its output with `& exe`, so redirect stdout to a file.
+function Get-GuiOutput([string] $Exe, [string[]] $Arguments) {
+    $out = Join-Path $stage "gui-output.txt"
+    $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out
+    if ($p.ExitCode -ne 0) { throw "$Exe $Arguments exited $($p.ExitCode)" }
+    return (Get-Content -LiteralPath $out -Raw).Trim()
+}
 # Silent install; installed binaries run; the window opens and closes itself.
 Invoke-Setup $setup @('/S')
 foreach ($f in 'prolink-desktop.exe', 'prolink.exe', 'LICENSE', 'Uninstall.exe') {
     if (-not (Test-Path -LiteralPath (Join-Path $install $f))) { throw "Missing after install: $f" }
 }
-$ver = (& "$install\prolink-desktop.exe" --version).Trim()
+$ver = Get-GuiOutput "$install\prolink-desktop.exe" @("--version")
 if ($ver -ne "prolink-desktop $Version") { throw "Unexpected desktop version: $ver" }
 $helper = (& "$install\prolink.exe" --version).Trim()
 if ($helper -ne "prolink $Version") { throw "Unexpected helper version: $helper" }
