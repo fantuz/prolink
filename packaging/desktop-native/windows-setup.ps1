@@ -64,9 +64,13 @@ if ($ver -ne "prolink-desktop $Version") { throw "Unexpected desktop version: $v
 $helper = (& "$install\prolink.exe" --version).Trim()
 if ($helper -ne "prolink $Version") { throw "Unexpected helper version: $helper" }
 if (-not $SkipWindowSmoke) {
-    $p = Start-Process -FilePath "$install\prolink-desktop.exe" -ArgumentList '--role', 'test-deck', '--smoke-exit' -PassThru
-    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'prolink-desktop --smoke-exit did not exit within 60 s' }
-    if ($p.ExitCode -ne 0) { throw "prolink-desktop --smoke-exit exited $($p.ExitCode)" }
+    $err = Join-Path $stage "smoke.err"
+    $p = Start-Process -FilePath "$install\prolink-desktop.exe" -ArgumentList "--role", "test-deck", "--smoke-exit" -PassThru -RedirectStandardError $err
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "prolink-desktop --smoke-exit did not exit within 60 s" }
+    if ($p.ExitCode -ne 0) {
+        Get-Content -LiteralPath $err -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "stderr: $_" }
+        throw "prolink-desktop --smoke-exit exited $($p.ExitCode)"
+    }
 }
 
 # Upgrade: installing again over the existing install succeeds.

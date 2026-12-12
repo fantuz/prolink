@@ -57,7 +57,8 @@ jobs:
           # xvfb + Mesa's software rasteriser give the glow (OpenGL) window a context.
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev \
-            xvfb xauth libgl1-mesa-dri libegl1 desktop-file-utils
+            xvfb xauth libgl1-mesa-dri libegl1 desktop-file-utils \
+            libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-egl1 libx11-xcb1
 
       - name: Install the pinned toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
