@@ -50,9 +50,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
 } finally { Pop-Location }
 
-$install = Join-Path $env:LOCALAPPDATA 'Programs\Prolink Desktop'
-$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktop'
+$install = Join-Path $env:LOCALAPPDATA 'Programs\Prolink Desktop Preview'
+$tkInstall = Join-Path $env:LOCALAPPDATA 'Programs\Prolink Desktop'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Prolink Desktop (preview)\Prolink Desktop (preview).lnk'
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktopPreview'
+$tkKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktop'
 if (Test-Path -LiteralPath $install) { throw "Refusing to test over an existing install: $install" }
+if ((Test-Path -LiteralPath $tkInstall) -or (Test-Path -LiteralPath $tkKey)) { throw "Refusing to test beside an existing Tk install" }
+
+# Coexistence: a Tk-shaped install (same dir and key the Tk Setup uses) must survive
+# the preview's install, upgrade and uninstall untouched.
+New-Item -ItemType Directory -Path $tkInstall | Out-Null
+Set-Content -LiteralPath "$tkInstall\ProlinkDesktop.exe" -Value "fake tk payload"
+New-Item -Path $tkKey -Force | Out-Null
+Set-ItemProperty -Path $tkKey -Name DisplayName -Value "Prolink Desktop"
+Set-ItemProperty -Path $tkKey -Name DisplayVersion -Value "0.0.0-tk"
 
 function Invoke-Setup([string] $Exe, [string[]] $SetupArgs) {
     $p = Start-Process -FilePath $Exe -ArgumentList $SetupArgs -Wait -PassThru
@@ -90,15 +102,23 @@ if (-not $SkipWindowSmoke) {
 }
 
 # Upgrade: installing again over the existing install succeeds.
-Invoke-Setup $setup @('/S')
-if (-not (Test-Path -LiteralPath "$install\prolink-desktop.exe")) { throw 'Upgrade lost the application' }
+Invoke-Setup $setup @("/S")
+if (-not (Test-Path -LiteralPath "$install\prolink-desktop.exe")) { throw "Upgrade lost the application" }
+if ((Get-ItemPropertyValue -Path $uninstallKey -Name DisplayVersion) -ne $Version) { throw "DisplayVersion after upgrade is not $Version" }
+if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start Menu shortcut missing after install" }
 
 # Uninstall: the install directory is gone (the uninstaller copies itself, so wait).
 Invoke-Setup "$install\Uninstall.exe" @('/S')
 $deadline = (Get-Date).AddSeconds(60)
 while ((Test-Path -LiteralPath $install) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
 if (Test-Path -LiteralPath $install) { throw "Install directory still exists: $install" }
-if (Test-Path -LiteralPath $uninstallKey) { throw 'Uninstall registry key still exists' }
+if (Test-Path -LiteralPath $uninstallKey) { throw "Uninstall registry key still exists" }
+if (Test-Path -LiteralPath $shortcut) { throw "Start Menu shortcut still exists" }
+if (Test-Path -LiteralPath (Split-Path $shortcut)) { throw "Start Menu folder still exists" }
+if (-not (Test-Path -LiteralPath "$tkInstall\ProlinkDesktop.exe")) { throw "Preview uninstall removed the Tk install" }
+if ((Get-ItemPropertyValue -Path $tkKey -Name DisplayVersion) -ne "0.0.0-tk") { throw "Preview changed the Tk uninstall key" }
+Remove-Item -Recurse -Force $tkInstall
+Remove-Item -Force -Path $tkKey
 
 Remove-Item -Recurse -Force $stage
 Write-Host "Setup built and exercised: $setup"

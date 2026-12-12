@@ -99,3 +99,13 @@ Windows runners have no GPU, so the window smoke there uses Mesa's software
 CI only and never packaged. Without a GPU driver, a real PC or VM that offers
 only Microsoft's OpenGL 1.1 renderer cannot open the window (`egui_glow
 requires opengl 2.0+`).
+
+The preview Windows Setup has its own identity so it installs next to the Tk
+app instead of over it: `%LOCALAPPDATA%\Programs\Prolink Desktop Preview`,
+uninstall key `fantuz.ProlinkDesktopPreview`, and a "Prolink Desktop (preview)"
+Start Menu entry and Add/Remove Programs name. CI proves coexistence: it
+creates a Tk-shaped install directory and uninstall key, installs, upgrades and
+uninstalls the preview, and checks the Tk entries are untouched. The follow-up
+that replaces the Tk app (PR2) will take over the shared identity
+(`Prolink Desktop`, `fantuz.ProlinkDesktop`) and remove the Tk payload on
+upgrade.

@@ -1,7 +1,9 @@
 ; SPDX-License-Identifier: GPL-3.0-only
 ; Native Prolink Desktop (PR1, alongside the Tk app). Adapted from
 ; packaging/desktop/prolink.nsi with the payload fixed to prolink-desktop.exe,
-; prolink.exe and LICENSE; same install dir, uninstall key and reparse checks.
+; prolink.exe and LICENSE and the same reparse checks, but a DISTINCT identity
+; (dir, uninstall key, Start Menu entry) so it coexists with the Tk install.
+; PR2 takes over the shared identity.
 ; Build: makensis /NOCD /DAPP_VERSION=x.y.z /DNATIVE_ARCH=34404|43620 /DOUT_FILE=name.exe
 Unicode true
 ManifestDPIAware true
@@ -9,18 +11,18 @@ RequestExecutionLevel user
 SetCompressor /FINAL lzma
 SetCompressorDictSize 16
 
-Name "Prolink Desktop"
-Caption "Prolink Desktop ${APP_VERSION} Setup"
+Name "Prolink Desktop (preview)"
+Caption "Prolink Desktop (preview) ${APP_VERSION} Setup"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\Prolink Desktop"
+InstallDir "$LOCALAPPDATA\Programs\Prolink Desktop Preview"
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "LegalCopyright" "Copyright Prolink contributors"
-VIAddVersionKey "ProductName" "Prolink Desktop"
-VIAddVersionKey "FileDescription" "Prolink Desktop per-user setup"
+VIAddVersionKey "ProductName" "Prolink Desktop (preview)"
+VIAddVersionKey "FileDescription" "Prolink Desktop preview per-user setup"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktop"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktopPreview"
 !include "LogicLib.nsh"
 LicenseData "payload\LICENSE"
 Page license
@@ -60,8 +62,8 @@ UninstPage instfiles
   !insertmacro RejectReparse "$LOCALAPPDATA\Programs"
   !insertmacro RejectReparse "$INSTDIR"
   !insertmacro RejectReparse "$INSTDIR\Uninstall.exe"
-  !insertmacro RejectReparse "$SMPROGRAMS\Prolink Desktop"
-  !insertmacro RejectReparse "$SMPROGRAMS\Prolink Desktop\Prolink Desktop.lnk"
+  !insertmacro RejectReparse "$SMPROGRAMS\Prolink Desktop (preview)"
+  !insertmacro RejectReparse "$SMPROGRAMS\Prolink Desktop (preview)\Prolink Desktop (preview).lnk"
   !insertmacro RejectReparse "$INSTDIR\prolink-desktop.exe"
   !insertmacro RejectReparse "$INSTDIR\prolink.exe"
   !insertmacro RejectReparse "$INSTDIR\LICENSE"
@@ -71,7 +73,7 @@ Function .onInit
   SetShellVarContext current
   ; Intentionally discard NSIS's /D option. This package installs only here,
   ; so install/uninstall cannot be pointed at a library or unrelated program.
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Prolink Desktop"
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Prolink Desktop Preview"
   ; Use the same stack/pointer convention as NSIS Include/x64.nsh.
   ; GetNativeSystemInfo can describe emulation instead of native ARM64.
   ; The native USHORT is written into zero-initialized 32-bit storage.
@@ -95,13 +97,13 @@ FunctionEnd
 
 Function un.onInit
   SetShellVarContext current
-  StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\Prolink Desktop" locationOk
+  StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\Prolink Desktop Preview" locationOk
   !insertmacro FailSetup 24 "The Prolink Desktop uninstaller is outside the expected per-user location."
 locationOk:
   !insertmacro CheckOwnedPaths
 FunctionEnd
 
-Section "Prolink Desktop"
+Section "Prolink Desktop (preview)"
   SetOverwrite on
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -111,9 +113,9 @@ Section "Prolink Desktop"
   IfErrors installError
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateDirectory "$SMPROGRAMS\Prolink Desktop"
-  CreateShortCut "$SMPROGRAMS\Prolink Desktop\Prolink Desktop.lnk" "$INSTDIR\prolink-desktop.exe"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Prolink Desktop"
+  CreateDirectory "$SMPROGRAMS\Prolink Desktop (preview)"
+  CreateShortCut "$SMPROGRAMS\Prolink Desktop (preview)\Prolink Desktop (preview).lnk" "$INSTDIR\prolink-desktop.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Prolink Desktop (preview)"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Prolink contributors"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "https://github.com/fantuz/prolink"
@@ -137,8 +139,8 @@ Section "Uninstall"
   Delete "$INSTDIR\prolink.exe"
   Delete "$INSTDIR\LICENSE"
   IfErrors uninstallError
-  Delete "$SMPROGRAMS\Prolink Desktop\Prolink Desktop.lnk"
-  RMDir "$SMPROGRAMS\Prolink Desktop"
+  Delete "$SMPROGRAMS\Prolink Desktop (preview)\Prolink Desktop (preview).lnk"
+  RMDir "$SMPROGRAMS\Prolink Desktop (preview)"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

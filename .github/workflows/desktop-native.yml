@@ -129,8 +129,12 @@ jobs:
           [ "$(prolink --version)" = "prolink $VERSION" ]
           env -u WAYLAND_DISPLAY xvfb-run -a timeout 60 prolink-desktop --role test-deck --smoke-exit
           sudo apt-get purge -y prolink-desktop
-          ! command -v prolink-desktop
-          test ! -e /usr/share/applications/io.github.fantuz.ProlinkDesktop.desktop
+          # Explicit checks: a negated command is exempt from errexit.
+          for cmd in prolink-desktop prolink; do
+            if command -v "$cmd" >/dev/null 2>&1; then echo "$cmd still installed" >&2; exit 1; fi
+            if [ -e "/usr/bin/$cmd" ] || [ -L "/usr/bin/$cmd" ]; then echo "/usr/bin/$cmd left behind" >&2; exit 1; fi
+          done
+          if [ -e /usr/share/applications/io.github.fantuz.ProlinkDesktop.desktop ]; then echo "desktop file left behind" >&2; exit 1; fi
 
       # ---- macOS ----------------------------------------------------------
       - name: Build the DMG, mount it, sign-check and launch the app
