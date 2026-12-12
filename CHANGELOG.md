@@ -9,6 +9,12 @@ by [`work_log/`](work_log/README.md).
 
 ## Unreleased
 
+### New
+
+No wire change. `Monitor::beats_alive()` reports whether the beat listener
+task is still running, so a front end can tell that a failed beat socket has
+stopped the tables from changing.
+
 ### Dependencies
 
 No wire change. Folds Dependabot #24 to #29 into one update.

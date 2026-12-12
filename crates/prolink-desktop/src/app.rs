@@ -56,6 +56,10 @@ pub(crate) struct App {
     phase: Phase,
     /// The Find decks status line.
     note: String,
+    /// Why live beats are off, kept until the next monitor session starts.
+    beats_unavailable: Option<String>,
+    /// The adapter the running session listens on, for the status notes.
+    listening_on: String,
     decks: Vec<DeckRow>,
     tiles: BTreeMap<u8, DeckTile>,
     commands: Sender<Command>,
@@ -76,6 +80,8 @@ impl App {
             selected: 0,
             phase: Phase::Idle,
             note: String::new(),
+            beats_unavailable: None,
+            listening_on: String::new(),
             decks: Vec::new(),
             tiles: BTreeMap::new(),
             commands,
@@ -151,18 +157,16 @@ impl App {
     fn listen_status(&mut self, status: ListenStatus) {
         match status {
             ListenStatus::Listening => {
-                let name = self.chosen().map_or_else(String::new, |chosen| chosen.name);
-                self.note = format!("Listening on {name}. Nothing is sent.");
+                self.note = format!("Listening on {}. Nothing is sent.", self.listening_on);
             }
             ListenStatus::Quiet { hint } => hint.clone_into(&mut self.note),
-            ListenStatus::Fallback { reason } if self.phase == Phase::Scanning => {
-                self.phase = Phase::Idle;
-                self.note = reason;
-            }
             ListenStatus::Fallback { reason } => {
-                self.note = format!(
+                self.beats_unavailable = Some(format!(
                     "Live beats are unavailable ({reason}). The deck list still updates where it can."
-                );
+                ));
+            }
+            ListenStatus::Failed { reason } => {
+                self.stop_listening(&format!("Listening failed: {reason}"));
             }
             ListenStatus::AdapterChanged => {
                 self.stop_listening("adapter changed: refresh");
@@ -198,6 +202,7 @@ impl App {
                     return;
                 };
                 self.phase = Phase::Scanning;
+                self.listening_on.clone_from(&interface.name);
                 self.decks.clear();
                 self.tiles.clear();
                 self.note = format!(
@@ -212,12 +217,16 @@ impl App {
                     return;
                 };
                 self.phase = Phase::Monitoring;
+                self.listening_on.clone_from(&interface.name);
+                self.beats_unavailable = None;
                 self.decks.clear();
                 self.tiles.clear();
                 self.note = format!("Starting to listen on {}...", interface.name);
                 let _ = self.commands.send(Command::StartMonitor(interface));
             }
             Action::Stop => {
+                // Never leave the buttons pinned on a worker that went quiet.
+                self.stop_listening("Stopped listening.");
                 let _ = self.commands.send(Command::StopMonitor);
             }
         }
@@ -240,6 +249,7 @@ impl App {
             selected: self.selected,
             phase: self.phase,
             note: &self.note,
+            beats_note: self.beats_unavailable.as_deref(),
             decks: &self.decks,
             tiles: &self.tiles,
         };
@@ -273,5 +283,44 @@ impl Drop for App {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    fn app() -> App {
+        App::new(egui::Context::default(), None, None)
+    }
+
+    #[test]
+    fn fallback_note_survives_quiet_and_listening() {
+        let mut app = app();
+        app.phase = Phase::Monitoring;
+        app.listen_status(ListenStatus::Fallback {
+            reason: "port busy".to_owned(),
+        });
+        let kept = app.beats_unavailable.clone().unwrap();
+        assert!(kept.contains("port busy"), "reason missing: {kept}");
+        app.listen_status(ListenStatus::Quiet { hint: "hint" });
+        app.listen_status(ListenStatus::Listening);
+        assert_eq!(app.beats_unavailable.as_deref(), Some(kept.as_str()));
+        assert_eq!(app.phase, Phase::Monitoring);
+    }
+
+    #[test]
+    fn failed_listening_returns_the_ui_to_idle() {
+        let mut app = app();
+        app.phase = Phase::Monitoring;
+        app.listen_status(ListenStatus::Failed {
+            reason: "port 50000 is busy".to_owned(),
+        });
+        assert_eq!(app.phase, Phase::Idle);
+        assert!(app.note.contains("port 50000 is busy"), "{}", app.note);
+        app.phase = Phase::Monitoring;
+        app.act(Action::Stop);
+        assert_eq!(app.phase, Phase::Idle, "Stop must not wait for the worker");
     }
 }

@@ -96,6 +96,11 @@ pub(crate) enum ListenStatus {
         /// Why.
         reason: String,
     },
+    /// Listening could not start at all, or a scan failed: nothing is running.
+    Failed {
+        /// Why.
+        reason: String,
+    },
     /// The adapter vanished or changed address; listening stopped.
     AdapterChanged,
     /// Stopped on request.
@@ -213,7 +218,7 @@ async fn watch<E>(
         Ok(discovery) => discovery,
         Err(error) => {
             let reason = clean(&format!("cannot listen for decks: {error}"), LABEL_LIMIT);
-            emit(Event::Listen(ListenStatus::Fallback { reason }));
+            emit(Event::Listen(ListenStatus::Failed { reason }));
             return;
         }
     };
@@ -239,15 +244,24 @@ async fn watch<E>(
     let firewall = tokio::time::sleep(FIREWALL_AFTER);
     tokio::pin!(firewall);
     let (mut heard, mut hinted) = (false, false);
+    let mut beats_reported = beat_monitor.is_none();
     let mut last_rows: Vec<DeckRow> = Vec::new();
 
     loop {
         tokio::select! {
-            () = stop.cancelled() => {
-                emit(Event::Listen(ListenStatus::Stopped));
-                return;
-            }
+            // The worker reports the stop itself, so it is ordered before
+            // anything a replacement session says.
+            () = stop.cancelled() => return,
             _ = adapter_timer.tick() => {
+                // The beat task ends for good if its socket fails.
+                if !beats_reported
+                    && beat_monitor.as_ref().is_some_and(|monitor| !monitor.beats_alive())
+                {
+                    beats_reported = true;
+                    emit(Event::Listen(ListenStatus::Fallback {
+                        reason: "the beat socket stopped".to_owned(),
+                    }));
+                }
                 // Listing interfaces is a blocking system call. A failed
                 // listing proves nothing, so only a clean answer that lacks
                 // our adapter ends the session: never a re-route.
@@ -373,11 +387,13 @@ mod tests {
 
     #[test]
     fn deck_label_is_cleaned() {
-        let raw = format!("\u{1b}[31m{}\u{202e}", "x".repeat(200));
+        let raw = format!("\u{1b}[31mdeck{}\u{202e}", "x".repeat(200));
         let label = deck_label(&raw);
-        assert!(label.chars().count() <= DECK_LABEL_LIMIT, "not capped");
+        assert_eq!(label.chars().count(), DECK_LABEL_LIMIT, "not capped to 120");
         assert!(!label.chars().any(char::is_control), "control survived");
         assert!(!label.contains('\u{202e}'), "bidi override survived");
+        // The escape byte became a space and was trimmed; the text survives.
+        assert!(label.starts_with("[31mdeck"), "content lost: {label:?}");
     }
 
     #[test]
@@ -397,8 +413,33 @@ mod tests {
         Ok(vec![moved])
     }
 
+    /// The network tests bind the same UDP ports; run them one at a time.
+    static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A test that cannot exercise its path here is skipped, except on the
+    /// Linux CI runners, where it must run.
+    fn skip(why: &str) {
+        assert!(
+            !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+            "must not be skipped on Linux CI: {why}"
+        );
+        eprintln!("skipped: {why}");
+    }
+
+    fn collect(rx: &mpsc::Receiver<Event>) -> Vec<Event> {
+        rx.try_iter().collect()
+    }
+
+    fn discovery_failed(events: &[Event]) -> bool {
+        matches!(
+            events.first(),
+            Some(Event::Listen(ListenStatus::Failed { .. }))
+        )
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn adapter_change_stops_without_rerouting() {
+        let _ports = PORTS.lock().await;
         let (tx, rx) = mpsc::channel();
         let emit = move |event| {
             let _ = tx.send(event);
@@ -419,23 +460,55 @@ mod tests {
             stop.cancel();
             panic!("the watcher kept running after the adapter changed");
         }
-        let events: Vec<Event> = rx.try_iter().collect();
-        if matches!(
-            events.first(),
-            Some(Event::Listen(ListenStatus::Fallback { .. }))
-        ) {
-            eprintln!("skipped: cannot bind the Pro DJ Link ports on loopback here");
+        let events = collect(&rx);
+        if discovery_failed(&events) {
+            skip("cannot bind UDP 50000 on loopback here");
             return;
         }
         assert!(
             matches!(
-                events.as_slice(),
-                [
-                    Event::Listen(ListenStatus::Listening),
-                    Event::Listen(ListenStatus::AdapterChanged)
-                ]
+                events.last(),
+                Some(Event::Listen(ListenStatus::AdapterChanged))
             ),
-            "expected Listening then AdapterChanged and nothing else, got {events:?}"
+            "the last event must be AdapterChanged, got {events:?}"
+        );
+        let before = events.len().saturating_sub(1);
+        assert!(
+            events.iter().take(before).all(|event| matches!(
+                event,
+                Event::Listen(ListenStatus::Listening | ListenStatus::Fallback { .. })
+            )),
+            "only Listening or Fallback may precede it, got {events:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn discovery_bind_failure_returns_ui_to_idle() {
+        let _ports = PORTS.lock().await;
+        // Hold 50000 without sharing, as another program might.
+        let Ok(_holder) = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 50000)) else {
+            skip("cannot take UDP 50000 exclusively");
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let emit = move |event| {
+            let _ = tx.send(event);
+        };
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(monitor(loopback(), emit, stop.clone()));
+        let finished = tokio::time::timeout(Duration::from_secs(3), task).await;
+        stop.cancel();
+        let events = collect(&rx);
+        if finished.is_err() {
+            skip("this platform lets Discovery share a held port");
+            return;
+        }
+        assert!(
+            matches!(
+                events.last(),
+                Some(Event::Listen(ListenStatus::Failed { .. }))
+            ),
+            "the last event must be terminal Failed, got {events:?}"
         );
     }
 
@@ -451,12 +524,33 @@ mod tests {
         Ok(socket.into())
     }
 
+    /// Wait for one datagram on `socket`.
+    async fn receive_one(socket: &std::net::UdpSocket) -> bool {
+        let mut buffer = [0u8; 64];
+        for _ in 0..50 {
+            if socket.recv_from(&mut buffer).is_ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn listen_path_never_sends() {
+        let _ports = PORTS.lock().await;
         let (Ok(on_50000), Ok(on_50001)) = (sniffer(50000), sniffer(50001)) else {
-            eprintln!("skipped: cannot share UDP 50000/50001 on this runner");
+            skip("cannot share UDP 50000/50001 on this runner");
             return;
         };
+        // Prove the sniffers hear a datagram at all, so silence means something.
+        let canary = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for (port, socket) in [(50000, &on_50000), (50001, &on_50001)] {
+            canary
+                .send_to(b"canary", (Ipv4Addr::LOCALHOST, port))
+                .unwrap();
+            assert!(receive_one(socket).await, "sniffer on {port} is deaf");
+        }
         let (tx, rx) = mpsc::channel();
         let emit = move |event| {
             let _ = tx.send(event);
@@ -466,12 +560,9 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         stop.cancel();
         task.await.unwrap();
-        let events: Vec<Event> = rx.try_iter().collect();
-        if matches!(
-            events.first(),
-            Some(Event::Listen(ListenStatus::Fallback { .. }))
-        ) {
-            eprintln!("skipped: cannot bind the Pro DJ Link ports on loopback here");
+        let events = collect(&rx);
+        if discovery_failed(&events) {
+            skip("cannot bind UDP 50000 on loopback here");
             return;
         }
         let mut buffer = [0u8; 2048];

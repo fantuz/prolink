@@ -65,6 +65,8 @@ pub(crate) struct Model<'a> {
     pub(crate) phase: Phase,
     /// The status line.
     pub(crate) note: &'a str,
+    /// Why live beats are off, drawn on its own line.
+    pub(crate) beats_note: Option<&'a str>,
     /// The devices heard.
     pub(crate) decks: &'a [DeckRow],
     /// Live beat state by device number.
@@ -106,7 +108,13 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
                     clean(&interface.name, ADAPTER_LIMIT),
                     interface.ip
                 );
-                if ui.radio(model.selected == index, label).clicked() {
+                if ui
+                    .add_enabled(
+                        model.phase == Phase::Idle,
+                        egui::RadioButton::new(model.selected == index, label),
+                    )
+                    .clicked()
+                {
                     action = Some(Action::Select(index));
                 }
             }
@@ -120,10 +128,7 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(
-                model.phase != Phase::Scanning,
-                egui::Button::new("Refresh adapters"),
-            )
+            .add_enabled(idle, egui::Button::new("Refresh adapters"))
             .clicked()
         {
             action = Some(Action::Refresh);
@@ -153,6 +158,9 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
     if !model.note.is_empty() {
         ui.add_space(4.0);
         ui.label(model.note);
+    }
+    if let Some(note) = model.beats_note {
+        ui.colored_label(Color32::from_rgb(0xe6, 0x7e, 0x22), note);
     }
     ui.add_space(8.0);
     egui::ScrollArea::vertical().show(ui, |ui| {

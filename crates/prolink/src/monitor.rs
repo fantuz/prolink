@@ -918,6 +918,15 @@ impl Monitor {
         self.with_table(|table| table.fresh_master(Instant::now()))
     }
 
+    /// Whether the beat listener is still running.
+    ///
+    /// The beat task ends for good if its socket fails; nothing else reports
+    /// that, and the player table then simply stops changing. `false` means
+    /// beats will no longer arrive until a new [`Monitor`] is started.
+    pub fn beats_alive(&self) -> bool {
+        self.tasks.first().is_some_and(|task| !task.is_finished())
+    }
+
     /// Subscribe to changes.
     pub fn subscribe(&self) -> broadcast::Receiver<MonitorEvent> {
         self.events.subscribe()
@@ -1537,6 +1546,32 @@ mod tests {
             .expect("a datagram");
             assert_eq!(datagram.as_ptr(), pointer);
             assert_eq!(datagram, payload);
+        }
+    }
+
+    #[tokio::test]
+    async fn beats_alive_follows_the_beat_task() {
+        let interface = Interface {
+            name: "test0".to_owned(),
+            index: 1,
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            netmask: std::net::Ipv4Addr::new(255, 0, 0, 0),
+            mac: prolink_proto::MacAddress([0; 6]),
+        };
+        let mut monitor = Monitor::empty(interface, false);
+        assert!(!monitor.beats_alive(), "no beat task yet");
+        monitor
+            .tasks
+            .push(tokio::spawn(std::future::pending::<()>()));
+        assert!(monitor.beats_alive());
+        monitor.tasks[0].abort();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while monitor.beats_alive() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "task never finished"
+            );
+            tokio::task::yield_now().await;
         }
     }
 

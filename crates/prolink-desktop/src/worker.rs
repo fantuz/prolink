@@ -107,7 +107,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                 runtime.spawn(async move {
                     let event = match listen::scan(interface, SCAN_SECONDS).await {
                         Ok(rows) => Event::Decks(rows),
-                        Err(error) => Event::Listen(ListenStatus::Fallback {
+                        Err(error) => Event::Listen(ListenStatus::Failed {
                             reason: clean(&format!("scan failed: {error}"), LABEL_LIMIT),
                         }),
                     };
@@ -117,6 +117,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
             Command::StartMonitor(interface) => {
                 if let Some(running) = listener.take() {
                     running.cancel();
+                    emit(ctx, events, Event::Listen(ListenStatus::Stopped));
                 }
                 let stop = CancellationToken::new();
                 listener = Some(stop.clone());
@@ -131,6 +132,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                 if let Some(running) = listener.take() {
                     running.cancel();
                 }
+                emit(ctx, events, Event::Listen(ListenStatus::Stopped));
             }
             Command::Shutdown => {
                 if let Some(running) = listener.take() {
