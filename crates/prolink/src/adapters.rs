@@ -34,14 +34,18 @@ pub enum Policy {
 }
 
 /// Explanation shown when no wired adapter has carrier.
+#[cfg(not(windows))]
 const NO_WIRED: &str =
     "No active wired Ethernet adapter. Connect to the dedicated DJ switch and refresh.";
 /// Explanation shown when a wired adapter carries several IPv4 addresses.
+#[cfg(not(windows))]
 const SEVERAL_IPV4: &str =
     "Wired adapter has several IPv4 addresses. Choose an unambiguous adapter.";
 /// Explanation shown when a wired adapter has no IPv4 address at all.
+#[cfg(not(windows))]
 const NO_IPV4: &str = "Wired Ethernet found, but it has no usable IPv4 address.";
 /// Explanation shown on Windows when nothing passes the LINK checks.
+#[cfg(windows)]
 const NO_WINDOWS_LINK: &str = "No eligible Windows LINK address. Check for an active physical adapter with a 169.254.x.x/16 address and strong-host networking.";
 /// Explanation for the permissive policy with nothing to choose from.
 const NO_INTERFACE: &str = "no interface has both an IPv4 address and a MAC";
@@ -164,6 +168,8 @@ fn unambiguous(rows: Vec<Interface>) -> Vec<Interface> {
 
 /// Names of physical wired adapters that currently have carrier.
 #[cfg(not(windows))]
+// Only Linux cannot fail; macOS runs a process and other platforms are refused.
+#[allow(clippy::unnecessary_wraps)]
 fn wired_names() -> Result<BTreeSet<String>> {
     #[cfg(target_os = "linux")]
     {
