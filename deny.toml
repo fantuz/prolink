@@ -36,6 +36,14 @@ confidence-threshold = 0.9
 crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
 
+# The fonts egui embeds (Ubuntu Light, Hack, Noto Emoji and others) arrive under
+# the SIL Open Font Licence and the Ubuntu Font Licence, both free-software
+# font licences. They cover the font data only, which the desktop application
+# bundles and displays; allowed for this crate only, not globally.
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
