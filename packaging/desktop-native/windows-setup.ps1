@@ -11,6 +11,11 @@ param(
     [Parameter(Mandatory = $true)][string] $BinDir,
     [Parameter(Mandatory = $true)][string] $OutDir,
     [string] $Makensis,
+    # CI only: a folder of Mesa llvmpipe DLLs (opengl32.dll, ...). Windows runners
+    # have no GPU and only the OpenGL 1.1 GDI renderer, which egui_glow rejects.
+    # The DLLs are copied beside the installed exe for the window smoke and
+    # removed again before uninstall; they are never part of the package.
+    [string] $MesaDir,
     # Skip the window launch (the GL context), keeping --version.
     [switch] $SkipWindowSmoke
 )
@@ -64,12 +69,23 @@ if ($ver -ne "prolink-desktop $Version") { throw "Unexpected desktop version: $v
 $helper = (& "$install\prolink.exe" --version).Trim()
 if ($helper -ne "prolink $Version") { throw "Unexpected helper version: $helper" }
 if (-not $SkipWindowSmoke) {
+    $mesa = @()
+    if ($MesaDir) {
+        foreach ($dll in Get-ChildItem -LiteralPath $MesaDir -Filter *.dll) {
+            Copy-Item -LiteralPath $dll.FullName "$install\"
+            $mesa += Join-Path $install $dll.Name
+        }
+        if (-not (Test-Path -LiteralPath "$install\opengl32.dll")) { throw "No opengl32.dll in -MesaDir" }
+    }
     $err = Join-Path $stage "smoke.err"
     $p = Start-Process -FilePath "$install\prolink-desktop.exe" -ArgumentList "--role", "test-deck", "--smoke-exit" -PassThru -RedirectStandardError $err
     if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "prolink-desktop --smoke-exit did not exit within 60 s" }
-    if ($p.ExitCode -ne 0) {
+    $code = $p.ExitCode
+    # Remove the CI-only Mesa DLLs before anything else: they are not payload.
+    $mesa | Remove-Item -Force
+    if ($code -ne 0) {
         Get-Content -LiteralPath $err -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "stderr: $_" }
-        throw "prolink-desktop --smoke-exit exited $($p.ExitCode)"
+        throw "prolink-desktop --smoke-exit exited $code"
     }
 }
 

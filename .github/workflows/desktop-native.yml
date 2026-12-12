@@ -148,6 +148,30 @@ jobs:
           foreach ($exe in 'prolink-desktop.exe', 'prolink.exe') {
             ./packaging/desktop-native/verify-windows-static-crt.ps1 -Binary "target/${{ matrix.target }}/release/$exe"
           }
+      # Windows runners have no GPU: only Microsoft's OpenGL 1.1 renderer, which
+      # egui_glow rejects ("requires opengl 2.0+"). For the window smoke ONLY,
+      # Mesa's llvmpipe opengl32.dll (mmozeiko/build-mesa, pinned by version and
+      # SHA-256) is copied beside the installed exe and removed before uninstall.
+      # It is never packaged. A real PC without a GPU driver has the same limit.
+      - name: Fetch Mesa software OpenGL (CI smoke only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch = if ('${{ matrix.target }}' -like 'aarch64*') { 'arm64' } else { 'x64' }
+          $sha = @{
+            'x64'   = '904093888e5ddd8a07388929341a75499f45ff6c5c2927fe2ad071a6ad004de8'
+            'arm64' = 'b71d3817287eb3ef0f4306b777f68a11e3674e9c1e869e5c83717b60adc15576'
+          }[$arch]
+          $name = "mesa-llvmpipe-$arch-26.3.2.7z"
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri "https://github.com/mmozeiko/build-mesa/releases/download/26.3.2/$name" -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $sha) { throw "Mesa archive SHA-256 mismatch: $actual" }
+          $mesa = Join-Path $env:RUNNER_TEMP 'mesa'
+          & "$env:ProgramFiles\7-Zip\7z.exe" x -y "-o$mesa" $archive
+          if ($LASTEXITCODE -ne 0) { throw '7z failed' }
+          Get-ChildItem $mesa -Recurse | ForEach-Object { Write-Host $_.FullName }
+          "MESA_DIR=$mesa" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Build Setup; install, launch, upgrade, uninstall
         if: runner.os == 'Windows'
         shell: pwsh
@@ -157,6 +181,7 @@ jobs:
           -Version ${{ steps.version.outputs.version }}
           -BinDir target/${{ matrix.target }}/release
           -OutDir dist
+          -MesaDir $env:MESA_DIR
 
       - name: List the packages
         shell: bash
