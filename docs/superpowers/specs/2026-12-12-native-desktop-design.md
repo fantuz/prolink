@@ -1,6 +1,6 @@
 # Prolink Desktop in native Rust: design
 
-Status: draft for approval, 2026-12-12.
+Status: approved by the owner, 2026-12-12.
 
 ## Intent
 
@@ -86,7 +86,8 @@ These would make the port a failure even if it worked:
   allows some commands (`run` in `prolink-cli/src/main.rs`). `devices` is
   allowed; `status` and `osc` are not, because they haven't been qualified on
   Windows. In-process beat listening on Windows is new ground and must be
-  qualified on a real rig before release.
+  qualified on a real rig; until then Windows relies on the fallback below
+  (owner's decision).
 - **No local builds.** There is no MSVC linker or Python locally. Everything
   builds and tests in GitHub Actions (owner's standing instruction).
 - **Linux.** eframe needs the X11/Wayland, EGL/GL and xkbcommon runtime
@@ -232,10 +233,16 @@ Calls made by the designer (marked so the owner can overrule them):
   decks says why that may be: decks not connected yet, or the OS firewall
   prompt was dismissed. It also says where to allow `prolink-desktop`.
 
-Waiting on the owner:
+Owner's decision:
 
-- **Windows live tiles before rig qualification:** see the open question in
-  the hand-over.
+- **Windows ships with a fallback, not blocked on a rig.** Live tiles are on
+  for Windows too. If binding the beat port fails, or discovery shows decks
+  but no beat arrives from any of them within 15 s while one should be
+  playing, Find decks drops to the discovery list (name, number, address, as
+  in 0.6) with a one-line explanation, and keeps listening. PR2 (removing Tk)
+  is not blocked by hardware qualification. Real-rig qualification of
+  Windows beat listening stays on `docs/DECK-QUALIFICATION.md` and is
+  recorded when done.
 
 ## Left to the builder
 
