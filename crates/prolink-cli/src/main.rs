@@ -944,11 +944,48 @@ async fn wait_for_stop_file(path: Option<&std::path::Path>) -> std::io::Result<(
     }
 }
 
+/// Windows refusal: no eligible adapter has the `--interface` name.
+#[cfg(any(windows, test))]
+const NO_LINK_MATCH: &str = "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address";
+
+/// Windows refusal: the named adapter has several eligible IPv4 addresses.
+#[cfg(any(windows, test))]
+const SEVERAL_LINK_ADDRESSES: &str =
+    "Selected Ethernet adapter has multiple eligible IPv4 addresses";
+
+/// The CLI's long-standing Windows message for a `--interface` that the
+/// shared strict rules refused: several eligible rows with that name, or
+/// none. `eligible` is the Windows LINK check.
+#[cfg(any(windows, test))]
+fn windows_refusal(
+    rows: &[Interface],
+    name: &str,
+    eligible: impl Fn(&Interface) -> bool,
+) -> &'static str {
+    let matching = rows
+        .iter()
+        .filter(|row| row.name == name && eligible(row))
+        .count();
+    if matching > 1 {
+        SEVERAL_LINK_ADDRESSES
+    } else {
+        NO_LINK_MATCH
+    }
+}
+
 #[cfg(windows)]
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
     let name =
         name.ok_or("Windows LINK requires --interface; run interfaces to list eligible adapters")?;
-    Ok(adapters::choose(Some(name), Policy::StrictWired)?)
+    match adapters::choose(Some(name), Policy::StrictWired) {
+        Ok(interface) => Ok(interface),
+        // The shared rules decide; the words stay the CLI's own.
+        Err(prolink::Error::NoEligibleAdapter { .. }) => {
+            let rows = Interface::list()?;
+            Err(windows_refusal(&rows, name, |row| row.require_wired_link().is_ok()).into())
+        }
+        Err(other) => Err(other.into()),
+    }
 }
 
 #[cfg(not(windows))]
@@ -1609,6 +1646,37 @@ mod wired_client_tests {
         );
         std::fs::remove_file(path).expect("remove fixture");
         std::fs::remove_dir(root).expect("remove scratch directory");
+    }
+}
+
+#[cfg(test)]
+mod windows_refusal_tests {
+    use super::*;
+
+    fn row(name: &str, last: u8) -> Interface {
+        Interface {
+            name: name.into(),
+            index: 7,
+            ip: Ipv4Addr::new(169, 254, 1, last),
+            netmask: Ipv4Addr::new(255, 255, 0, 0),
+            mac: prolink_proto::MacAddress([2, 0, 0, 0, 0, last]),
+        }
+    }
+
+    #[test]
+    fn the_cli_keeps_its_windows_refusal_messages() {
+        let rows = [row("Ethernet", 1), row("Ethernet", 2), row("Wi-Fi", 3)];
+        let all = |_: &Interface| true;
+        assert_eq!(
+            windows_refusal(&rows, "Ethernet", all),
+            "Selected Ethernet adapter has multiple eligible IPv4 addresses"
+        );
+        let none_match = "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address";
+        assert_eq!(windows_refusal(&rows, "Ethernet 2", all), none_match);
+        // Only eligible rows count.
+        let first_only = |row: &Interface| row.ip == Ipv4Addr::new(169, 254, 1, 1);
+        assert_eq!(windows_refusal(&rows, "Wi-Fi", first_only), none_match);
+        assert_eq!(windows_refusal(&rows, "Wi-Fi", |_| false), none_match);
     }
 }
 

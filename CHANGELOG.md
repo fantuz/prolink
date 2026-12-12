@@ -21,7 +21,10 @@ No wire change.
   (Apple Silicon DMG on manual dispatch only). See
   [`docs/DESKTOP.md`](docs/DESKTOP.md).
 - `prolink::adapters` holds the adapter rules (permissive or strict wired)
-  that the CLI and the native Desktop share; CLI behaviour is unchanged.
+  that the CLI and the native Desktop share. The CLI's selection rules and
+  messages are unchanged, with one exception on Windows: `interfaces` no
+  longer lists an adapter that has several eligible IPv4 addresses (it could
+  never be selected by name anyway).
 - `prolink-cli` gains a library target (`prolink_cli`: doctor, Test Deck and
   the `serve` share-line contract) so the Desktop reuses them in process.
 - `Monitor::beats_alive()` reports whether the beat listener task is still
