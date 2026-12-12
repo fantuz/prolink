@@ -77,3 +77,25 @@ with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).
   macOS Intel, Apple Silicon and Linux, and opens a pull request with the pin.
 - Executables are not code-signed or notarized (macOS Desktop is ad-hoc
   signed). Verify checksums or provenance attestations instead.
+
+## Native Prolink Desktop packages (preview, CI artifacts only)
+
+`.github/workflows/desktop-native.yml` builds `prolink-desktop` and `prolink`
+from one commit per target and packages them with `packaging/desktop-native/`:
+`linux-deb.sh` (`.deb` and `.tar.gz`), `macos-dmg.sh` (ad-hoc signed DMG),
+`windows-setup.ps1` with `prolink-desktop.nsi` (per-user NSIS Setup; no ZIP)
+and `verify-windows-static-crt.ps1`. Files are named
+`Prolink-Desktop-<version>-<target>{-setup.exe,.dmg,.tar.gz,.deb}`. The
+workflow runs on pull requests (macOS Intel only; Apple Silicon on manual
+runs) and by hand, uploads workflow artifacts and publishes no release assets.
+The Tk desktop and its installers are unchanged. Windows binaries use the
+static CRT, set by `RUSTFLAGS` in this workflow only. Smoke tests: `--version`,
+a headless window launch (`--smoke-exit`, a hidden flag that closes the window
+after one frame; Xvfb and Mesa on Linux), `dpkg-deb` content checks, DMG mount
+and signature checks, and a Windows install, upgrade and uninstall.
+
+Windows runners have no GPU, so the window smoke there uses Mesa's software
+`opengl32.dll` (mmozeiko/build-mesa, pinned by version and SHA-256), copied in
+CI only and never packaged. Without a GPU driver, a real PC or VM that offers
+only Microsoft's OpenGL 1.1 renderer cannot open the window (`egui_glow
+requires opengl 2.0+`).
