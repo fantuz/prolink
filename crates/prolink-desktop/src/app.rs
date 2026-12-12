@@ -14,10 +14,12 @@ use prolink_cli::doctor::Report;
 use crate::check;
 use crate::listen::{DeckRow, DeckTile, ListenStatus};
 use crate::share::{ShareEvent, ShareRequest, ShareStatus};
+use crate::test_deck::{self, Query, TestDeckState};
 use crate::text::{ADAPTER_LIMIT, clean};
 use crate::views::check as check_view;
 use crate::views::find::{self, Action, Adapters, Phase};
 use crate::views::share::{self as share_view, LOG_LINES};
+use crate::views::test_deck as deck_view;
 use crate::worker::{self, Command, Event};
 
 /// The version shown in the title and by `--version`.
@@ -92,6 +94,10 @@ pub(crate) struct App {
     check_phase: check_view::Phase,
     check_note: String,
     report: Option<Report>,
+    /// The Test Deck role's screen state.
+    deck: TestDeckState,
+    /// The Test Deck search box.
+    deck_search: String,
     commands: Sender<Command>,
     events: Receiver<Event>,
     worker: Option<JoinHandle<()>>,
@@ -130,6 +136,8 @@ impl App {
             check_phase: check_view::Phase::Idle,
             check_note: String::new(),
             report: None,
+            deck: TestDeckState::default(),
+            deck_search: String::new(),
             commands,
             events,
             worker: Some(worker),
@@ -204,6 +212,12 @@ impl App {
                 }
                 Event::Listen(status) => self.listen_status(status),
                 Event::Checked(result) => self.checked(result),
+                Event::FolderPicked(folder) if self.role == Some(Role::TestDeck) => {
+                    // Like Tk: choosing an export lists its tracks.
+                    if self.deck.folder_picked(folder) {
+                        self.deck_query(&Query::Tracks);
+                    }
+                }
                 Event::FolderPicked(folder) => {
                     self.check_phase = check_view::Phase::Idle;
                     if let Some(folder) = folder {
@@ -214,6 +228,7 @@ impl App {
                 }
                 Event::ReportFilePicked(path) => self.save_to(path),
                 Event::Share(event) => self.share_event(event),
+                Event::TestDeck(result) => self.deck.finished(&result),
             }
         }
     }
@@ -423,6 +438,45 @@ impl App {
         }
     }
 
+    /// Ask the simulated deck, unless a request already runs.
+    fn deck_query(&mut self, query: &Query) {
+        if let Some(request) = self.deck.begin(query) {
+            let _ = self.commands.send(Command::TestDeck(request));
+        }
+    }
+
+    /// Carry out what the Test Deck screen asked for.
+    fn act_deck(&mut self, action: deck_view::Action) {
+        use deck_view::Action;
+        match action {
+            Action::Choose => {
+                if self.deck.phase == test_deck::Phase::Idle {
+                    self.deck.dialog_opened();
+                    let _ = self.commands.send(Command::PickFolder);
+                }
+            }
+            Action::Tracks => self.deck_query(&Query::Tracks),
+            Action::Playlists => self.deck_query(&Query::Playlists),
+            Action::Find => {
+                let search = self.deck_search.clone();
+                self.deck_query(&Query::Find(search));
+            }
+            Action::Select(index) => self.deck.selected = Some(index),
+            Action::Open => self.deck_open(),
+            Action::OpenRow(index) => {
+                self.deck.selected = Some(index);
+                self.deck_open();
+            }
+        }
+    }
+
+    /// Open the selected listing row.
+    fn deck_open(&mut self) {
+        if let Some(row) = self.deck.selected_row().cloned() {
+            self.deck_query(&Query::Open(row));
+        }
+    }
+
     /// Show what the listener reported.
     fn listen_status(&mut self, status: ListenStatus) {
         match status {
@@ -585,10 +639,19 @@ impl App {
         }
     }
 
-    fn test_deck_screen(ui: &mut egui::Ui) {
-        ui.heading("Test Deck");
-        ui.add_space(8.0);
-        ui.label("Test an export with a simulated client on this computer only.");
+    fn test_deck_screen(&mut self, ui: &mut egui::Ui) {
+        let panel = self.deck.panel();
+        let model = deck_view::Model {
+            export: self.deck.export.as_deref(),
+            phase: self.deck.phase,
+            note: &self.deck.note,
+            rows: &self.deck.rows,
+            selected: self.deck.selected,
+            panel: &panel,
+        };
+        if let Some(action) = deck_view::show(ui, &model, &mut self.deck_search) {
+            self.act_deck(action);
+        }
     }
 }
 
@@ -605,7 +668,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| match self.role {
             None => self.chooser(ui),
             Some(Role::Share) => self.share_screen(ui),
-            Some(Role::TestDeck) => Self::test_deck_screen(ui),
+            Some(Role::TestDeck) => self.test_deck_screen(ui),
         });
     }
 }

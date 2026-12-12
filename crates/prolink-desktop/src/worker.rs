@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::check;
 use crate::listen::{self, DeckRow, DeckTile, ListenStatus, SCAN_SECONDS};
 use crate::share::{self, ShareEvent, ShareRequest, ShareStatus, Supervisor};
+use crate::test_deck;
 use crate::text::{ADAPTER_LIMIT, LABEL_LIMIT, clean};
 
 /// How long the runtime may take to wind down after `Shutdown`.
@@ -45,6 +46,8 @@ pub(crate) enum Command {
     },
     /// Close the helper's supervision pipe, so it ejects and exits.
     StopShare,
+    /// Ask the simulated deck on this computer (loopback only; no LINK socket).
+    TestDeck(prolink_cli::test_deck::Request),
     /// Ask the user for the export folder, in a native dialog.
     PickFolder,
     /// Ask the user where to save the report, in a native dialog.
@@ -75,6 +78,8 @@ pub(crate) enum Event {
     ReportFilePicked(Option<PathBuf>),
     /// What the sharing supervisor reported.
     Share(ShareEvent),
+    /// The Test Deck probe's report, or why it failed.
+    TestDeck(Result<serde_json::Value, String>),
 }
 
 /// The adapters the desktop may use, always under the strict wired policy.
@@ -260,6 +265,14 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                                 clean(&format!("the check stopped: {error}"), LABEL_LIMIT)
                             });
                     emit(&ctx, &events, Event::Checked(result));
+                });
+            }
+            Command::TestDeck(request) => {
+                let (ctx, events) = (ctx.clone(), events.clone());
+                // The probe is async and ends itself after 25 seconds.
+                runtime.spawn(async move {
+                    let result = test_deck::run(request).await;
+                    emit(&ctx, &events, Event::TestDeck(result));
                 });
             }
             Command::PickFolder => open_dialog(&runtime, ctx, events, false),

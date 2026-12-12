@@ -6,6 +6,7 @@ mod app;
 mod check;
 mod listen;
 mod share;
+mod test_deck;
 mod text;
 mod views;
 mod worker;
