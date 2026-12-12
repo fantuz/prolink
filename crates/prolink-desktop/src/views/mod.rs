@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Pure egui drawing for each screen; state lives in the app.
+
+pub(crate) mod find;

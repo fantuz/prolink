@@ -2,6 +2,7 @@
 
 //! The application window: the role chooser and the screen each role opens.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
@@ -9,7 +10,8 @@ use std::thread::JoinHandle;
 use eframe::egui::{self, RichText};
 use prolink::Interface;
 
-use crate::text::{ADAPTER_LIMIT, clean};
+use crate::listen::{DeckRow, DeckTile, ListenStatus};
+use crate::views::find::{self, Action, Adapters, Phase};
 use crate::worker::{self, Command, Event};
 
 /// The version shown in the title and by `--version`.
@@ -43,24 +45,19 @@ const CARDS: [(&str, &str, Role); 2] = [
     ),
 ];
 
-/// What the adapter list currently says.
-#[derive(Debug, Default)]
-enum Adapters {
-    /// Not asked for yet, or an answer is on its way.
-    #[default]
-    Pending,
-    /// The eligible adapters.
-    Found(Vec<Interface>),
-    /// None qualify, or listing failed: the explanation.
-    Unavailable(String),
-}
-
 /// The running application.
 #[derive(Debug)]
 pub(crate) struct App {
     /// `None` shows the role chooser.
     role: Option<Role>,
     adapters: Adapters,
+    /// Index of the chosen adapter in the found list.
+    selected: usize,
+    phase: Phase,
+    /// The Find decks status line.
+    note: String,
+    decks: Vec<DeckRow>,
+    tiles: BTreeMap<u8, DeckTile>,
     commands: Sender<Command>,
     events: Receiver<Event>,
     worker: Option<JoinHandle<()>>,
@@ -76,6 +73,11 @@ impl App {
         let mut app = Self {
             role: None,
             adapters: Adapters::Pending,
+            selected: 0,
+            phase: Phase::Idle,
+            note: String::new(),
+            decks: Vec::new(),
+            tiles: BTreeMap::new(),
             commands,
             events,
             worker: Some(worker),
@@ -107,6 +109,16 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Adapters(Ok(found), _) if !found.is_empty() => {
+                    // Keep the same adapter chosen across a refresh when it
+                    // is still there; otherwise start from the first.
+                    let previous = self.chosen().map(|chosen| (chosen.name, chosen.ip));
+                    self.selected = previous
+                        .and_then(|(name, ip)| {
+                            found
+                                .iter()
+                                .position(|other| other.name == name && other.ip == ip)
+                        })
+                        .unwrap_or(0);
                     self.adapters = Adapters::Found(found);
                 }
                 Event::Adapters(listed, reason) => {
@@ -117,6 +129,96 @@ impl App {
                             .unwrap_or_else(|| "No eligible adapter.".to_owned()),
                     );
                 }
+                Event::Decks(rows) => {
+                    self.decks = rows;
+                    if self.phase == Phase::Scanning {
+                        self.phase = Phase::Idle;
+                        self.note = format!(
+                            "Scan finished: {} device(s) heard. Nothing was sent.",
+                            self.decks.len()
+                        );
+                    }
+                }
+                Event::Tile(tile) => {
+                    self.tiles.insert(tile.number, tile);
+                }
+                Event::Listen(status) => self.listen_status(status),
+            }
+        }
+    }
+
+    /// Show what the listener reported.
+    fn listen_status(&mut self, status: ListenStatus) {
+        match status {
+            ListenStatus::Listening => {
+                let name = self.chosen().map_or_else(String::new, |chosen| chosen.name);
+                self.note = format!("Listening on {name}. Nothing is sent.");
+            }
+            ListenStatus::Quiet { hint } => hint.clone_into(&mut self.note),
+            ListenStatus::Fallback { reason } if self.phase == Phase::Scanning => {
+                self.phase = Phase::Idle;
+                self.note = reason;
+            }
+            ListenStatus::Fallback { reason } => {
+                self.note = format!(
+                    "Live beats are unavailable ({reason}). The deck list still updates where it can."
+                );
+            }
+            ListenStatus::AdapterChanged => {
+                self.stop_listening("adapter changed: refresh");
+            }
+            ListenStatus::Stopped => self.stop_listening("Stopped listening."),
+        }
+    }
+
+    /// Back to idle with `note`; tiles stay but go quiet, since nothing feeds them.
+    fn stop_listening(&mut self, note: &str) {
+        self.phase = Phase::Idle;
+        note.clone_into(&mut self.note);
+        for tile in self.tiles.values_mut() {
+            *tile = DeckTile::quiet(tile.number);
+        }
+    }
+
+    /// The adapter currently chosen, if any are listed.
+    fn chosen(&self) -> Option<Interface> {
+        match &self.adapters {
+            Adapters::Found(found) => found.get(self.selected).cloned(),
+            Adapters::Pending | Adapters::Unavailable(_) => None,
+        }
+    }
+
+    /// Carry out what the Find decks screen asked for.
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Refresh => self.refresh_adapters(),
+            Action::Select(index) => self.selected = index,
+            Action::Scan => {
+                let Some(interface) = self.chosen() else {
+                    return;
+                };
+                self.phase = Phase::Scanning;
+                self.decks.clear();
+                self.tiles.clear();
+                self.note = format!(
+                    "Listening on {} for {} seconds. Nothing is sent.",
+                    interface.name,
+                    crate::listen::SCAN_SECONDS
+                );
+                let _ = self.commands.send(Command::Scan(interface));
+            }
+            Action::Monitor => {
+                let Some(interface) = self.chosen() else {
+                    return;
+                };
+                self.phase = Phase::Monitoring;
+                self.decks.clear();
+                self.tiles.clear();
+                self.note = format!("Starting to listen on {}...", interface.name);
+                let _ = self.commands.send(Command::StartMonitor(interface));
+            }
+            Action::Stop => {
+                let _ = self.commands.send(Command::StopMonitor);
             }
         }
     }
@@ -133,29 +235,16 @@ impl App {
     }
 
     fn share_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Share / Monitor");
-        ui.add_space(8.0);
-        match &self.adapters {
-            Adapters::Pending => {
-                ui.label("Looking for wired adapters...");
-            }
-            Adapters::Found(found) => {
-                ui.label("Wired adapters:");
-                for interface in found {
-                    ui.label(format!(
-                        "{} ({})",
-                        clean(&interface.name, ADAPTER_LIMIT),
-                        interface.ip
-                    ));
-                }
-            }
-            Adapters::Unavailable(reason) => {
-                ui.label(reason);
-            }
-        }
-        ui.add_space(8.0);
-        if ui.button("Refresh adapters").clicked() {
-            self.refresh_adapters();
+        let model = find::Model {
+            adapters: &self.adapters,
+            selected: self.selected,
+            phase: self.phase,
+            note: &self.note,
+            decks: &self.decks,
+            tiles: &self.tiles,
+        };
+        if let Some(action) = find::show(ui, &model) {
+            self.act(action);
         }
     }
 

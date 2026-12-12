@@ -11,7 +11,9 @@ use std::time::Duration;
 use eframe::egui;
 use prolink::Interface;
 use prolink::adapters::{self, Policy};
+use tokio_util::sync::CancellationToken;
 
+use crate::listen::{self, DeckRow, DeckTile, ListenStatus, SCAN_SECONDS};
 use crate::text::{ADAPTER_LIMIT, LABEL_LIMIT, clean};
 
 /// How long the runtime may take to wind down after `Shutdown`.
@@ -22,6 +24,12 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 pub(crate) enum Command {
     /// List the adapters that may carry Pro DJ Link, and say why if none do.
     RefreshAdapters,
+    /// Listen for decks on this adapter for a few seconds, then report them.
+    Scan(Interface),
+    /// Listen on this adapter continuously: deck list, beat tiles, status.
+    StartMonitor(Interface),
+    /// End the continuous listener, if one runs.
+    StopMonitor,
     /// Stop everything and end the worker thread.
     Shutdown,
 }
@@ -32,6 +40,12 @@ pub(crate) enum Event {
     /// The eligible wired adapters (or why listing failed), and, when there
     /// are none, the reason to show the user.
     Adapters(Result<Vec<Interface>, String>, Option<&'static str>),
+    /// The devices heard so far (the result of a scan, or a changed monitor list).
+    Decks(Vec<DeckRow>),
+    /// One deck's beat state changed.
+    Tile(DeckTile),
+    /// What the listener says about itself.
+    Listen(ListenStatus),
 }
 
 /// The adapters the desktop may use, always under the strict wired policy.
@@ -79,6 +93,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
             return;
         }
     };
+    let mut listener: Option<CancellationToken> = None;
     // `recv` fails only when the UI dropped its sender: treat it as Shutdown.
     while let Ok(command) = commands.recv() {
         match command {
@@ -87,7 +102,42 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                 // Listing interfaces is a blocking system call.
                 runtime.spawn_blocking(move || emit(&ctx, &events, adapters_event()));
             }
-            Command::Shutdown => break,
+            Command::Scan(interface) => {
+                let (ctx, events) = (ctx.clone(), events.clone());
+                runtime.spawn(async move {
+                    let event = match listen::scan(interface, SCAN_SECONDS).await {
+                        Ok(rows) => Event::Decks(rows),
+                        Err(error) => Event::Listen(ListenStatus::Fallback {
+                            reason: clean(&format!("scan failed: {error}"), LABEL_LIMIT),
+                        }),
+                    };
+                    emit(&ctx, &events, event);
+                });
+            }
+            Command::StartMonitor(interface) => {
+                if let Some(running) = listener.take() {
+                    running.cancel();
+                }
+                let stop = CancellationToken::new();
+                listener = Some(stop.clone());
+                let (ctx, events) = (ctx.clone(), events.clone());
+                runtime.spawn(listen::monitor(
+                    interface,
+                    move |event| emit(&ctx, &events, event),
+                    stop,
+                ));
+            }
+            Command::StopMonitor => {
+                if let Some(running) = listener.take() {
+                    running.cancel();
+                }
+            }
+            Command::Shutdown => {
+                if let Some(running) = listener.take() {
+                    running.cancel();
+                }
+                break;
+            }
         }
     }
     runtime.shutdown_timeout(SHUTDOWN_GRACE);
@@ -113,7 +163,10 @@ mod tests {
     fn refresh_answers_and_shutdown_joins() {
         let (commands, events, handle) = spawn(egui::Context::default());
         commands.send(Command::RefreshAdapters).unwrap();
-        let Event::Adapters(listed, reason) = events.recv_timeout(Duration::from_secs(20)).unwrap();
+        let Event::Adapters(listed, reason) = events.recv_timeout(Duration::from_secs(20)).unwrap()
+        else {
+            panic!("expected the adapter list");
+        };
         // Whatever this machine has, an empty or failed answer explains itself.
         if !listed.as_ref().is_ok_and(|found| !found.is_empty()) {
             assert!(reason.is_some(), "no adapters but no reason given");

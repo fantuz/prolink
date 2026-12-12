@@ -3,7 +3,9 @@
 //! Prolink Desktop: the native application for the Pro DJ Link tools.
 
 mod app;
+mod listen;
 mod text;
+mod views;
 mod worker;
 
 use std::path::PathBuf;
