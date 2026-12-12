@@ -882,7 +882,24 @@ mod tests {
             notify,
         )
         .unwrap();
-        await_status(&events, &ShareStatus::Sharing);
+        // Count what arrives, so a stall says where it stopped.
+        let (mut lines, mut notes) = (0usize, 0usize);
+        let started = Instant::now();
+        loop {
+            match events.recv_timeout(Duration::from_secs(60)) {
+                Ok(ShareEvent::Status(ShareStatus::Sharing)) => break,
+                Ok(ShareEvent::Status(ShareStatus::Starting)) => {}
+                Ok(ShareEvent::Line(line)) if line == LIMIT_NOTE => notes += 1,
+                Ok(ShareEvent::Line(_)) => lines += 1,
+                other => panic!(
+                    "{other:?} after {lines} lines, {notes} limit notes, {:?}",
+                    started.elapsed()
+                ),
+            }
+        }
+        // Each stream shows about 2 MiB of 101-byte lines, then one note.
+        assert_eq!(notes, 2, "{lines} lines");
+        assert!((40_000..=42_000).contains(&lines), "{lines} lines");
         drop(supervisor);
         let all: Vec<ShareEvent> = events.try_iter().collect();
         assert!(matches!(
