@@ -236,10 +236,10 @@ Calls made by the designer (marked so the owner can overrule them):
 Owner's decision:
 
 - **Windows ships with a fallback, not blocked on a rig.** Live tiles are on
-  for Windows too. If binding the beat port fails, or discovery shows decks
-  but no beat arrives from any of them within 15 s while one should be
-  playing, Find decks drops to the discovery list (name, number, address, as
-  in 0.6) with a one-line explanation, and keeps listening. PR2 (removing Tk)
+  for Windows too. If the beat port cannot be bound, or the listener keeps
+  reporting receive errors, Find decks drops to the discovery list (name, number, address, as
+  in 0.6) with a one-line explanation, and keeps listening. A deck that is simply stopped sends no beats and
+  shows as "quiet" in its tile; that is not a failure. PR2 (removing Tk)
   is not blocked by hardware qualification. Real-rig qualification of
   Windows beat listening stays on `docs/DECK-QUALIFICATION.md` and is
   recorded when done.
