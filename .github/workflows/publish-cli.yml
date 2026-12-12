@@ -23,7 +23,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      actions: read
+      # write: start the Homebrew and installer workflows after publishing
+      actions: write
       contents: write
       # Sigstore-backed build provenance for every published file
       # (verify with `gh attestation verify <file> -R fantuz/prolink`).
@@ -113,3 +114,15 @@ jobs:
           gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > published.json
           jq -e '.draft == false and .prerelease == false' published.json
           python3 packaging/verify_release.py --verify-assets published.json outgoing/SHA256SUMS
+      # A release published with GITHUB_TOKEN raises no `release` event for
+      # other workflows, so start the follow-ups explicitly (workflow_dispatch
+      # is the one event GITHUB_TOKEN may raise).
+      - name: Start the Homebrew pin and installer checks
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run homebrew.yml -R "$GH_REPO" --ref main -f tag="$RELEASE_TAG"
+          gh workflow run installers.yml -R "$GH_REPO" --ref main
