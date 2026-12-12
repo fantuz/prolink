@@ -68,11 +68,12 @@ with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).
   package for the host OS and CPU, verify it against the release's
   `SHA256SUMS`, and install per user (see the README's *Quick install*).
   They fall back to the versioned asset names for releases before 0.6.0.
-  `.github/workflows/installers.yml` runs both against the latest release.
+  `.github/workflows/installers.yml` runs both against the latest release;
+  the publisher starts it after each release.
 - `homebrew_formula.py` writes `Formula/prolink.rb` from a release's
   `release-manifest.json` after checking every digest against `SHA256SUMS`
   and every URL against the release. `.github/workflows/homebrew.yml` runs it
-  when a release is published, installs and tests the formula with `brew` on
+  when the release publisher starts it (or by hand, with the tag), installs and tests the formula with `brew` on
   macOS Intel, Apple Silicon and Linux, and opens a pull request with the pin.
 - Executables are not code-signed or notarized (macOS Desktop is ad-hoc
   signed). Verify checksums or provenance attestations instead.
