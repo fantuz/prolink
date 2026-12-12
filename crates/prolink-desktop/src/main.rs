@@ -27,10 +27,37 @@ struct Args {
     /// Source checkout only: the directory holding the built `prolink` helper.
     #[arg(long, value_name = "DIR")]
     helper_dir: Option<PathBuf>,
+    /// Packaging smoke test: close the window after the first rendered frame
+    /// and exit 0. A window that cannot open exits non-zero.
+    #[arg(long, hide = true)]
+    smoke_exit: bool,
+}
+
+/// Wraps the application for `--smoke-exit`: the window closes once a frame
+/// has been drawn and presented.
+struct SmokeExit {
+    inner: App,
+    frames: u8,
+}
+
+impl eframe::App for SmokeExit {
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+        eframe::App::ui(&mut self.inner, ui, frame);
+        // The first frame is only presented after this call returns, so the
+        // close is requested from the second one.
+        self.frames = self.frames.saturating_add(1);
+        if self.frames >= 2 {
+            ui.ctx()
+                .send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 fn main() -> eframe::Result {
     let args = Args::parse();
+    let smoke_exit = args.smoke_exit;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([760.0, 520.0])
@@ -41,11 +68,15 @@ fn main() -> eframe::Result {
         &title(),
         options,
         Box::new(move |cc| {
-            Ok(Box::new(App::new(
-                cc.egui_ctx.clone(),
-                args.role,
-                args.helper_dir,
-            )))
+            let app = App::new(cc.egui_ctx.clone(), args.role, args.helper_dir);
+            if smoke_exit {
+                Ok(Box::new(SmokeExit {
+                    inner: app,
+                    frames: 0,
+                }))
+            } else {
+                Ok(Box::new(app))
+            }
         }),
     )
 }

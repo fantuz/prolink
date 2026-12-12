@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Native Prolink Desktop packages, built as workflow ARTIFACTS ONLY. This
+# workflow publishes no release assets and does not run on tags; it ships
+# alongside the Tk desktop (installers.yml / package-cli.yml), which it does
+# not touch.
+name: Desktop native packages
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-native.yml'
+      - 'packaging/desktop-native/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'LICENSE'
+      - 'VERSION'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, target: x86_64-unknown-linux-gnu}
+          - {os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu}
+          # Apple Silicon only on manual runs: its runners are scarce enough
+          # to stall pull requests (the same rule as installers.yml).
+          - os: ${{ github.event_name == 'workflow_dispatch' && 'macos-15' || 'macos-15-intel' }}
+            target: ${{ github.event_name == 'workflow_dispatch' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+          - {os: windows-2022, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the desktop GUI system libraries and the headless display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # xvfb + Mesa's software rasteriser give the glow (OpenGL) window a context.
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev \
+            xvfb xauth libgl1-mesa-dri libegl1 desktop-file-utils
+
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.97.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: desktop-native-${{ matrix.target }}
+
+      - name: Read the workspace version
+        id: version
+        shell: bash
+        run: echo "version=$(tr -d '\r\n' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      # Both binaries come from this one commit and target. `prolink` is built
+      # the way package-cli.yml builds it (default `live` features; the wired
+      # Windows build is the same binary). Windows: static CRT for both, via
+      # RUSTFLAGS here only, so the CLI packages' own builds are unchanged.
+      - name: Build prolink and prolink-desktop
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
+          fi
+          cargo build --locked --release --target "$TARGET" -p prolink-cli --bin prolink
+          cargo build --locked --release --target "$TARGET" -p prolink-desktop
+
+      - name: Version smoke
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bin="target/$TARGET/release"
+          ext=""; [[ "$RUNNER_OS" == Windows ]] && ext=".exe"
+          [[ "$("$bin/prolink-desktop$ext" --version | tr -d '\r')" == "prolink-desktop $VERSION" ]]
+          [[ "$("$bin/prolink$ext" --version | tr -d '\r')" == "prolink $VERSION" ]]
+          # --smoke-exit is a hidden flag.
+          if "$bin/prolink-desktop$ext" --help | grep -q smoke; then echo "--smoke-exit must stay hidden" >&2; exit 1; fi
+
+      # ---- Linux ----------------------------------------------------------
+      - name: Window smoke (built binary, headless)
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          env -u WAYLAND_DISPLAY xvfb-run -a timeout 60 "target/$TARGET/release/prolink-desktop" --role test-deck --smoke-exit
+      - name: Build the .deb and .tar.gz and check their contents
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash packaging/desktop-native/linux-deb.sh "target/$TARGET/release" "$VERSION" "$TARGET" dist
+      - name: Install the .deb, run it headless, purge it
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -eu
+          sudo apt-get install -y --no-install-recommends "./dist/Prolink-Desktop-$VERSION-$TARGET.deb"
+          [ "$(prolink-desktop --version)" = "prolink-desktop $VERSION" ]
+          [ "$(prolink --version)" = "prolink $VERSION" ]
+          env -u WAYLAND_DISPLAY xvfb-run -a timeout 60 prolink-desktop --role test-deck --smoke-exit
+          sudo apt-get purge -y prolink-desktop
+          ! command -v prolink-desktop
+          test ! -e /usr/share/applications/io.github.fantuz.ProlinkDesktop.desktop
+
+      # ---- macOS ----------------------------------------------------------
+      - name: Build the DMG, mount it, sign-check and launch the app
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash packaging/desktop-native/macos-dmg.sh "target/$TARGET/release" "$VERSION" "$TARGET" dist --smoke-window
+
+      # ---- Windows --------------------------------------------------------
+      - name: Verify the static CRT
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($exe in 'prolink-desktop.exe', 'prolink.exe') {
+            ./packaging/desktop-native/verify-windows-static-crt.ps1 -Binary "target/${{ matrix.target }}/release/$exe"
+          }
+      - name: Build Setup; install, launch, upgrade, uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >
+          ./packaging/desktop-native/windows-setup.ps1
+          -Target ${{ matrix.target }}
+          -Version ${{ steps.version.outputs.version }}
+          -BinDir target/${{ matrix.target }}/release
+          -OutDir dist
+
+      - name: List the packages
+        shell: bash
+        run: ls -l dist
+      - name: Upload the packages (artifact only; nothing is released)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Prolink-Desktop-${{ matrix.target }}-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

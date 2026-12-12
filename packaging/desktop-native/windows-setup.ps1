@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Build the per-user Windows Setup for the native Prolink Desktop and exercise
+# it: silent install, launch smoke, upgrade (install twice), uninstall.
+#
+#   windows-setup.ps1 -Target x86_64-pc-windows-msvc -Version 0.6.0 `
+#       -BinDir target\x86_64-pc-windows-msvc\release -OutDir dist
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][ValidateSet('x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc')][string] $Target,
+    [Parameter(Mandatory = $true)][string] $Version,
+    [Parameter(Mandatory = $true)][string] $BinDir,
+    [Parameter(Mandatory = $true)][string] $OutDir,
+    [string] $Makensis,
+    # Skip the window launch (the GL context), keeping --version.
+    [switch] $SkipWindowSmoke
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$machine = if ($Target -like 'aarch64*') { 43620 } else { 34404 }   # 0xAA64 / 0x8664
+
+if (-not $Makensis) {
+    $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $Makensis = $cmd.Source } else { $Makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+}
+if (-not (Test-Path -LiteralPath $Makensis)) {
+    choco install nsis --version=3.11 --yes --no-progress
+    if ($LASTEXITCODE -ne 0) { throw "NSIS install failed" }
+}
+if (-not (Test-Path -LiteralPath $Makensis)) { throw 'NSIS compiler was not installed' }
+
+$stage = Join-Path ([IO.Path]::GetTempPath()) ("prolink-desktop-setup-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path "$stage\payload" | Out-Null
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$out = (Resolve-Path $OutDir).Path
+Copy-Item -LiteralPath (Join-Path $BinDir 'prolink-desktop.exe') "$stage\payload\"
+Copy-Item -LiteralPath (Join-Path $BinDir 'prolink.exe') "$stage\payload\"
+Copy-Item -LiteralPath "$root\LICENSE" "$stage\payload\LICENSE"
+Copy-Item -LiteralPath "$PSScriptRoot\prolink-desktop.nsi" "$stage\prolink-desktop.nsi"
+
+$name = "Prolink-Desktop-$Version-$Target-setup.exe"
+$setup = Join-Path $out $name
+Push-Location $stage
+try {
+    & $Makensis /NOCD "/DAPP_VERSION=$Version" "/DNATIVE_ARCH=$machine" "/DOUT_FILE=$setup" prolink-desktop.nsi
+    if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+} finally { Pop-Location }
+
+$install = Join-Path $env:LOCALAPPDATA 'Programs\Prolink Desktop'
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktop'
+if (Test-Path -LiteralPath $install) { throw "Refusing to test over an existing install: $install" }
+
+function Invoke-Setup([string] $Exe, [string[]] $SetupArgs) {
+    $p = Start-Process -FilePath $Exe -ArgumentList $SetupArgs -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "$Exe $SetupArgs exited $($p.ExitCode)" }
+}
+
+# Silent install; installed binaries run; the window opens and closes itself.
+Invoke-Setup $setup @('/S')
+foreach ($f in 'prolink-desktop.exe', 'prolink.exe', 'LICENSE', 'Uninstall.exe') {
+    if (-not (Test-Path -LiteralPath (Join-Path $install $f))) { throw "Missing after install: $f" }
+}
+$ver = (& "$install\prolink-desktop.exe" --version).Trim()
+if ($ver -ne "prolink-desktop $Version") { throw "Unexpected desktop version: $ver" }
+$helper = (& "$install\prolink.exe" --version).Trim()
+if ($helper -ne "prolink $Version") { throw "Unexpected helper version: $helper" }
+if (-not $SkipWindowSmoke) {
+    $p = Start-Process -FilePath "$install\prolink-desktop.exe" -ArgumentList '--role', 'test-deck', '--smoke-exit' -PassThru
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'prolink-desktop --smoke-exit did not exit within 60 s' }
+    if ($p.ExitCode -ne 0) { throw "prolink-desktop --smoke-exit exited $($p.ExitCode)" }
+}
+
+# Upgrade: installing again over the existing install succeeds.
+Invoke-Setup $setup @('/S')
+if (-not (Test-Path -LiteralPath "$install\prolink-desktop.exe")) { throw 'Upgrade lost the application' }
+
+# Uninstall: the install directory is gone (the uninstaller copies itself, so wait).
+Invoke-Setup "$install\Uninstall.exe" @('/S')
+$deadline = (Get-Date).AddSeconds(60)
+while ((Test-Path -LiteralPath $install) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+if (Test-Path -LiteralPath $install) { throw "Install directory still exists: $install" }
+if (Test-Path -LiteralPath $uninstallKey) { throw 'Uninstall registry key still exists' }
+
+Remove-Item -Recurse -Force $stage
+Write-Host "Setup built and exercised: $setup"
