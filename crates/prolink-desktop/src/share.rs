@@ -869,12 +869,15 @@ mod tests {
     #[test]
     fn output_past_the_cap_is_drained() {
         let (notify, events) = collector();
-        // 3 MiB on each stream before READY: a reader that stopped at the cap
-        // would leave the helper blocked on a full pipe.
-        let flood = "head -c 3145728 /dev/zero | tr '\\0' 'x' | fold -w 100";
+        // 3 MiB on each stream, then wait for EOF, then 3 MiB more and the
+        // eject line: a reader that stopped at the cap would leave the helper
+        // blocked on a full pipe, and it would be ended after the grace
+        // instead of ejecting. `echo` ends fold's last partial line, so the
+        // eject line stands on its own.
+        let flood = "head -c 3145728 /dev/zero | tr '\\0' 'x' | fold -w 100; echo";
         let supervisor = Supervisor::spawn(
             shell(&format!(
-                "{flood}; {flood} >&2; echo '{}'; cat >/dev/null; {flood}; echo '{}'",
+                "echo '{}'; {flood}; ({flood}) >&2; cat >/dev/null; {flood}; echo '{}'",
                 prolink_cli::share_lines::READY,
                 prolink_cli::share_lines::EJECTED
             )),
@@ -882,30 +885,24 @@ mod tests {
             notify,
         )
         .unwrap();
-        // Count what arrives, so a stall says where it stopped.
-        let (mut lines, mut notes) = (0usize, 0usize);
-        let started = Instant::now();
-        loop {
-            match events.recv_timeout(Duration::from_secs(45)) {
-                Ok(ShareEvent::Status(ShareStatus::Sharing)) => break,
-                Ok(ShareEvent::Status(ShareStatus::Starting)) => {}
-                Ok(ShareEvent::Line(line)) if line == LIMIT_NOTE => notes += 1,
-                Ok(ShareEvent::Line(_)) => lines += 1,
-                other => panic!(
-                    "{other:?} after {lines} lines, {notes} limit notes, {:?}",
-                    started.elapsed()
-                ),
-            }
-        }
+        await_status(&events, &ShareStatus::Sharing);
+        let stopped = Instant::now();
+        drop(supervisor);
+        assert!(stopped.elapsed() < STOP_GRACE, "the helper was not ended");
+        let all: Vec<ShareEvent> = events.try_iter().collect();
         // Each stream shows about 2 MiB of 101-byte lines, then one note.
+        let notes = all
+            .iter()
+            .filter(|event| matches!(event, ShareEvent::Line(line) if line == LIMIT_NOTE))
+            .count();
+        let lines = all
+            .iter()
+            .filter(|event| matches!(event, ShareEvent::Line(line) if line != LIMIT_NOTE))
+            .count();
         assert_eq!(notes, 2, "{lines} lines");
         assert!((40_000..=42_000).contains(&lines), "{lines} lines");
-        drop(supervisor);
-        let all: Vec<ShareEvent> = events.try_iter().collect();
-        assert!(matches!(
-            all.last(),
-            Some(ShareEvent::Status(ShareStatus::Ejected))
-        ));
+        // Classified past the cap, after a clean exit.
+        assert_eq!(all.last(), Some(&ShareEvent::Status(ShareStatus::Ejected)));
     }
 
     #[cfg(unix)]
