@@ -2395,6 +2395,7 @@ dependencies = [
  "prolink-cli",
  "rfd",
  "serde_json",
+ "socket2",
  "tokio",
  "tokio-util",
 ]
