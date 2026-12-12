@@ -29,13 +29,6 @@ pub(crate) fn save_report(path: &Path, report: &Report) -> io::Result<()> {
     writer.flush()
 }
 
-/// Whether the export must not be shared: any error finding, or no classic
-/// catalog was inspected.
-#[allow(dead_code, reason = "consumed by the share screen in a later task")]
-pub(crate) const fn blocking(report: &Report) -> bool {
-    report.blocking()
-}
-
 /// What to tell the user when saving failed.
 pub(crate) fn save_failure(error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::AlreadyExists {
@@ -132,7 +125,7 @@ mod tests {
         let report = run_check(&scratch.0, false);
         assert_eq!(report.format(), doctor::Format::None);
         assert!(!report.classic_inspected());
-        assert!(blocking(&report));
+        assert!(report.blocking());
         assert!(
             report
                 .findings()
@@ -145,6 +138,6 @@ mod tests {
     fn a_missing_root_is_blocking_too() {
         let scratch = Scratch::new();
         let report = run_check(&scratch.0.join("absent"), true);
-        assert!(blocking(&report));
+        assert!(report.blocking());
     }
 }

@@ -63,6 +63,8 @@ pub(crate) struct Model<'a> {
     pub(crate) selected: usize,
     /// What is running.
     pub(crate) phase: Phase,
+    /// Whether a share runs: the network is taken, so nothing here starts.
+    pub(crate) sharing: bool,
     /// The status line.
     pub(crate) note: &'a str,
     /// Why live beats are off, drawn on its own line.
@@ -110,7 +112,7 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
                 );
                 if ui
                     .add_enabled(
-                        model.phase == Phase::Idle,
+                        model.phase == Phase::Idle && !model.sharing,
                         egui::RadioButton::new(model.selected == index, label),
                     )
                     .clicked()
@@ -124,7 +126,7 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
         }
     }
     let usable = matches!(model.adapters, Adapters::Found(found) if !found.is_empty());
-    let idle = model.phase == Phase::Idle;
+    let idle = model.phase == Phase::Idle && !model.sharing;
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui

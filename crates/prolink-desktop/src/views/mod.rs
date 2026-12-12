@@ -4,3 +4,4 @@
 
 pub(crate) mod check;
 pub(crate) mod find;
+pub(crate) mod share;

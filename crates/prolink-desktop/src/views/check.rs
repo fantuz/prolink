@@ -47,6 +47,8 @@ pub(crate) struct Model<'a> {
     pub(crate) analysis: bool,
     /// What is running.
     pub(crate) phase: Phase,
+    /// Whether the folder is being shared, so it cannot change or be checked.
+    pub(crate) folder_locked: bool,
     /// The status line.
     pub(crate) note: &'a str,
     /// The last report, if any.
@@ -140,7 +142,10 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
         });
         ui.add(egui::Label::new(shown).truncate());
         if ui
-            .add_enabled(idle, egui::Button::new("Choose folder\u{2026}"))
+            .add_enabled(
+                idle && !model.folder_locked,
+                egui::Button::new("Choose folder\u{2026}"),
+            )
             .clicked()
         {
             action = Some(Action::Choose);
@@ -149,7 +154,7 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
     let mut analysis = model.analysis;
     if ui
         .add_enabled(
-            idle,
+            idle && !model.folder_locked,
             egui::Checkbox::new(&mut analysis, "Also check analysis file structure"),
         )
         .changed()
@@ -160,7 +165,7 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
     ui.horizontal(|ui| {
         if ui
             .add_enabled(
-                idle && model.root.is_some(),
+                idle && !model.folder_locked && model.root.is_some(),
                 egui::Button::new("Check export"),
             )
             .clicked()

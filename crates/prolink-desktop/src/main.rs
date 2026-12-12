@@ -5,6 +5,7 @@
 mod app;
 mod check;
 mod listen;
+mod share;
 mod text;
 mod views;
 mod worker;

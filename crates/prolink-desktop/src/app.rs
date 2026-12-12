@@ -2,7 +2,7 @@
 
 //! The application window: the role chooser and the screen each role opens.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
@@ -13,8 +13,11 @@ use prolink_cli::doctor::Report;
 
 use crate::check;
 use crate::listen::{DeckRow, DeckTile, ListenStatus};
+use crate::share::{ShareEvent, ShareRequest, ShareStatus};
+use crate::text::{ADAPTER_LIMIT, clean};
 use crate::views::check as check_view;
 use crate::views::find::{self, Action, Adapters, Phase};
+use crate::views::share::{self as share_view, LOG_LINES};
 use crate::worker::{self, Command, Event};
 
 /// The version shown in the title and by `--version`.
@@ -55,7 +58,15 @@ enum Tab {
     Find,
     /// The export check.
     Check,
+    /// Sharing an export.
+    Share,
 }
+
+/// Why Find decks refuses to listen during a share.
+const SHARING: &str = "Stop sharing first";
+
+/// The status line while the window waits for the eject before closing.
+const CLOSING: &str = "Stopping sharing; waiting for decks to eject\u{2026}";
 
 /// The running application.
 #[derive(Debug)]
@@ -84,15 +95,25 @@ pub(crate) struct App {
     commands: Sender<Command>,
     events: Receiver<Event>,
     worker: Option<JoinHandle<()>>,
-    /// Development-only helper location, used once sharing exists.
-    #[allow(dead_code, reason = "consumed by the share screen in a later task")]
+    share_phase: share_view::Phase,
+    share_note: String,
+    /// The latest helper output, at most [`LOG_LINES`].
+    share_log: VecDeque<String>,
+    /// The player number the helper announced.
+    share_player: Option<u8>,
+    preferred: Option<u8>,
+    cdj3000: bool,
+    /// The window asked to close while sharing: close once the share ends.
+    closing: bool,
+    /// Development-only helper location (`--helper-dir`).
     helper_dir: Option<PathBuf>,
+    ctx: egui::Context,
 }
 
 impl App {
     /// Start the worker and open `role`, or the chooser when it is `None`.
     pub(crate) fn new(ctx: egui::Context, role: Option<Role>, helper_dir: Option<PathBuf>) -> Self {
-        let (commands, events, worker) = worker::spawn(ctx);
+        let (commands, events, worker) = worker::spawn(ctx.clone());
         let mut app = Self {
             role: None,
             adapters: Adapters::Pending,
@@ -112,7 +133,15 @@ impl App {
             commands,
             events,
             worker: Some(worker),
+            share_phase: share_view::Phase::Idle,
+            share_note: "Sharing is off.".to_owned(),
+            share_log: VecDeque::new(),
+            share_player: None,
+            preferred: None,
+            cdj3000: false,
+            closing: false,
             helper_dir,
+            ctx,
         };
         if let Some(role) = role {
             app.select(role);
@@ -184,6 +213,7 @@ impl App {
                     }
                 }
                 Event::ReportFilePicked(path) => self.save_to(path),
+                Event::Share(event) => self.share_event(event),
             }
         }
     }
@@ -212,9 +242,162 @@ impl App {
         };
     }
 
+    /// Apply what the sharing supervisor reported.
+    fn share_event(&mut self, event: ShareEvent) {
+        match event {
+            ShareEvent::Line(line) => {
+                if self.share_log.len() >= LOG_LINES {
+                    self.share_log.pop_front();
+                }
+                self.share_log.push_back(line);
+            }
+            ShareEvent::Player(number) => {
+                self.share_player = Some(number);
+                if self.share_phase == share_view::Phase::Sharing {
+                    self.share_note = self.sharing_note();
+                }
+            }
+            ShareEvent::Status(status) => self.share_status(status),
+        }
+    }
+
+    /// "Sharing as player N…", as in Tk.
+    fn sharing_note(&self) -> String {
+        let identity = self
+            .share_player
+            .map_or_else(String::new, |number| format!(" as player {number}"));
+        format!("Sharing{identity}. Press LINK on your deck and choose this source.")
+    }
+
+    /// Follow the share to its end; close the window if it was waiting.
+    fn share_status(&mut self, status: ShareStatus) {
+        use share_view::Phase;
+        let stopping = self.share_phase == Phase::Stopping;
+        match status {
+            ShareStatus::Starting if !stopping => {
+                self.share_phase = Phase::Starting;
+                "Waiting for Prolink to start sharing\u{2026}".clone_into(&mut self.share_note);
+            }
+            ShareStatus::Sharing if !stopping => {
+                self.share_phase = Phase::Sharing;
+                self.share_note = self.sharing_note();
+            }
+            ShareStatus::Starting | ShareStatus::Sharing => {}
+            ShareStatus::Ejected => self.share_ended("Media ejected. Sharing is off."),
+            ShareStatus::EjectTimedOut { pending } => self.share_ended(&format!(
+                "Sharing stopped before all decks released the export ({pending} still \
+                 mounted). Check the decks before unplugging."
+            )),
+            ShareStatus::Failed(reason) => self.share_ended(&reason),
+            ShareStatus::Stopped => {
+                self.share_ended("Sharing stopped without a clean eject. Check the helper log.");
+            }
+        }
+    }
+
+    /// Back to idle with `note`; finish closing if the window was waiting.
+    fn share_ended(&mut self, note: &str) {
+        self.share_phase = share_view::Phase::Idle;
+        note.clone_into(&mut self.share_note);
+        if self.closing {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Whether Find decks is scanning or monitoring.
+    fn listening(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
+    /// Carry out what the Share export screen asked for. Sharing and
+    /// listening never run together: each refuses while the other runs.
+    fn act_share(&mut self, action: share_view::Action) {
+        use share_view::{Action, Phase};
+        let idle = self.share_phase == Phase::Idle;
+        match action {
+            Action::Preferred(number) if idle => {
+                self.preferred = number.filter(|number| (1..=4).contains(number));
+            }
+            Action::Cdj3000(on) if idle => self.cdj3000 = on,
+            Action::Start | Action::Confirm if self.listening() => {
+                self.share_phase = Phase::Idle;
+                share_view::LISTENING.clone_into(&mut self.share_note);
+            }
+            Action::Start if idle => {
+                if self.chosen().is_some() && self.check_root.is_some() {
+                    self.share_phase = Phase::Confirming;
+                }
+            }
+            Action::Confirm if self.share_phase == Phase::Confirming => self.confirm_share(),
+            Action::Cancel if self.share_phase == Phase::Confirming => {
+                self.share_phase = Phase::Idle;
+            }
+            Action::Stop if matches!(self.share_phase, Phase::Starting | Phase::Sharing) => {
+                self.stop_share();
+            }
+            _ => {}
+        }
+    }
+
+    /// The user confirmed: ask the worker to check and start.
+    fn confirm_share(&mut self) {
+        let (Some(interface), Some(root)) = (self.chosen(), self.check_root.clone()) else {
+            self.share_phase = share_view::Phase::Idle;
+            return;
+        };
+        self.share_phase = share_view::Phase::Starting;
+        self.share_player = None;
+        self.share_log.clear();
+        "Checking the classic export before starting\u{2026}".clone_into(&mut self.share_note);
+        let request = ShareRequest {
+            interface: interface.name,
+            root,
+            preferred: self.preferred,
+            cdj3000: self.cdj3000,
+        };
+        let _ = self.commands.send(Command::StartShare {
+            request,
+            helper_dir: self.helper_dir.clone(),
+        });
+    }
+
+    /// Ask the helper to eject and exit; the final status follows.
+    fn stop_share(&mut self) {
+        self.share_phase = share_view::Phase::Stopping;
+        "Stopping: waiting for the helper to eject the media\u{2026}"
+            .clone_into(&mut self.share_note);
+        let _ = self.commands.send(Command::StopShare);
+    }
+
+    /// The window was asked to close. With a share running, refuse: stop it
+    /// and close once the helper has reported its eject (or its timeout).
+    /// Returns whether the window may close now.
+    fn close_requested(&mut self) -> bool {
+        if !self.share_phase.active() {
+            return true;
+        }
+        if !self.closing {
+            self.closing = true;
+            if self.share_phase != share_view::Phase::Stopping {
+                self.stop_share();
+            }
+            CLOSING.clone_into(&mut self.share_note);
+            if self.phase == Phase::Monitoring {
+                self.act(Action::Stop);
+            }
+        }
+        false
+    }
+
     /// Carry out what the Check USB export screen asked for.
     fn act_check(&mut self, action: check_view::Action) {
         use check_view::Action;
+        // The folder being shared stays put until sharing ends.
+        if self.share_phase != share_view::Phase::Idle
+            && matches!(action, Action::Choose | Action::Check)
+        {
+            return;
+        }
         match action {
             Action::Analysis(on) => self.check_analysis = on,
             Action::Choose => {
@@ -281,6 +464,15 @@ impl App {
 
     /// Carry out what the Find decks screen asked for.
     fn act(&mut self, action: Action) {
+        if self.share_phase != share_view::Phase::Idle
+            && matches!(
+                action,
+                Action::Refresh | Action::Select(_) | Action::Scan | Action::Monitor
+            )
+        {
+            SHARING.clone_into(&mut self.note);
+            return;
+        }
         match action {
             Action::Refresh => self.refresh_adapters(),
             Action::Select(index) => self.selected = index,
@@ -334,16 +526,22 @@ impl App {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Find, "Find decks");
             ui.selectable_value(&mut self.tab, Tab::Check, "Check USB export");
+            ui.selectable_value(&mut self.tab, Tab::Share, "Share export");
         });
         ui.separator();
-        if self.tab == Tab::Check {
-            self.check_screen(ui);
-            return;
+        match self.tab {
+            Tab::Find => self.find_screen(ui),
+            Tab::Check => self.check_screen(ui),
+            Tab::Share => self.share_export_screen(ui),
         }
+    }
+
+    fn find_screen(&mut self, ui: &mut egui::Ui) {
         let model = find::Model {
             adapters: &self.adapters,
             selected: self.selected,
             phase: self.phase,
+            sharing: self.share_phase != share_view::Phase::Idle,
             note: &self.note,
             beats_note: self.beats_unavailable.as_deref(),
             decks: &self.decks,
@@ -359,11 +557,31 @@ impl App {
             root: self.check_root.as_deref(),
             analysis: self.check_analysis,
             phase: self.check_phase,
+            folder_locked: self.share_phase != share_view::Phase::Idle,
             note: &self.check_note,
             report: self.report.as_ref(),
         };
         if let Some(action) = check_view::show(ui, &model) {
             self.act_check(action);
+        }
+    }
+
+    fn share_export_screen(&mut self, ui: &mut egui::Ui) {
+        let adapter = self
+            .chosen()
+            .map(|chosen| format!("{} ({})", clean(&chosen.name, ADAPTER_LIMIT), chosen.ip));
+        let model = share_view::Model {
+            adapter: adapter.as_deref(),
+            root: self.check_root.as_deref(),
+            preferred: self.preferred,
+            cdj3000: self.cdj3000,
+            phase: self.share_phase,
+            listening: self.listening(),
+            note: &self.share_note,
+            log: &self.share_log,
+        };
+        if let Some(action) = share_view::show(ui, &model) {
+            self.act_share(action);
         }
     }
 
@@ -377,6 +595,13 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.pump();
+        // Closing mid-share waits for the eject with the window still drawn;
+        // `share_ended` closes it. If the window goes anyway, dropping the
+        // app waits for the eject in the worker (see `Drop`).
+        if ui.ctx().input(|input| input.viewport().close_requested()) && !self.close_requested() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.role {
             None => self.chooser(ui),
             Some(Role::Share) => self.share_screen(ui),
@@ -386,7 +611,9 @@ impl eframe::App for App {
 }
 
 impl Drop for App {
-    /// Closing the window ends the worker and waits for it.
+    /// Closing the window ends the worker and waits for it. With a share
+    /// still running, that includes the helper's eject (up to
+    /// [`crate::share::STOP_GRACE`]): the helper is never killed first.
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
@@ -402,6 +629,71 @@ mod tests {
 
     fn app() -> App {
         App::new(egui::Context::default(), None, None)
+    }
+
+    #[test]
+    fn monitor_and_share_are_exclusive() {
+        let mut app = app();
+        app.check_root = Some(std::env::temp_dir());
+        for listening in [Phase::Monitoring, Phase::Scanning] {
+            app.phase = listening;
+            app.act_share(share_view::Action::Start);
+            assert_eq!(app.share_phase, share_view::Phase::Idle);
+            assert_eq!(app.share_note, "Stop listening first");
+            // A confirmation left open when listening began is refused too.
+            app.share_phase = share_view::Phase::Confirming;
+            app.act_share(share_view::Action::Confirm);
+            assert_eq!(app.share_phase, share_view::Phase::Idle);
+        }
+        app.phase = Phase::Idle;
+        for sharing in [share_view::Phase::Starting, share_view::Phase::Sharing] {
+            app.share_phase = sharing;
+            for action in [Action::Monitor, Action::Scan, Action::Refresh] {
+                app.note.clear();
+                app.act(action);
+                assert_eq!(app.phase, Phase::Idle, "{action:?} while sharing");
+                assert_eq!(app.note, "Stop sharing first");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_mid_share_waits_for_the_eject() {
+        let mut app = app();
+        app.share_status(ShareStatus::Starting);
+        app.share_status(ShareStatus::Sharing);
+        assert_eq!(app.share_phase, share_view::Phase::Sharing);
+        assert!(!app.close_requested(), "the window must wait");
+        assert_eq!(app.share_phase, share_view::Phase::Stopping);
+        assert_eq!(app.share_note, CLOSING);
+        // A late Sharing does not undo the stop; a second request still waits.
+        app.share_status(ShareStatus::Sharing);
+        assert!(!app.close_requested());
+        assert_eq!(app.share_note, CLOSING);
+        app.share_status(ShareStatus::Ejected);
+        assert_eq!(app.share_phase, share_view::Phase::Idle);
+        assert_eq!(app.share_note, "Media ejected. Sharing is off.");
+        assert!(app.close_requested());
+    }
+
+    #[test]
+    fn share_outcomes_reach_the_status_line() {
+        let mut app = app();
+        app.share_status(ShareStatus::Sharing);
+        app.share_event(ShareEvent::Player(2));
+        assert!(
+            app.share_note.starts_with("Sharing as player 2."),
+            "{}",
+            app.share_note
+        );
+        app.share_status(ShareStatus::EjectTimedOut { pending: 3 });
+        assert!(app.share_note.contains("Check the decks before unplugging"));
+        assert_eq!(app.share_phase, share_view::Phase::Idle);
+        for index in 0..(LOG_LINES + 5) {
+            app.share_event(ShareEvent::Line(index.to_string()));
+        }
+        assert_eq!(app.share_log.len(), LOG_LINES);
+        assert_eq!(app.share_log.back().map(String::as_str), Some("84"));
     }
 
     #[test]
