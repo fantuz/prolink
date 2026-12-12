@@ -20,6 +20,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use prolink::adapters::{self, Policy};
 use prolink::consume::{DbClient, NfsClient};
 use prolink::serve::{Medium, ServedSlot, ShutdownOutcome, VirtualPlayer, VirtualPlayerConfig};
 use prolink::virtual_cdj::{Numbering, VirtualCdjConfig};
@@ -952,24 +953,12 @@ async fn wait_for_stop_file(path: Option<&std::path::Path>) -> std::io::Result<(
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
     let name =
         name.ok_or("Windows LINK requires --interface; run interfaces to list eligible adapters")?;
-    let mut matching = Interface::list()?
-        .into_iter()
-        .filter(|interface| interface.name == name && interface.require_wired_link().is_ok());
-    let selected = matching.next().ok_or(
-        "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address",
-    )?;
-    if matching.next().is_some() {
-        return Err("Selected Ethernet adapter has multiple eligible IPv4 addresses".into());
-    }
-    Ok(selected)
+    Ok(adapters::choose(Some(name), Policy::StrictWired)?)
 }
 
 #[cfg(not(windows))]
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
-    let interface = match name {
-        Some(name) => Interface::named(name)?,
-        None => Interface::best_guess()?,
-    };
+    let interface = adapters::choose(name, Policy::Permissive)?;
     if !interface.is_link_local() {
         eprintln!(
             "note: {} is not on 169.254.0.0/16, which is what Pro DJ Link self-assigns from. \
@@ -981,12 +970,10 @@ fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
 }
 
 fn list_interfaces(json: bool) -> Result<(), BoxedError> {
-    let interfaces = Interface::list()?;
     #[cfg(windows)]
-    let interfaces: Vec<_> = interfaces
-        .into_iter()
-        .filter(|i| i.require_wired_link().is_ok())
-        .collect();
+    let interfaces = adapters::eligible(Policy::StrictWired)?;
+    #[cfg(not(windows))]
+    let interfaces = adapters::eligible(Policy::Permissive)?;
     if json {
         let rows: Vec<_> = interfaces
             .iter()

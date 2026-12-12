@@ -65,6 +65,7 @@
     )
 )]
 
+pub mod adapters;
 pub mod consume;
 pub mod device;
 pub mod discovery;
