@@ -886,7 +886,7 @@ mod tests {
         let (mut lines, mut notes) = (0usize, 0usize);
         let started = Instant::now();
         loop {
-            match events.recv_timeout(Duration::from_secs(60)) {
+            match events.recv_timeout(Duration::from_secs(45)) {
                 Ok(ShareEvent::Status(ShareStatus::Sharing)) => break,
                 Ok(ShareEvent::Status(ShareStatus::Starting)) => {}
                 Ok(ShareEvent::Line(line)) if line == LIMIT_NOTE => notes += 1,
