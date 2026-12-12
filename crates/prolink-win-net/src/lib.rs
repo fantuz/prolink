@@ -145,8 +145,8 @@ pub fn require_strong_wired_host(index: u32) -> io::Result<()> {
     let mut found_selected = false;
     for i in 0..count {
         let entry = unsafe { &*first.add(i) };
-        found_selected |= entry.InterfaceIndex == index && entry.Connected;
-        if entry.WeakHostReceive || entry.WeakHostSend {
+        found_selected |= entry.InterfaceIndex == index && entry.Connected != 0;
+        if entry.WeakHostReceive != 0 || entry.WeakHostSend != 0 {
             return Err(io::Error::other(
                 "Windows weak-host networking is enabled; refusing to share",
             ));

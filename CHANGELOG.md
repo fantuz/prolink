@@ -7,6 +7,20 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## Unreleased
+
+### Dependencies
+
+No wire change. Folds Dependabot #24 to #29 into one update.
+
+- `lofty` 0.24 to **0.26** (0.25 skipped: no 0.25.x builds without
+  compressed-ID3v2 support). The probe now returns `FileParseError`.
+- `windows-sys` 0.61 to **0.101** (`prolink-win-net`): `BOOLEAN` fields such
+  as `MIB_IPINTERFACE_ROW::Connected` are now `u8`, compared against zero.
+- `sha2` 0.10 to 0.11, `etherparse` 0.19 to 0.21, and the semver-compatible
+  lockfile refresh (clap, serde, tokio and others).
+- `dtolnay/rust-toolchain` action pin refreshed.
+
 ## 0.6.0 (fantuz fork)
 
 Folds the unpublished 0.5.5 and 0.5.6 work, the upstream TriMixxx 1.0.2

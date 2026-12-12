@@ -147,7 +147,10 @@ pub fn cover(path: &Path) -> Vec<u8> {
 
 /// A file opened by its contents rather than its name, its pictures read only
 /// when asked for.
-fn open(path: &Path, pictures: bool) -> lofty::error::Result<lofty::file::TaggedFile> {
+fn open(
+    path: &Path,
+    pictures: bool,
+) -> Result<lofty::file::TaggedFile, lofty::error::FileParseError> {
     lofty::probe::Probe::open(path).and_then(|probe| {
         probe
             .options(ParseOptions::new().read_cover_art(pictures))
