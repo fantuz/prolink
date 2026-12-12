@@ -166,6 +166,15 @@ pub(crate) enum Service {
 }
 
 impl Service {
+    /// A name for logs.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Portmap => "portmap",
+            Self::Mount => "mount",
+            Self::Nfs => "nfs",
+        }
+    }
+
     /// The program number this service answers for.
     pub(crate) const fn program(self) -> Program {
         match self {

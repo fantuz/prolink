@@ -1174,13 +1174,7 @@ impl VirtualCdj {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             loop {
-                let (len, from) = match socket.recv_from(&mut buffer).await {
-                    Ok(received) => received,
-                    Err(error) => {
-                        warn!(%error, "status socket closed");
-                        return;
-                    }
-                };
+                let (len, from) = socket::recv_from(&socket, &mut buffer, "status responder").await;
                 let SocketAddr::V4(from) = from else { continue };
                 let Some(datagram) = buffer.get(..len) else {
                     continue;
@@ -1256,8 +1250,15 @@ impl VirtualCdj {
 
         tokio::spawn(async move {
             loop {
-                let Ok(announcement) = announcements.recv().await else {
-                    return;
+                let announcement = match announcements.recv().await {
+                    Ok(announcement) => announcement,
+                    // Falling behind loses old claims, not the duty to defend:
+                    // a rival keeps claiming, so the next one is still answered.
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        debug!(missed, "number defender fell behind");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
                 };
                 let ours = number.load(Ordering::Relaxed);
                 let (Body::ClaimIp {
@@ -1815,11 +1816,24 @@ impl PeerAddresses {
                 .collect::<Vec<_>>(),
         ));
         let mut events = discovery.subscribe();
+        let online = discovery.online_reader();
         let shared = Arc::clone(&devices);
         let task = tokio::spawn(async move {
             loop {
-                let Ok(event) = events.recv().await else {
-                    return;
+                let event = match events.recv().await {
+                    Ok(event) => event,
+                    // Events were missed, so patching the list would leave it
+                    // wrong: rebuild it from the table instead.
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        debug!(missed, "peer list fell behind; rebuilding it");
+                        let fresh = online().into_iter().map(|device| device.ip).collect();
+                        match shared.lock() {
+                            Ok(mut devices) => *devices = fresh,
+                            Err(poisoned) => *poisoned.into_inner() = fresh,
+                        }
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
                 };
                 let ip = event.device().ip;
                 let add = !matches!(

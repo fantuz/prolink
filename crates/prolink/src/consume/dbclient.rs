@@ -418,6 +418,14 @@ impl TrackInfo {
 /// that never completes a message, not a working size.
 const MAX_BUFFER: usize = 8 * 1024 * 1024;
 
+/// The most rows one menu may claim. The largest real libraries are well under
+/// a million tracks; a count above this is corruption or hostility, and is
+/// refused before a single page is requested.
+const MAX_MENU_ROWS: u32 = 1_000_000;
+
+/// Rows reserved up front, whatever the count says.
+const RESERVE_ROWS: u32 = 4096;
+
 /// Bytes to ask the socket for at a time.
 const READ_CHUNK: usize = 16 * 1024;
 
@@ -958,11 +966,20 @@ impl DbClient {
             debug!(?kind, "the player has nothing under that");
             return Ok(Vec::new());
         }
+        if count > MAX_MENU_ROWS {
+            // Rendering it would mean millions of page requests and, before
+            // that, a reservation the allocator aborts the process on.
+            return Err(Error::Refused {
+                what: "a dbserver menu request",
+                detail: format!("{kind:?} claims {count} rows, more than {MAX_MENU_ROWS}"),
+            });
+        }
         self.render(descriptor, count).await
     }
 
     async fn render(&mut self, descriptor: Descriptor, count: u32) -> Result<Vec<MenuItem>> {
-        let mut items = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        // Grown as pages arrive; only a modest head start is trusted to the count.
+        let mut items = Vec::with_capacity(usize::try_from(count.min(RESERVE_ROWS)).unwrap_or(0));
         let mut offset = 0;
         let mut last = None;
         while offset < count {

@@ -126,6 +126,10 @@ const IO_DEADLINE: Duration = Duration::from_secs(10);
 /// set of detached sockets after repeated disconnects.
 const MAX_CONNECTIONS_PER_LISTENER: usize = 32;
 
+/// How long a listener waits after an accept error that is not the client's
+/// doing (out of descriptors, say) before trying again.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
 /// How to present the dbserver.
 #[derive(Clone, Debug)]
 pub struct DbServerConfig {
@@ -475,11 +479,31 @@ where
         // Dropping the listener task drops this JoinSet, aborting accepted
         // sessions as well as the accept loop during eject or startup failure.
         let mut clients = JoinSet::new();
+        let mut failures: u32 = 0;
         loop {
             tokio::select! {
                 _ = clients.join_next(), if !clients.is_empty() => {}
                 accepted = listener.accept() => {
-                    let Ok((stream, peer)) = accepted else { return };
+                    // A failed accept used to end browsing for the session. A
+                    // client that reset before we took it is routine; running
+                    // out of descriptors passes once sessions close, so wait
+                    // a little and keep listening.
+                    let (stream, peer) = match accepted {
+                        Ok(accepted) => accepted,
+                        Err(error) if socket::is_transient(&error) => {
+                            debug!(%error, "dbserver accept: client went away");
+                            continue;
+                        }
+                        Err(error) => {
+                            failures = failures.saturating_add(1);
+                            if failures == 1 || failures % 100 == 0 {
+                                warn!(%error, failures, "dbserver accept failed; retrying");
+                            }
+                            tokio::time::sleep(ACCEPT_BACKOFF).await;
+                            continue;
+                        }
+                    };
+                    failures = 0;
                     if clients.len() < MAX_CONNECTIONS_PER_LISTENER {
                         clients.spawn(handle(stream, peer));
                     } else {
