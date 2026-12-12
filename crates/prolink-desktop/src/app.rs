@@ -9,8 +9,11 @@ use std::thread::JoinHandle;
 
 use eframe::egui::{self, RichText};
 use prolink::Interface;
+use prolink_cli::doctor::Report;
 
+use crate::check;
 use crate::listen::{DeckRow, DeckTile, ListenStatus};
+use crate::views::check as check_view;
 use crate::views::find::{self, Action, Adapters, Phase};
 use crate::worker::{self, Command, Event};
 
@@ -45,6 +48,15 @@ const CARDS: [(&str, &str, Role); 2] = [
     ),
 ];
 
+/// The tabs of the Share / Monitor role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    /// Adapters, scan and live tiles.
+    Find,
+    /// The export check.
+    Check,
+}
+
 /// The running application.
 #[derive(Debug)]
 pub(crate) struct App {
@@ -62,6 +74,13 @@ pub(crate) struct App {
     listening_on: String,
     decks: Vec<DeckRow>,
     tiles: BTreeMap<u8, DeckTile>,
+    tab: Tab,
+    /// The export folder chosen on the Check screen.
+    check_root: Option<PathBuf>,
+    check_analysis: bool,
+    check_phase: check_view::Phase,
+    check_note: String,
+    report: Option<Report>,
     commands: Sender<Command>,
     events: Receiver<Event>,
     worker: Option<JoinHandle<()>>,
@@ -84,6 +103,12 @@ impl App {
             listening_on: String::new(),
             decks: Vec::new(),
             tiles: BTreeMap::new(),
+            tab: Tab::Find,
+            check_root: None,
+            check_analysis: false,
+            check_phase: check_view::Phase::Idle,
+            check_note: String::new(),
+            report: None,
             commands,
             events,
             worker: Some(worker),
@@ -149,6 +174,68 @@ impl App {
                     self.tiles.insert(tile.number, tile);
                 }
                 Event::Listen(status) => self.listen_status(status),
+                Event::Checked(result) => self.checked(result),
+                Event::FolderPicked(folder) => {
+                    self.check_phase = check_view::Phase::Idle;
+                    if let Some(folder) = folder {
+                        self.check_root = Some(folder);
+                        self.report = None;
+                        "Ready to check.".clone_into(&mut self.check_note);
+                    }
+                }
+                Event::ReportFilePicked(path) => self.save_to(path),
+            }
+        }
+    }
+
+    /// Show the outcome of an export check.
+    fn checked(&mut self, result: Result<Report, String>) {
+        self.check_phase = check_view::Phase::Idle;
+        match result {
+            Ok(report) => {
+                self.check_note = check_view::summary(&report);
+                self.report = Some(report);
+            }
+            Err(reason) => self.check_note = format!("The check failed: {reason}"),
+        }
+    }
+
+    /// Write the report to the path the user picked, never over a file.
+    fn save_to(&mut self, path: Option<PathBuf>) {
+        self.check_phase = check_view::Phase::Idle;
+        let (Some(path), Some(report)) = (path, &self.report) else {
+            return;
+        };
+        self.check_note = match check::save_report(&path, report) {
+            Ok(()) => "Report saved. Review any track paths before sharing it.".to_owned(),
+            Err(error) => check::save_failure(&error),
+        };
+    }
+
+    /// Carry out what the Check USB export screen asked for.
+    fn act_check(&mut self, action: check_view::Action) {
+        use check_view::Action;
+        match action {
+            Action::Analysis(on) => self.check_analysis = on,
+            Action::Choose => {
+                self.check_phase = check_view::Phase::Dialog;
+                let _ = self.commands.send(Command::PickFolder);
+            }
+            Action::Save => {
+                self.check_phase = check_view::Phase::Dialog;
+                let _ = self.commands.send(Command::PickReportFile);
+            }
+            Action::Check => {
+                let Some(root) = self.check_root.clone() else {
+                    return;
+                };
+                self.check_phase = check_view::Phase::Checking;
+                self.report = None;
+                "Checking the export locally...".clone_into(&mut self.check_note);
+                let _ = self.commands.send(Command::Check {
+                    root,
+                    analysis: self.check_analysis,
+                });
             }
         }
     }
@@ -244,6 +331,15 @@ impl App {
     }
 
     fn share_screen(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Find, "Find decks");
+            ui.selectable_value(&mut self.tab, Tab::Check, "Check USB export");
+        });
+        ui.separator();
+        if self.tab == Tab::Check {
+            self.check_screen(ui);
+            return;
+        }
         let model = find::Model {
             adapters: &self.adapters,
             selected: self.selected,
@@ -255,6 +351,19 @@ impl App {
         };
         if let Some(action) = find::show(ui, &model) {
             self.act(action);
+        }
+    }
+
+    fn check_screen(&mut self, ui: &mut egui::Ui) {
+        let model = check_view::Model {
+            root: self.check_root.as_deref(),
+            analysis: self.check_analysis,
+            phase: self.check_phase,
+            note: &self.check_note,
+            report: self.report.as_ref(),
+        };
+        if let Some(action) = check_view::show(ui, &model) {
+            self.act_check(action);
         }
     }
 
@@ -308,6 +417,23 @@ mod tests {
         app.listen_status(ListenStatus::Listening);
         assert_eq!(app.beats_unavailable.as_deref(), Some(kept.as_str()));
         assert_eq!(app.phase, Phase::Monitoring);
+    }
+
+    #[test]
+    fn saving_over_an_existing_file_is_refused_with_a_clear_note() {
+        let dir = std::env::temp_dir().join(format!("prolink-app-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = app();
+        app.checked(Ok(check::run_check(&dir, false)));
+        let target = dir.join("report.json");
+        app.save_to(Some(target.clone()));
+        assert!(app.check_note.contains("saved"), "{}", app.check_note);
+        app.save_to(Some(target));
+        assert_eq!(
+            app.check_note,
+            "A file with that name already exists; choose another name."
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

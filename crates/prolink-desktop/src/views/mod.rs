@@ -2,4 +2,5 @@
 
 //! Pure egui drawing for each screen; state lives in the app.
 
+pub(crate) mod check;
 pub(crate) mod find;

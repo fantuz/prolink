@@ -341,11 +341,18 @@ fn library_check_matches_the_cli_json() -> Result<(), Box<dyn std::error::Error>
             command.arg("--check-analysis");
         }
         let output = command.arg("--").arg(&fixture.0).output()?;
-        let cli: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        let library = serde_json::to_value(prolink_cli::doctor::check(&fixture.0, check_analysis))?;
-        assert_eq!(library, cli, "check_analysis={check_analysis}");
+        let mut library = Vec::new();
+        prolink_cli::doctor::write_json(
+            &mut library,
+            &prolink_cli::doctor::check(&fixture.0, check_analysis),
+        )?;
+        assert_eq!(
+            library, output.stdout,
+            "raw bytes differ, check_analysis={check_analysis}"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&library)?;
         assert!(
-            library.get("schema_version").is_some(),
+            report.get("schema_version").is_some(),
             "the report is the unwrapped object"
         );
     }

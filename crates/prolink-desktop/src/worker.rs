@@ -4,6 +4,7 @@
 //! drawing. The UI sends [`Command`]s and drains [`Event`]s; after every event
 //! the worker asks egui for a repaint, so the UI never has to poll.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -11,8 +12,10 @@ use std::time::Duration;
 use eframe::egui;
 use prolink::Interface;
 use prolink::adapters::{self, Policy};
+use prolink_cli::doctor::Report;
 use tokio_util::sync::CancellationToken;
 
+use crate::check;
 use crate::listen::{self, DeckRow, DeckTile, ListenStatus, SCAN_SECONDS};
 use crate::text::{ADAPTER_LIMIT, LABEL_LIMIT, clean};
 
@@ -30,6 +33,12 @@ pub(crate) enum Command {
     StartMonitor(Interface),
     /// End the continuous listener, if one runs.
     StopMonitor,
+    /// Check the export under `root`; `analysis` also validates analysis files.
+    Check { root: PathBuf, analysis: bool },
+    /// Ask the user for the export folder, in a native dialog.
+    PickFolder,
+    /// Ask the user where to save the report, in a native dialog.
+    PickReportFile,
     /// Stop everything and end the worker thread.
     Shutdown,
 }
@@ -46,6 +55,12 @@ pub(crate) enum Event {
     Tile(DeckTile),
     /// What the listener says about itself.
     Listen(ListenStatus),
+    /// The export check finished, or its task failed.
+    Checked(Result<Report, String>),
+    /// The folder the user picked, or `None` when they cancelled.
+    FolderPicked(Option<PathBuf>),
+    /// The report path the user picked, or `None` when they cancelled.
+    ReportFilePicked(Option<PathBuf>),
 }
 
 /// The adapters the desktop may use, always under the strict wired policy.
@@ -144,6 +159,44 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                     stop.clone(),
                 ));
                 listener = Some(Listener { stop, task });
+            }
+            Command::Check { root, analysis } => {
+                let (ctx, events) = (ctx.clone(), events.clone());
+                // Reading a catalog and its files is blocking work.
+                runtime.spawn(async move {
+                    let result =
+                        tokio::task::spawn_blocking(move || check::run_check(&root, analysis))
+                            .await
+                            .map_err(|error| {
+                                clean(&format!("the check stopped: {error}"), LABEL_LIMIT)
+                            });
+                    emit(&ctx, &events, Event::Checked(result));
+                });
+            }
+            // Dialogs run as tasks, so the worker keeps serving commands.
+            Command::PickFolder => {
+                let (ctx, events) = (ctx.clone(), events.clone());
+                runtime.spawn(async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Choose the folder containing PIONEER")
+                        .pick_folder()
+                        .await
+                        .map(|handle| handle.path().to_path_buf());
+                    emit(&ctx, &events, Event::FolderPicked(picked));
+                });
+            }
+            Command::PickReportFile => {
+                let (ctx, events) = (ctx.clone(), events.clone());
+                runtime.spawn(async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Save the export report")
+                        .set_file_name(check::DEFAULT_REPORT_NAME)
+                        .add_filter("JSON report", &["json"])
+                        .save_file()
+                        .await
+                        .map(|handle| handle.path().to_path_buf());
+                    emit(&ctx, &events, Event::ReportFilePicked(picked));
+                });
             }
             Command::StopMonitor => retire(&mut listener, |event| emit(ctx, events, event)),
             Command::Shutdown => {
