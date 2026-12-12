@@ -79,6 +79,26 @@ fn emit(ctx: &egui::Context, events: &Sender<Event>, event: Event) {
     }
 }
 
+/// The running continuous listener.
+#[derive(Debug)]
+struct Listener {
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// End the listener, if any, and say so only if it was still running. A
+/// session that ended by itself (failure, adapter change) has already
+/// reported; a `Stopped` now would idle whatever replaces it.
+fn retire(listener: &mut Option<Listener>, emit: impl Fn(Event)) {
+    if let Some(running) = listener.take() {
+        let live = !running.task.is_finished();
+        running.stop.cancel();
+        if live {
+            emit(Event::Listen(ListenStatus::Stopped));
+        }
+    }
+}
+
 /// The worker's main loop, on its own thread.
 fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>) {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -93,7 +113,7 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
             return;
         }
     };
-    let mut listener: Option<CancellationToken> = None;
+    let mut listener: Option<Listener> = None;
     // `recv` fails only when the UI dropped its sender: treat it as Shutdown.
     while let Ok(command) = commands.recv() {
         match command {
@@ -115,28 +135,20 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                 });
             }
             Command::StartMonitor(interface) => {
-                if let Some(running) = listener.take() {
-                    running.cancel();
-                    emit(ctx, events, Event::Listen(ListenStatus::Stopped));
-                }
+                retire(&mut listener, |event| emit(ctx, events, event));
                 let stop = CancellationToken::new();
-                listener = Some(stop.clone());
                 let (ctx, events) = (ctx.clone(), events.clone());
-                runtime.spawn(listen::monitor(
+                let task = runtime.spawn(listen::monitor(
                     interface,
                     move |event| emit(&ctx, &events, event),
-                    stop,
+                    stop.clone(),
                 ));
+                listener = Some(Listener { stop, task });
             }
-            Command::StopMonitor => {
-                if let Some(running) = listener.take() {
-                    running.cancel();
-                }
-                emit(ctx, events, Event::Listen(ListenStatus::Stopped));
-            }
+            Command::StopMonitor => retire(&mut listener, |event| emit(ctx, events, event)),
             Command::Shutdown => {
                 if let Some(running) = listener.take() {
-                    running.cancel();
+                    running.stop.cancel();
                 }
                 break;
             }
@@ -160,6 +172,35 @@ pub(crate) fn spawn(ctx: egui::Context) -> (Sender<Command>, Receiver<Event>, Jo
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[tokio::test]
+    async fn a_finished_session_is_retired_without_a_stopped_event() {
+        let sent = std::sync::Mutex::new(Vec::new());
+        let note = |event| sent.lock().unwrap().push(event);
+        // A session that ended by itself (Failed, AdapterChanged).
+        let task = tokio::spawn(async {});
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let mut listener = Some(Listener {
+            stop: CancellationToken::new(),
+            task,
+        });
+        retire(&mut listener, &note);
+        assert!(listener.is_none());
+        assert!(sent.lock().unwrap().is_empty(), "spurious Stopped");
+        // A live session is cancelled and reported.
+        let task = tokio::spawn(std::future::pending::<()>());
+        let mut listener = Some(Listener {
+            stop: CancellationToken::new(),
+            task,
+        });
+        retire(&mut listener, &note);
+        assert!(matches!(
+            sent.lock().unwrap().as_slice(),
+            [Event::Listen(ListenStatus::Stopped)]
+        ));
+    }
 
     #[test]
     fn refresh_answers_and_shutdown_joins() {
