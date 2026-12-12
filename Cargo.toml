@@ -28,11 +28,12 @@ prolink-rekordbox = { version = "0.6.0", path = "crates/prolink-rekordbox" }
 binrw = "0.15"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
-etherparse = "0.19.1"
-# Reading a plain file's tags when a player asks for them. 0.24, not 0.25:
-# 0.25.3 and 0.25.4 do not build without their default feature (compressed
-# ID3v2 frames), and that one brings flate2 and four crates more.
-lofty = { version = "0.24", default-features = false }
+etherparse = "0.21.1"
+# Reading a plain file's tags when a player asks for them. 0.26, skipping 0.25:
+# every 0.25.x (through 0.25.5) fails to build without its default feature
+# (compressed ID3v2 frames), and that one brings flate2 and four crates more.
+# 0.26.0 fixed the no-compression path.
+lofty = { version = "0.26", default-features = false }
 network-interface = "2"
 pcap-file = "3"
 # This upstream revision makes XML optional; the settings helper never uses it.
@@ -40,7 +41,7 @@ rekordcrate = { version = "=0.3.0", git = "https://github.com/Holzhaus/rekordcra
 # statvfs, for the size a served medium is announced with: safe bindings,
 # where this workspace forbids `unsafe`.
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
 tokio = "1"
 tracing = "0.1"
