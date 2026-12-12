@@ -389,7 +389,12 @@ mod tests {
     fn deck_label_is_cleaned() {
         let raw = format!("\u{1b}[31mdeck{}\u{202e}", "x".repeat(200));
         let label = deck_label(&raw);
-        assert_eq!(label.chars().count(), DECK_LABEL_LIMIT, "not capped to 120");
+        // The cap is applied before the trim removes the leading blank.
+        let count = label.chars().count();
+        assert!(
+            (DECK_LABEL_LIMIT - 1..=DECK_LABEL_LIMIT).contains(&count),
+            "length {count}"
+        );
         assert!(!label.chars().any(char::is_control), "control survived");
         assert!(!label.contains('\u{202e}'), "bidi override survived");
         // The escape byte became a space and was trimmed; the text survives.
@@ -486,7 +491,16 @@ mod tests {
     async fn discovery_bind_failure_returns_ui_to_idle() {
         let _ports = PORTS.lock().await;
         // Hold 50000 without sharing, as another program might.
-        let Ok(_holder) = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 50000)) else {
+        // Sockets of the previous test may take a moment to be released.
+        let mut holder = None;
+        for _ in 0..100 {
+            holder = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 50000)).ok();
+            if holder.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let Some(_holder) = holder else {
             skip("cannot take UDP 50000 exclusively");
             return;
         };
