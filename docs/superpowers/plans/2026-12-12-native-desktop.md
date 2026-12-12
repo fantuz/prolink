@@ -49,8 +49,8 @@ file dialogs, `xdg-portal` backend on Linux), serde_json. Packaging uses NSIS
 ## Review Focus
 
 1. **The adapter disappears or changes address while monitoring.** The
-   listener keeps running but shows "adapter changed: refresh". It never
-   silently re-routes. Test in Task 4.
+   listener stops and shows "adapter changed: refresh". It never keeps
+   running on a changed route and never silently re-routes.
 2. **Deck names with control characters, RTL marks or 200+ chars** show cleaned
    and capped, and the layout doesn't break. Test in Task 3 (`clean`) and
    Task 4 (tile label).

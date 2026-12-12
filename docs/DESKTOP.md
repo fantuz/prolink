@@ -1,5 +1,7 @@
 # Prolink Desktop
 
+This guide describes the released Python/Tk application. A native preview is described in [Native Prolink Desktop (preview)](#native-prolink-desktop-preview).
+
 Download the Desktop build for your OS and architecture from
 [Prolink Releases](https://github.com/fantuz/prolink/releases/latest). Verify its
 SHA-256 using the published `SHA256SUMS`. The application uses the same Rust CLI
@@ -81,6 +83,74 @@ prolink test-deck -- "/path/to/export"
 prolink test-deck --folder 0 -- "/path/to/export"
 prolink test-deck --track 123 -- "/path/to/export"
 ```
+
+## Native Prolink Desktop (preview)
+
+A native rewrite of this application, `crates/prolink-desktop` (Rust, eframe/egui
+with the glow renderer), is being prepared **beside** the Tk app. The released
+Desktop on the Releases page is still the Tk app described in the rest of this
+guide. The native preview is published only as **CI artifacts** of the
+`Desktop native` workflow (`.github/workflows/desktop-native.yml`), never as a
+release asset, and replacing the Tk app is a separate, later change.
+
+It has the same two roles, chosen at launch (`--role share` or `--role test-deck`
+skips the chooser): **Share / Monitor** (tabs **Find decks**, **Check USB export** and
+**Share export**) and **Test Deck**.
+`--version` prints the version. `--helper-dir` points a source checkout at a
+development build of `prolink`; it is refused beside a bundled `prolink`.
+
+What it adds or changes compared with Tk:
+
+- **Live deck tiles** in **Find decks**: tempo (BPM), beat-in-bar dots, and
+  "quiet" when a deck stops sending beats. This is **beats only**. Player
+  status and track details need an announced virtual CDJ, which Find decks
+  never starts, so it shows no play state or track. It still never transmits.
+- A scan listens for 12 seconds. If no LINK traffic arrives for 15 seconds, a
+  firewall hint appears. If the beat port cannot be bound, or the beat
+  listener stops, the deck list stays and the app says why instead of showing
+  stale tiles.
+- Every 5 seconds the chosen adapter is compared with the system. If it
+  disappears or its address changes, listening stops with "adapter changed:
+  refresh" and never re-routes by itself.
+- If UDP 50000 is busy (another Prolink or rekordbox on the same computer),
+  listening fails with a clear reason.
+- **Check USB export** is the same report as `prolink-offline doctor --json`;
+  a saved JSON file is byte-identical and never overwrites an existing file.
+- **Share export** runs the bundled `prolink serve --stop-on-stdin-eof` as a
+  supervised child after a preflight: a wired adapter, no blocking doctor
+  finding, and a helper whose version equals the app's. It cannot run at the
+  same time as listening. Closing the window mid-share keeps it open with
+  "Stopping sharing; waiting for decks to eject..." for up to 30 seconds (Tk
+  waits 8); the helper is ended only if it has not stopped by then. Helper
+  output is capped at 2 MiB on screen but always read.
+- **Test Deck** is the same local loopback probe (first 500 rows, find,
+  playlists, open / test load).
+
+**Packages** are named `Prolink-Desktop-<version>-<target>`: a Windows
+`-setup.exe` (per-user NSIS, static CRT), a macOS `.dmg` (ad-hoc signed, not
+notarized; the project buys no signing), and a Linux `.deb` and `.tar.gz`. The
+Apple Silicon DMG is built only on a manual run of the workflow. The Windows
+Setup installs as **Prolink Desktop Preview** in its own folder with its own
+uninstall entry and a Start Menu shortcut "Prolink Desktop (preview)", so it
+sits next to the Tk app instead of replacing it. Layout and CI checks:
+[packaging/README.md](../packaging/README.md).
+
+**Known limitations**
+
+- The window needs OpenGL 2.0 or newer. A Windows PC or VM with no GPU driver
+  (some remote sessions and GPU-less VMs offer only Microsoft's OpenGL 1.1)
+  cannot open it and reports "egui_glow requires opengl 2.0+". CI works around
+  this with a software renderer for its smoke test only; nothing is bundled.
+  Use the Tk app there.
+- The live tiles are not
+  yet qualified on a real Windows rig; follow the
+  [deck qualification checklist](DECK-QUALIFICATION.md).
+- Not part of this preview: switching releases to the native app, taking over
+  the Tk installer identity and removing the Tk app.
+
+Design and plan:
+[spec](superpowers/specs/2026-12-12-native-desktop-design.md),
+[plan](superpowers/plans/2026-12-12-native-desktop.md).
 
 ## Test and build
 

@@ -11,9 +11,21 @@ by [`work_log/`](work_log/README.md).
 
 ### New
 
-No wire change. `Monitor::beats_alive()` reports whether the beat listener
-task is still running, so a front end can tell that a failed beat socket has
-stopped the tables from changing.
+No wire change.
+
+- **Native Prolink Desktop preview** (`crates/prolink-desktop`, eframe/egui),
+  published as CI artifacts only; the Tk app remains the released Desktop.
+  Live deck tiles (tempo and beat-in-bar, listen-only), export check, share
+  and Test Deck. Packages: Windows Setup (installs beside the Tk app), macOS
+  DMG (ad-hoc signed), Linux `.deb` and `.tar.gz`. See
+  [`docs/DESKTOP.md`](docs/DESKTOP.md).
+- `prolink::adapters` holds the adapter rules (permissive or strict wired)
+  that the CLI and the native Desktop share; CLI behaviour is unchanged.
+- `prolink-cli` gains a library target (`prolink_cli`: doctor, Test Deck and
+  the `serve` share-line contract) so the Desktop reuses them in process.
+- `Monitor::beats_alive()` reports whether the beat listener task is still
+  running, so a front end can tell that a failed beat socket has stopped the
+  tables from changing.
 
 ### Dependencies
 
