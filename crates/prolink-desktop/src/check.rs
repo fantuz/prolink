@@ -2,7 +2,7 @@
 
 //! The export check: run the offline doctor in-process and save its report.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -16,18 +16,54 @@ pub(crate) fn run_check(root: &Path, analysis: bool) -> Report {
     doctor::check(root, analysis)
 }
 
-/// Save `report` to a new file at `path`, as the same bytes
-/// `prolink-offline doctor --json` prints. An existing file is never touched.
+/// The bytes `prolink-offline doctor --json` prints for `report`.
+///
+/// # Errors
+/// Any failure to serialise the report.
+pub(crate) fn report_bytes(report: &Report) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    doctor::write_json(&mut bytes, report)?;
+    Ok(bytes)
+}
+
+/// Save `bytes` to a new file at `path`. An existing file is never touched,
+/// and a file this call created but could not finish is removed, so a failed
+/// save leaves nothing behind.
 ///
 /// # Errors
 /// [`io::ErrorKind::AlreadyExists`] when `path` exists, or any other failure
 /// to create or write the file.
-pub(crate) fn save_report(path: &Path, report: &Report) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let mut writer = BufWriter::new(file);
-    doctor::write_json(&mut writer, report)?;
-    writer.flush()
+pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_new(path, |file| {
+        let mut writer = BufWriter::new(file);
+        writer.write_all(bytes)?;
+        writer.flush()
+    })
 }
+
+/// Create `path` (never over an existing file), let `write` fill it, and
+/// remove it again if `write` fails.
+fn write_new(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let result = write(&mut file);
+    if result.is_err() {
+        drop(file);
+        // Best effort: the write error is the one worth reporting.
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// Save the report bytes and say what happened, in words for the status line.
+pub(crate) fn save_note(path: &Path, bytes: &[u8]) -> String {
+    match save_bytes(path, bytes) {
+        Ok(()) => SAVED_NOTE.to_owned(),
+        Err(error) => save_failure(&error),
+    }
+}
+
+/// The status line after a successful save.
+pub(crate) const SAVED_NOTE: &str = "Report saved. Review any track paths before sharing it.";
 
 /// What to tell the user when saving failed.
 pub(crate) fn save_failure(error: &io::Error) -> String {
@@ -49,6 +85,11 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+
+    /// Serialise and save, as the application does in two steps.
+    fn save_report(path: &Path, report: &Report) -> io::Result<()> {
+        save_bytes(path, &report_bytes(report)?)
+    }
 
     /// A scratch directory removed on drop.
     struct Scratch(PathBuf);
@@ -80,6 +121,12 @@ mod tests {
         let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/export.pdb");
         if catalog.exists() {
             fs::copy(&catalog, rekordbox.join("export.pdb")).unwrap();
+        } else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "the fixture {} is missing on CI",
+                catalog.display()
+            );
         }
         scratch
     }
@@ -139,5 +186,28 @@ mod tests {
         let scratch = Scratch::new();
         let report = run_check(&scratch.0.join("absent"), true);
         assert!(report.blocking());
+    }
+
+    #[test]
+    fn a_failed_write_removes_the_partial_file() {
+        let scratch = Scratch::new();
+        let target = scratch.0.join("partial.json");
+        let error = write_new(&target, |file| {
+            file.write_all(b"{\"half\":")?;
+            Err(io::Error::other("disk full"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "disk full");
+        assert!(!target.exists(), "a partial report was left behind");
+        // A refused save (the file exists) must not delete that file, and
+        // must not run the writer at all.
+        fs::write(&target, b"keep").unwrap();
+        let refused = write_new(&target, |_| panic!("must not write")).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+        assert_eq!(
+            save_note(&target, b"x"),
+            "A file with that name already exists; choose another name."
+        );
     }
 }

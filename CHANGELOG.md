@@ -99,6 +99,12 @@ analysis): no DJM or CDJ-3000 is in `captures/`. All API changes are additive.
   `Packet::Other` that `beat::decode` still returns; `Monitor::position`
   (with `PositionSource::PrecisePacket`), `Monitor::absolute_position` and
   `POSITION_STALE_AFTER`. A beat-grid estimate for older decks is not done.
+- **Desktop: saving the check report no longer blocks the window** and a
+  failed write removes the partial file (it never touches an existing one).
+  The share log keeps reading through a transient pipe error and says why it
+  stopped on a hard one. No wire change.
+- `docs/COMPARISON.md`: how Prolink compares with the other PRO DJ LINK
+  projects, linked from the README.
 - The `djl`, `beat` and `status` fuzz targets drive the new decoders.
 - `docs/PROTOCOL.md` §2.6, §3.5 and §3.6 describe the literature-only
   layouts with their sources; §3.3 describes the media query code as it is.

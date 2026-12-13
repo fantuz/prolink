@@ -54,4 +54,20 @@ mod tests {
     fn clean_caps_by_characters_not_bytes() {
         assert_eq!(clean(&"é".repeat(300), ADAPTER_LIMIT).chars().count(), 120);
     }
+
+    #[test]
+    fn clean_of_only_unprintable_text_is_empty() {
+        assert_eq!(clean("\u{7}\u{200b}\u{202e}\u{feff}\n\t", 512), "");
+        assert_eq!(clean("", 512), "");
+    }
+
+    #[test]
+    fn clean_replaces_bidi_isolates_and_marks() {
+        // U+2066 to U+2069 are the isolates; U+200E/U+200F and U+061C are marks.
+        assert_eq!(
+            clean("a\u{2066}b\u{2067}c\u{2068}d\u{2069}e", 512),
+            "a b c d e"
+        );
+        assert_eq!(clean("x\u{200e}y\u{200f}z\u{061c}w", 512), "x y z w");
+    }
 }

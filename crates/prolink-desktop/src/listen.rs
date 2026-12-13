@@ -391,6 +391,10 @@ pub(crate) mod tests {
     fn deck_label_is_cleaned() {
         let raw = format!("\u{1b}[31mdeck{}\u{202e}", "x".repeat(200));
         let label = deck_label(&raw);
+        assert!(
+            !label.is_empty(),
+            "a hostile name must not clean to nothing"
+        );
         // The cap is applied before the trim removes the leading blank.
         let count = label.chars().count();
         assert!(

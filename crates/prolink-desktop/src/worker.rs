@@ -52,6 +52,8 @@ pub(crate) enum Command {
     PickFolder,
     /// Ask the user where to save the report, in a native dialog.
     PickReportFile,
+    /// Write the serialised report to a new file (never over one).
+    SaveReport { path: PathBuf, json: Vec<u8> },
     /// Stop everything and end the worker thread. A running share is stopped
     /// first and given its full grace to eject, so this can take up to
     /// [`share::STOP_GRACE`] and a little more.
@@ -76,6 +78,8 @@ pub(crate) enum Event {
     FolderPicked(Option<PathBuf>),
     /// The report path the user picked, or `None` when they cancelled.
     ReportFilePicked(Option<PathBuf>),
+    /// The report was saved, or why not: the words for the status line.
+    ReportSaved(String),
     /// What the sharing supervisor reported.
     Share(ShareEvent),
     /// The Test Deck probe's report, or why it failed.
@@ -385,6 +389,18 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
             }
             Command::PickFolder => open_dialog(&runtime, ctx, events, false),
             Command::PickReportFile => open_dialog(&runtime, ctx, events, true),
+            Command::SaveReport { path, json } => {
+                let (ctx, events) = (ctx.clone(), events.clone());
+                // File I/O on a possibly slow disk is blocking work.
+                runtime.spawn(async move {
+                    let note = tokio::task::spawn_blocking(move || check::save_note(&path, &json))
+                        .await
+                        .unwrap_or_else(|error| {
+                            clean(&format!("saving stopped: {error}"), LABEL_LIMIT)
+                        });
+                    emit(&ctx, &events, Event::ReportSaved(note));
+                });
+            }
             Command::StartShare {
                 request,
                 helper_dir,

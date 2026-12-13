@@ -16,6 +16,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - 'deny.toml'
+      - '.cargo/**'
       - 'LICENSE'
       - 'VERSION'
 
@@ -62,6 +64,8 @@ jobs:
             xvfb xauth libgl1-mesa-dri libegl1 desktop-file-utils \
             libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-egl1 libx11-xcb1
 
+      # Keep this version equal to rust-toolchain.toml and ci.yml; the three
+      # are bumped together.
       - name: Install the pinned toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:

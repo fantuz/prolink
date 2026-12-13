@@ -92,14 +92,23 @@ jobs:
           sudo ip link add prolink0 type dummy
           sudo ip addr add 169.254.77.1/16 dev prolink0
           sudo ip link set prolink0 up
+          # Remember the old value for the cleanup step.
+          sysctl -n net.ipv4.ip_unprivileged_port_start > "$RUNNER_TEMP/port_start"
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
-          cargo test --locked -p prolink-desktop the_real_helper_shares_and_ejects
+          # The test runs the built `prolink`: build it explicitly, with the
+          # same features as the rest of this job.
+          cargo build --locked --all-features -p prolink-cli --bin prolink
+          cargo test --locked --all-features -p prolink-desktop the_real_helper_shares_and_ejects
         env:
           PROLINK_TEST_SERVE_INTERFACE: prolink0
 
-      - name: Remove the dummy LINK interface
+      - name: Undo the dummy LINK interface and the port sysctl
         if: always()
-        run: sudo ip link delete prolink0 || true
+        run: |
+          sudo ip link delete prolink0 || true
+          if [ -s "$RUNNER_TEMP/port_start" ]; then
+            sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$(cat "$RUNNER_TEMP/port_start")" || true
+          fi
 
       - name: Documentation
         run: cargo doc --workspace --no-deps --all-features --locked

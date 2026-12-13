@@ -60,7 +60,8 @@ goes out when only the on-air state changed.
 
 ## Not yet bridged
 
-Ableton Link, MIDI clock and SMPTE/LTC timecode are tracked in
-[#18](https://github.com/fantuz/prolink/issues/18). OSC covers most lighting
+Ableton Link ([#32](https://github.com/fantuz/prolink/issues/32)), MIDI clock
+([#33](https://github.com/fantuz/prolink/issues/33)) and SMPTE/LTC timecode
+([#35](https://github.com/fantuz/prolink/issues/35)) are tracked as issues. OSC covers most lighting
 and VJ uses today; anything that needs a clock can derive it from the beat
 messages.
