@@ -2,7 +2,7 @@
 # Build the per-user Windows Setup for the native Prolink Desktop and exercise
 # it: silent install, launch smoke, upgrade (install twice), uninstall.
 #
-#   windows-setup.ps1 -Target x86_64-pc-windows-msvc -Version 0.6.0 `
+#   windows-setup.ps1 -Target x86_64-pc-windows-msvc -Version 0.7.0 `
 #       -BinDir target\x86_64-pc-windows-msvc\release -OutDir dist
 [CmdletBinding()]
 param(

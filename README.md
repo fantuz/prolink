@@ -2,20 +2,35 @@
 
 <!-- project-badges:start -->
 <p align="center">
+  <!-- Build confidence and release availability -->
   <a href="https://github.com/fantuz/prolink/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Fork CI on main" height="20"></a>
-  <a href="https://github.com/usr-ein/prolink/actions/workflows/ci.yml"><img src="https://github.com/usr-ein/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Original upstream CI" height="20"></a>
-  <a href="https://crates.io/crates/prolink"><img src="https://img.shields.io/crates/v/prolink?logo=rust&amp;label=upstream%20crate" alt="Upstream crate version on crates.io" height="20"></a>
-  <a href="https://docs.rs/prolink"><img src="https://img.shields.io/docsrs/prolink?logo=docsdotrs&amp;label=upstream%20docs.rs" alt="Upstream API documentation on docs.rs" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/package-cli.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/package-cli.yml/badge.svg?branch=main" alt="Release packages built on main" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/github-code-scanning/codeql?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main" alt="CodeQL analysis on main" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/releases/latest"><img src="https://img.shields.io/github/v/release/fantuz/prolink?label=release" alt="Latest stable release" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/releases"><img src="https://img.shields.io/github/downloads/fantuz/prolink/total?label=downloads" alt="GitHub release downloads" height="20"></a>
+  <br>
+  <!-- Release packages -->
+  <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20Arm64-0078d4" alt="Windows x64 and Arm64 packages" height="20"></a>
+  <a href="#download-and-run"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-333333" alt="macOS packages for Apple Silicon and Intel" height="20"></a>
+  <a href="#download-and-run"><img src="https://img.shields.io/badge/Linux-x86--64%20%7C%20Arm64-6e5719" alt="Linux x86-64 and Arm64 packages" height="20"></a>
+  <a href="#quick-install-cli"><img src="https://img.shields.io/badge/Homebrew-formula-FBB040?logo=homebrew" alt="Install the CLI using Homebrew" height="20"></a>
+  <br>
+  <!-- What it does -->
+  <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
+  <a href="#bridging-to-lighting-vj-and-show-software-osc"><img src="https://img.shields.io/badge/OSC-bridge-72509a" alt="OSC bridge for lighting, VJ and show software" height="20"></a>
+  <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
+  <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
+  <br>
+  <!-- Source, licence and upstream -->
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/built%20with-Rust-555555?logo=rust" alt="Built with Rust" height="20"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/MSRV-1.97-blue?logo=rust" alt="Minimum supported Rust version: 1.97" height="20"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="GPL-3.0-only license" height="20"></a>
   <a href="deny.toml"><img src="https://img.shields.io/badge/dependencies-license%20policy-507269" alt="Dependency license policy" height="20"></a>
-</p>
-
-<p align="center">
-  <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
-  <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
-  <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
+  <a href="https://github.com/usr-ein/prolink/actions/workflows/ci.yml"><img src="https://github.com/usr-ein/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Original upstream CI" height="20"></a>
+  <a href="https://crates.io/crates/prolink"><img src="https://img.shields.io/crates/v/prolink?logo=rust&amp;label=upstream%20crate" alt="Upstream crate version on crates.io" height="20"></a>
+  <a href="https://docs.rs/prolink"><img src="https://img.shields.io/docsrs/prolink?logo=docsdotrs&amp;label=upstream%20docs.rs" alt="Upstream API documentation on docs.rs" height="20"></a>
+  <br>
+  <!-- Activity -->
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
