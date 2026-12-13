@@ -7,7 +7,12 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
-## Unreleased
+## 0.7.0 (fantuz fork)
+
+The runtime hardening ([#36](https://github.com/fantuz/prolink/pull/36)), the
+native Prolink Desktop preview ([#43](https://github.com/fantuz/prolink/pull/43))
+and the December dependency updates ([#31](https://github.com/fantuz/prolink/pull/31)).
+One wire change: the generation byte next to a CDJ-3000 on player 5 or 6.
 
 ### On the wire
 
