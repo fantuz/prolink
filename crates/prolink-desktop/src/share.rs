@@ -1150,7 +1150,7 @@ mod tests {
         }
     }
 
-    fn script(pieces: Vec<io::Result<Vec<u8>>>) -> Script {
+    fn drip(pieces: Vec<io::Result<Vec<u8>>>) -> Script {
         Script {
             pieces: pieces.into(),
         }
@@ -1184,19 +1184,19 @@ mod tests {
     fn ready_split_across_reads_is_still_ready() {
         let line = format!("{}\n", prolink_cli::share_lines::READY).into_bytes();
         // One byte per read: every possible split point.
-        let (events, control) = read_all(script(line.iter().map(|byte| Ok(vec![*byte])).collect()));
+        let (events, control) = read_all(drip(line.iter().map(|byte| Ok(vec![*byte])).collect()));
         assert_eq!(ready_count(&events), 1);
         assert!(lock(&control.seen).ready);
         // And split in two halves.
         let (head, tail) = line.split_at(line.len() / 2);
-        let (events, _) = read_all(script(vec![Ok(head.to_vec()), Ok(tail.to_vec())]));
+        let (events, _) = read_all(drip(vec![Ok(head.to_vec()), Ok(tail.to_vec())]));
         assert_eq!(ready_count(&events), 1);
     }
 
     #[test]
     fn ready_ending_in_crlf_is_ready_and_shown_clean() {
         let line = format!("{}\r\n", prolink_cli::share_lines::READY).into_bytes();
-        let (events, control) = read_all(script(vec![Ok(line)]));
+        let (events, control) = read_all(drip(vec![Ok(line)]));
         assert_eq!(ready_count(&events), 1);
         assert!(lock(&control.seen).ready);
         let shown = events.iter().find_map(|event| match event {
@@ -1212,7 +1212,7 @@ mod tests {
         let ready = format!("{}\n", prolink_cli::share_lines::READY).into_bytes();
         let (head, tail) = ready.split_at(5);
         // The stall falls in the middle of a line: nothing is lost.
-        let (events, _) = read_all(script(vec![
+        let (events, _) = read_all(drip(vec![
             Ok(head.to_vec()),
             wait(),
             wait(),
@@ -1224,10 +1224,8 @@ mod tests {
     #[test]
     fn a_hard_read_error_says_why_the_output_stopped() {
         let broken = Err(io::Error::other("pipe exploded"));
-        let (events, control) = read_all(script(vec![
-            Ok(b"announcing as device 3\n".to_vec()),
-            broken,
-        ]));
+        let (events, control) =
+            read_all(drip(vec![Ok(b"announcing as device 3\n".to_vec()), broken]));
         assert!(!lock(&control.seen).ready);
         let last = events.iter().rev().find_map(|event| match event {
             ShareEvent::Line(text) => Some(text.clone()),
