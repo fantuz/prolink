@@ -825,7 +825,11 @@ The complete list, learned by getting each one wrong in turn:
    does not list us at all. Key filehandles on their first 12 bytes (F28).
 5. **Answer the port query** on 12523.
 6. **Serve dbserver** on the advertised port, and **never** answer an unknown
-   request with `0x4003` (F25).
+   request with `0x4003` (F25). Prolink's own server also guards itself, with no
+   new Pro DJ Link message: TCP keepalive (probing after 30 s idle, every 10 s, 3
+   times) on accepted connections, the longest-idle session closed when 32 are
+   open and another deck connects, and a session dropped once 1 MiB arrives
+   without completing a request.
 7. Optionally **answer `0x35`** for LOAD SETTINGS (F38).
 
 The observed sequence, from one load (F46):

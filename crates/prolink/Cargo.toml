@@ -19,7 +19,7 @@ prolink-rekordbox.workspace = true
 lofty.workspace = true
 network-interface.workspace = true
 sha2.workspace = true
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util", "fs"] }
 tracing.workspace = true

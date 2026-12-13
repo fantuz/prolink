@@ -21,7 +21,8 @@ note: 169.254.12.34 sent 17 datagram(s) on UDP 50000 this version cannot decode
 
 `devices --json` carries the same information in an additive `undecodable`
 array (`address`, `datagrams`, `last_bytes`, `has_magic`). The library API
-exposes it as `Discovery::undecodable()`.
+exposes it as `Discovery::undecodable()`. At most 64 sources are remembered; past that
+the one heard from least recently is forgotten, and a warning says so once.
 
 - `has_magic: false` with a steady count is what a fully encrypted
   datagram would look like.

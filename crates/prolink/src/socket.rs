@@ -237,6 +237,54 @@ pub(crate) fn listen(
     TcpListener::from_std(socket.into()).map_err(Error::io("registering a TCP listener with tokio"))
 }
 
+/// How long an accepted connection may sit silent before the kernel starts
+/// probing whether the peer is still there.
+///
+/// A deck that loses power mid-session never sends a FIN, and an idle dbserver
+/// session has no read deadline (a DJ may leave a browse open), so without
+/// probes the half-open connection would hold its slot forever.
+pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+
+/// Turn on TCP keepalive for an accepted connection: probing after
+/// [`KEEPALIVE_IDLE`] of silence, every ten seconds, three times, so a peer
+/// that vanished is noticed after roughly a minute.
+///
+/// Where the platform has no per-socket probe interval or count, only the idle
+/// time is set and the system defaults apply to the rest. Probes are empty ACKs
+/// below the application: no Pro DJ Link byte is sent.
+pub(crate) fn keep_alive(stream: &TcpStream) -> io::Result<()> {
+    SockRef::from(stream).set_tcp_keepalive(&keepalive_parameters())
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "windows",
+))]
+fn keepalive_parameters() -> socket2::TcpKeepalive {
+    socket2::TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "windows",
+)))]
+fn keepalive_parameters() -> socket2::TcpKeepalive {
+    socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE)
+}
+
 /// Pin a socket's outgoing interface.
 ///
 /// Linux takes a name through `SO_BINDTODEVICE`; the BSDs and macOS take an
@@ -377,6 +425,34 @@ mod tests {
         assert_eq!(backoff(6), Duration::from_millis(640));
         assert_eq!(backoff(7), Duration::from_secs(1));
         assert_eq!(backoff(u32::MAX), Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn keep_alive_turns_on_probing_for_an_accepted_stream() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let _client = TcpStream::connect(address).await.expect("connect");
+        let (accepted, _) = listener.accept().await.expect("accept");
+        assert!(
+            !SockRef::from(&accepted)
+                .keepalive()
+                .expect("read SO_KEEPALIVE")
+        );
+        keep_alive(&accepted).expect("set keepalive");
+        assert!(
+            SockRef::from(&accepted)
+                .keepalive()
+                .expect("read SO_KEEPALIVE")
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert_eq!(
+            SockRef::from(&accepted)
+                .keepalive_time()
+                .expect("read the idle time"),
+            KEEPALIVE_IDLE
+        );
     }
 
     #[test]

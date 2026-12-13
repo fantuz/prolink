@@ -7,6 +7,44 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## Unreleased
+
+Stability fixes from the runtime audit ([#37](https://github.com/fantuz/prolink/issues/37),
+[#38](https://github.com/fantuz/prolink/issues/38), [#39](https://github.com/fantuz/prolink/issues/39)).
+
+### On the wire
+
+- **TCP keepalive on accepted dbserver connections** (30 s idle, then a
+  probe every 10 s, 3 probes; where a platform has no per-socket interval or
+  count, only the idle time is set). Keepalive probes are empty TCP segments:
+  no Pro DJ Link message is new or different.
+
+### Fixed
+
+- **A deck that loses power no longer holds a dbserver slot forever.** Besides
+  keepalive, when all 32 connections of a listener are taken the session idle
+  longest is closed for the newcomer, with a warning, instead of the newcomer
+  being dropped with a debug line. If every session is busy (each has a 10 s
+  I/O deadline) the newcomer is refused with a warning.
+- **The dbserver request buffer is capped at 1 MiB.** A client that sends that
+  much without completing a request is dropped; before, one connection could
+  pin about 200 MB.
+- **A served medium's analysis and artwork caches are bounded.** Analysis is
+  cached only for track ids the library has (a made-up id from the wire is
+  answered empty and not remembered), and both caches keep what was asked
+  for lately within a byte budget (`ANALYSIS_BUDGET`, 16 MiB; artwork shares
+  `COVER_BUDGET`, 4 MiB), least recently asked for first out. A loaded
+  track's analysis and artwork stay for as long as the medium is served, as
+  plain covers already did.
+- **Discovery remembers at most 64 sources of undecodable datagrams**, dropping
+  the least recently seen. The once-per-source warning is kept; sources new
+  after the table overflowed are logged at debug level, with one warning for
+  the overflow.
+
+### New
+
+- `prolink::serve::medium::ANALYSIS_BUDGET`.
+
 ## 0.7.0 (fantuz fork)
 
 The runtime hardening ([#36](https://github.com/fantuz/prolink/pull/36)), the
