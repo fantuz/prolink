@@ -447,12 +447,23 @@ mod tests {
                 .expect("read SO_KEEPALIVE")
         );
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        assert_eq!(
-            SockRef::from(&accepted)
-                .keepalive_time()
-                .expect("read the idle time"),
-            KEEPALIVE_IDLE
-        );
+        {
+            let socket = SockRef::from(&accepted);
+            assert_eq!(
+                socket.tcp_keepalive_time().expect("read the idle time"),
+                KEEPALIVE_IDLE
+            );
+            assert_eq!(
+                socket.tcp_keepalive_interval().expect("read the interval"),
+                Duration::from_secs(10)
+            );
+            assert_eq!(
+                socket
+                    .tcp_keepalive_retries()
+                    .expect("read the probe count"),
+                3
+            );
+        }
     }
 
     #[test]
