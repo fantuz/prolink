@@ -49,9 +49,10 @@ No wire change.
   never be selected by name anyway).
 - `prolink-cli` gains a library target (`prolink_cli`: doctor, Test Deck and
   the `serve` share-line contract) so the Desktop reuses them in process.
-- `Monitor::beats_alive()` reports whether the beat listener task is still
-  running, so a front end can tell that a failed beat socket has stopped the
-  tables from changing.
+- `Monitor::beats_alive()` reports whether beats can still arrive: `false`
+  once the beat task has ended or its socket has failed three times in a row
+  with no datagram in between. Since the receive loops ride out errors, this
+  is how a front end tells a broken beat socket from a quiet network.
 
 ### Dependencies
 

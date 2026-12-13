@@ -35,9 +35,10 @@ listed. A configured IPv4 address needs to be on the decks' subnet. If adapters
 or addresses change, refresh rather than selecting another route automatically.
 
 To share, select a **disposable local classic export** in the USB tab, then
-open **Share export** and confirm the source folder and wired adapter. Tick
-**CDJ-3000 players numbered 5 or 6** if CDJ-3000s on the network use those
-player numbers, so the export announces the CDJ-3000 generation they expect. It checks
+open **Share export** and confirm the source folder and wired adapter. If a
+CDJ-3000 already holds player 5 or 6 when sharing starts, the export announces
+the CDJ-3000 generation by itself. Tick **CDJ-3000 players numbered 5 or 6**
+to force it, for example when those decks are switched on later. It checks
 for blocking classic-export findings first. It presents that export, including
 its playlists and media, to decks on the selected network. It is **not** an
 implementation of AlphaTheta's computer LINK Export and does not serve your
@@ -109,7 +110,7 @@ What it adds or changes compared with Tk:
   never starts, so it shows no play state or track. It still never transmits.
 - A scan listens for 12 seconds. If no LINK traffic arrives for 15 seconds, a
   firewall hint appears. If the beat port cannot be bound, or the beat
-  listener stops, the deck list stays and the app says why instead of showing
+  socket keeps failing, the deck list stays and the app says why instead of showing
   stale tiles.
 - Every 5 seconds the chosen adapter is compared with the system. If it
   disappears or its address changes, listening stops with "adapter changed:
@@ -126,10 +127,10 @@ What it adds or changes compared with Tk:
   mid-share keeps it open with
   "Stopping sharing; waiting for decks to eject..." for up to 30 seconds (Tk
   waits 8); the helper is ended only if it has not stopped by then. Helper
-  output is capped at 2 MiB on screen but always read. Tick **CDJ-3000 players
-  numbered 5 or 6** when CDJ-3000s on the network use those player numbers: the
-  shared export then announces the CDJ-3000 generation they expect (the helper
-  gets `--generation 0x64`).
+  output is capped at 2 MiB on screen but always read. The CDJ-3000
+  generation is chosen automatically when a CDJ-3000 already holds player 5
+  or 6; **CDJ-3000 players numbered 5 or 6** forces it (the helper gets
+  `--generation 0x64`), for decks switched on after sharing starts.
 - **Test Deck** is the same local loopback probe (first 500 rows, find,
   playlists, open / test load).
 

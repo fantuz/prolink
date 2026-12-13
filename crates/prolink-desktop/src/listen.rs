@@ -253,7 +253,9 @@ async fn watch<E>(
             // anything a replacement session says.
             () = stop.cancelled() => return,
             _ = adapter_timer.tick() => {
-                // The beat task ends for good if its socket fails.
+                // The beat socket is retried for as long as the monitor lives;
+                // `beats_alive` turns false when it keeps failing (or the task
+                // ends), which would otherwise look like a quiet network.
                 if !beats_reported
                     && beat_monitor.as_ref().is_some_and(|monitor| !monitor.beats_alive())
                 {
