@@ -9,6 +9,28 @@ by [`work_log/`](work_log/README.md).
 
 ## Unreleased
 
+### On the wire
+
+- **Generation byte `0x64` chosen automatically.** A virtual CDJ that sees a
+  CDJ-3000 (generation `0x64`) holding player 5 or 6 before it claims now
+  announces `0x64` itself, on every platform and for C++ hosts too. Before,
+  only the Windows CLI checked, and it refused rather than adapted.
+
+### Fixed
+
+- **Network tasks no longer stop on their first socket error.** Discovery,
+  the monitor, the 50002 responder and the NFS servers ride out transient
+  errors (on Windows, an ICMP "port unreachable" from a rebooting deck is
+  reported as `WSAECONNRESET` on the next receive) and back off on others.
+  The dbserver listener survives failed accepts.
+- The number defender and the peer list keep running when they fall behind
+  on events; the peer list rebuilds itself from the device table.
+- A dbserver menu claiming more than a million rows is refused, and counts
+  and file sizes from the wire no longer decide up-front allocations (a
+  hostile count could abort the process, C++ host included).
+- The monitor no longer lists our own virtual deck as a player when it plays.
+- C++ hosts see a CDJ-3000 as `DeviceKind::Cdj`, not `Rekordbox`.
+
 ### New
 
 No wire change.

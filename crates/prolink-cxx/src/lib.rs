@@ -88,7 +88,8 @@ pub mod ffi {
         Cdj,
         /// A mixer.
         Mixer,
-        /// rekordbox on a computer, and also the CDJ-3000.
+        /// rekordbox on a computer. A CDJ-3000 shares its kind byte but holds a
+        /// player number, and is reported as `Cdj`.
         Rekordbox,
     }
 

@@ -312,7 +312,7 @@ impl Drop for NfsServer {
     }
 }
 
-/// Answer datagrams on one socket until it dies.
+/// Answer datagrams on one socket until the server is dropped.
 fn listen(
     socket: Arc<UdpSocket>,
     service: Service,
@@ -322,13 +322,7 @@ fn listen(
     tokio::spawn(async move {
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         loop {
-            let (len, from) = match socket.recv_from(&mut buffer).await {
-                Ok(received) => received,
-                Err(error) => {
-                    warn!(%error, ?service, "socket closed");
-                    return;
-                }
-            };
+            let (len, from) = socket::recv_from(&socket, &mut buffer, service.name()).await;
             let SocketAddr::V4(from) = from else { continue };
             let Some(datagram) = buffer.get(..len) else {
                 continue;
