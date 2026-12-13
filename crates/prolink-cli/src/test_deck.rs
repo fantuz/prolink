@@ -17,13 +17,15 @@ use prolink::{BrowsableDeviceNumber, Slot};
 use prolink_proto::dbserver::{ItemType, MenuItem, SortOrder, unwrap_menu_label};
 use serde::Serialize;
 
-use crate::offline::BoxedError;
+use crate::BoxedError;
 
 const MAX_ROWS: usize = 500;
 const SAMPLE: u64 = 4096;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
+/// Arguments of the `test-deck` command.
 #[derive(Debug, clap::Args)]
-pub(crate) struct Args {
+pub struct Args {
     /// Directory containing PIONEER/rekordbox/export.pdb.
     export: PathBuf,
     /// Show matching tracks; with no filter the response shows the first 500.
@@ -140,7 +142,7 @@ async fn load(db: &mut DbClient, server: &NfsServer, id: u32) -> Result<Load, Bo
     })
 }
 
-async fn probe(args: Args) -> Result<Report, BoxedError> {
+async fn probe_report(args: Request) -> Result<Report, BoxedError> {
     let (medium, vfs) = tokio::task::spawn_blocking(move || {
         let classic = args.export.join("PIONEER/rekordbox/export.pdb");
         if !classic.is_file() {
@@ -224,10 +226,51 @@ async fn probe(args: Args) -> Result<Report, BoxedError> {
     Ok(report)
 }
 
-pub(crate) async fn run(args: Args) -> Result<(), BoxedError> {
-    let report = tokio::time::timeout(Duration::from_secs(25), probe(args)).await??;
+/// Run the `test-deck` command: print the probe report as one JSON line.
+///
+/// # Errors
+/// The probe fails or exceeds its 25 second budget.
+pub async fn run(args: Args) -> Result<(), BoxedError> {
+    let report = tokio::time::timeout(PROBE_TIMEOUT, probe_report(args.into())).await??;
     println!("{}", serde_json::to_string(&report)?);
     Ok(())
+}
+
+/// What to ask the simulated deck for. Mirrors the `test-deck` arguments.
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// Directory containing `PIONEER/rekordbox/export.pdb`.
+    pub export: PathBuf,
+    /// Show matching tracks.
+    pub search: Option<String>,
+    /// Track order from this playlist, by ID.
+    pub playlist: Option<u32>,
+    /// Descend into this playlist folder, by ID.
+    pub folder: Option<u32>,
+    /// Fetch the metadata and sample audio ranges for this track ID.
+    pub track: Option<u32>,
+}
+
+impl From<Args> for Request {
+    fn from(args: Args) -> Self {
+        Self {
+            export: args.export,
+            search: args.search,
+            playlist: args.playlist,
+            folder: args.folder,
+            track: args.track,
+        }
+    }
+}
+
+/// Run the loopback probe and return the same JSON object `test-deck`
+/// prints, under the same 25 second timeout. Opens no LINK socket.
+///
+/// # Errors
+/// The export is unsupported or unreadable, the probe fails, or it times out.
+pub async fn probe(request: Request) -> Result<serde_json::Value, BoxedError> {
+    let report = tokio::time::timeout(PROBE_TIMEOUT, probe_report(request)).await??;
+    Ok(serde_json::to_value(&report)?)
 }
 
 #[cfg(test)]
@@ -250,8 +293,8 @@ mod tests {
             Self(path)
         }
 
-        fn args(&self) -> Args {
-            Args {
+        fn args(&self) -> Request {
+            Request {
                 export: self.0.clone(),
                 search: None,
                 playlist: None,
@@ -295,14 +338,14 @@ mod tests {
             .set_len(u64::from(track.file_size))
             .unwrap();
 
-        let browse = probe(root.args()).await.unwrap();
+        let browse = probe_report(root.args()).await.unwrap();
         assert_eq!(browse.entries_returned_by_server, library.tracks.len());
         assert_eq!(browse.rows.len(), MAX_ROWS);
         assert!(browse.menus.iter().any(|row| row.title == "PLAYLIST"));
 
         let mut playlists = root.args();
         playlists.folder = Some(0);
-        let report = probe(playlists).await.unwrap();
+        let report = probe_report(playlists).await.unwrap();
         let playlist = report
             .rows
             .iter()
@@ -311,7 +354,7 @@ mod tests {
         let mut items = root.args();
         items.playlist = Some(playlist.id);
         assert!(
-            probe(items)
+            probe_report(items)
                 .await
                 .unwrap()
                 .rows
@@ -321,7 +364,7 @@ mod tests {
 
         let mut pick = root.args();
         pick.track = Some(track.id);
-        let result = probe(pick).await.unwrap().load.unwrap();
+        let result = probe_report(pick).await.unwrap().load.unwrap();
         assert_eq!(result.title, track.title);
         assert_eq!(result.size, u64::from(track.file_size));
         assert_eq!(result.reads.len(), 3);
@@ -337,7 +380,7 @@ mod tests {
         fs::remove_file(file).unwrap();
         let mut pick = root.args();
         pick.track = Some(track.id);
-        assert!(probe(pick).await.is_err());
+        assert!(probe_report(pick).await.is_err());
     }
 
     #[tokio::test]
@@ -347,7 +390,7 @@ mod tests {
         fs::create_dir_all(&export).unwrap();
         fs::write(export.join("exportLibrary.db"), b"not a classic export").unwrap();
         assert!(
-            probe(root.args())
+            probe_report(root.args())
                 .await
                 .err()
                 .unwrap()

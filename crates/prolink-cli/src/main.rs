@@ -20,6 +20,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use prolink::adapters::{self, Policy};
 use prolink::consume::{DbClient, NfsClient};
 use prolink::serve::{Medium, ServedSlot, ShutdownOutcome, VirtualPlayer, VirtualPlayerConfig};
 use prolink::virtual_cdj::{Numbering, VirtualCdjConfig};
@@ -30,12 +31,11 @@ use prolink::{
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
-mod doctor;
 mod offline;
 mod osc;
-mod test_deck;
 
 use offline::{BoxedError, list_tracks, print_phrases, summarise_capture, truncate};
+use prolink_cli::share_lines;
 
 /// Browse and serve Pioneer Pro DJ Link media.
 #[derive(Debug, Parser)]
@@ -247,10 +247,10 @@ enum Command {
     Serve(ServeArgs),
 
     /// Test a classic USB export with a simulated deck over loopback only.
-    TestDeck(test_deck::Args),
+    TestDeck(prolink_cli::test_deck::Args),
 
     /// Inspect a local USB export without modifying it.
-    Doctor(doctor::Args),
+    Doctor(prolink_cli::doctor::Args),
 
     /// Read a rekordbox `export.pdb` and list what is on it.
     Tracks {
@@ -515,8 +515,8 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             .await
         }
         Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
-        Command::TestDeck(args) => test_deck::run(args).await,
-        Command::Doctor(args) => doctor::run(&args),
+        Command::TestDeck(args) => prolink_cli::test_deck::run(args).await,
+        Command::Doctor(args) => prolink_cli::doctor::run(&args),
         Command::Tracks {
             file,
             playlists,
@@ -829,7 +829,7 @@ async fn serve(
         server.dbserver_port(),
     );
     if server.is_discoverable() {
-        println!("press LINK on a CDJ; we should be listed as a source");
+        println!("{}", share_lines::READY);
     } else if portmap_port == 111 {
         // Recordbox uses the readiness line above. Do not report ready, or
         // leave a half-started source on the LAN, when the browse port is busy.
@@ -870,13 +870,9 @@ async fn serve(
 fn share_stop_line(outcome: ShutdownOutcome) -> String {
     match outcome {
         ShutdownOutcome::NoMounts | ShutdownOutcome::MountsReleased => {
-            "media ejected; stopped".to_owned()
+            share_lines::EJECTED.to_owned()
         }
-        ShutdownOutcome::MountTimeout { remaining } => {
-            format!(
-                "sharing stopped; waiting for deck eject timed out (pending mounts: {remaining})"
-            )
-        }
+        ShutdownOutcome::MountTimeout { remaining } => share_lines::eject_timeout_line(remaining),
     }
 }
 
@@ -941,28 +937,53 @@ async fn wait_for_stop_file(path: Option<&std::path::Path>) -> std::io::Result<(
     }
 }
 
+/// Windows refusal: no eligible adapter has the `--interface` name.
+#[cfg(any(windows, test))]
+const NO_LINK_MATCH: &str = "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address";
+
+/// Windows refusal: the named adapter has several eligible IPv4 addresses.
+#[cfg(any(windows, test))]
+const SEVERAL_LINK_ADDRESSES: &str =
+    "Selected Ethernet adapter has multiple eligible IPv4 addresses";
+
+/// The CLI's long-standing Windows message for a `--interface` that the
+/// shared strict rules refused: several eligible rows with that name, or
+/// none. `eligible` is the Windows LINK check.
+#[cfg(any(windows, test))]
+fn windows_refusal(
+    rows: &[Interface],
+    name: &str,
+    eligible: impl Fn(&Interface) -> bool,
+) -> &'static str {
+    let matching = rows
+        .iter()
+        .filter(|row| row.name == name && eligible(row))
+        .count();
+    if matching > 1 {
+        SEVERAL_LINK_ADDRESSES
+    } else {
+        NO_LINK_MATCH
+    }
+}
+
 #[cfg(windows)]
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
     let name =
         name.ok_or("Windows LINK requires --interface; run interfaces to list eligible adapters")?;
-    let mut matching = Interface::list()?
-        .into_iter()
-        .filter(|interface| interface.name == name && interface.require_wired_link().is_ok());
-    let selected = matching.next().ok_or(
-        "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address",
-    )?;
-    if matching.next().is_some() {
-        return Err("Selected Ethernet adapter has multiple eligible IPv4 addresses".into());
+    match adapters::choose(Some(name), Policy::StrictWired) {
+        Ok(interface) => Ok(interface),
+        // The shared rules decide; the words stay the CLI's own.
+        Err(prolink::Error::NoEligibleAdapter { .. }) => {
+            let rows = Interface::list()?;
+            Err(windows_refusal(&rows, name, |row| row.require_wired_link().is_ok()).into())
+        }
+        Err(other) => Err(other.into()),
     }
-    Ok(selected)
 }
 
 #[cfg(not(windows))]
 fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
-    let interface = match name {
-        Some(name) => Interface::named(name)?,
-        None => Interface::best_guess()?,
-    };
+    let interface = adapters::choose(name, Policy::Permissive)?;
     if !interface.is_link_local() {
         eprintln!(
             "note: {} is not on 169.254.0.0/16, which is what Pro DJ Link self-assigns from. \
@@ -974,12 +995,10 @@ fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
 }
 
 fn list_interfaces(json: bool) -> Result<(), BoxedError> {
-    let interfaces = Interface::list()?;
     #[cfg(windows)]
-    let interfaces: Vec<_> = interfaces
-        .into_iter()
-        .filter(|i| i.require_wired_link().is_ok())
-        .collect();
+    let interfaces = adapters::eligible(Policy::StrictWired)?;
+    #[cfg(not(windows))]
+    let interfaces = adapters::eligible(Policy::Permissive)?;
     if json {
         let rows: Vec<_> = interfaces
             .iter()
@@ -1620,6 +1639,37 @@ mod wired_client_tests {
         );
         std::fs::remove_file(path).expect("remove fixture");
         std::fs::remove_dir(root).expect("remove scratch directory");
+    }
+}
+
+#[cfg(test)]
+mod windows_refusal_tests {
+    use super::*;
+
+    fn row(name: &str, last: u8) -> Interface {
+        Interface {
+            name: name.into(),
+            index: 7,
+            ip: Ipv4Addr::new(169, 254, 1, last),
+            netmask: Ipv4Addr::new(255, 255, 0, 0),
+            mac: prolink_proto::MacAddress([2, 0, 0, 0, 0, last]),
+        }
+    }
+
+    #[test]
+    fn the_cli_keeps_its_windows_refusal_messages() {
+        let rows = [row("Ethernet", 1), row("Ethernet", 2), row("Wi-Fi", 3)];
+        let all = |_: &Interface| true;
+        assert_eq!(
+            windows_refusal(&rows, "Ethernet", all),
+            "Selected Ethernet adapter has multiple eligible IPv4 addresses"
+        );
+        let none_match = "No eligible physical Ethernet adapter matches --interface; run interfaces to check its 169.254.x.x/16 address";
+        assert_eq!(windows_refusal(&rows, "Ethernet 2", all), none_match);
+        // Only eligible rows count.
+        let first_only = |row: &Interface| row.ip == Ipv4Addr::new(169, 254, 1, 1);
+        assert_eq!(windows_refusal(&rows, "Wi-Fi", first_only), none_match);
+        assert_eq!(windows_refusal(&rows, "Wi-Fi", |_| false), none_match);
     }
 }
 

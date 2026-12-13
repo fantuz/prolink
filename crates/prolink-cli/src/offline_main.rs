@@ -26,7 +26,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Inspect a local USB export without modifying it.
-    Doctor(doctor::Args),
+    Doctor(prolink_cli::doctor::Args),
 
     /// List tracks or playlists in a local rekordbox export.pdb.
     Tracks {
@@ -46,14 +46,13 @@ enum Command {
     },
 }
 
-mod doctor;
 mod offline;
 
 use offline::{list_tracks, print_phrases, summarise_capture};
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Doctor(args) => doctor::run(&args),
+        Command::Doctor(args) => prolink_cli::doctor::run(&args),
         Command::Tracks {
             file,
             playlists,

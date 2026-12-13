@@ -31,6 +31,29 @@ by [`work_log/`](work_log/README.md).
 - The monitor no longer lists our own virtual deck as a player when it plays.
 - C++ hosts see a CDJ-3000 as `DeviceKind::Cdj`, not `Rekordbox`.
 
+### New
+
+No wire change.
+
+- **Native Prolink Desktop preview** (`crates/prolink-desktop`, eframe/egui),
+  published as CI artifacts only; the Tk app remains the released Desktop.
+  Live deck tiles (tempo and beat-in-bar, listen-only), export check, share
+  and Test Deck. Packages: Windows Setup (installs beside the Tk app), macOS
+  DMG (ad-hoc signed), Linux `.deb` and `.tar.gz`
+  (Apple Silicon DMG on manual dispatch only). See
+  [`docs/DESKTOP.md`](docs/DESKTOP.md).
+- `prolink::adapters` holds the adapter rules (permissive or strict wired)
+  that the CLI and the native Desktop share. The CLI's selection rules and
+  messages are unchanged, with one exception on Windows: `interfaces` no
+  longer lists an adapter that has several eligible IPv4 addresses (it could
+  never be selected by name anyway).
+- `prolink-cli` gains a library target (`prolink_cli`: doctor, Test Deck and
+  the `serve` share-line contract) so the Desktop reuses them in process.
+- `Monitor::beats_alive()` reports whether beats can still arrive: `false`
+  once the beat task has ended or its socket has failed three times in a row
+  with no datagram in between. Since the receive loops ride out errors, this
+  is how a front end tells a broken beat socket from a quiet network.
+
 ### Dependencies
 
 No wire change. Folds Dependabot #24 to #29 into one update.

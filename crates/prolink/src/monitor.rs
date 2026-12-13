@@ -58,6 +58,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -108,6 +109,12 @@ pub const FORGET_AFTER: Duration = Duration::from_secs(30);
 /// Fast enough that a stopped deck is reported within a fifth of a beat at any
 /// plausible tempo.
 const REAP_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Consecutive failed receives on the beat socket, with no datagram in between,
+/// after which [`Monitor::beats_alive`] reports the listener as down. The
+/// socket is retried with a growing backoff (20, 40, 80 ms…), so three in a row
+/// is a socket that has stopped working, not a hiccup.
+const BEATS_DOWN_AFTER: u32 = 3;
 
 // -- what a player is doing -----------------------------------------------
 
@@ -800,6 +807,8 @@ pub struct Monitor {
     events: broadcast::Sender<MonitorEvent>,
     watches_status: bool,
     tasks: Vec<JoinHandle<()>>,
+    /// The beat socket's current run of failed receives.
+    beat_failures: Arc<AtomicU32>,
 }
 
 impl Monitor {
@@ -880,6 +889,7 @@ impl Monitor {
             events,
             watches_status,
             tasks: Vec::new(),
+            beat_failures: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -918,6 +928,19 @@ impl Monitor {
         self.with_table(|table| table.fresh_master(Instant::now()))
     }
 
+    /// Whether the beat listener is still running.
+    ///
+    /// The beat socket is retried for as long as the monitor lives, so a
+    /// socket that has stopped working would otherwise look like a quiet
+    /// network: the player table simply stops changing. `false` means the beat
+    /// task has ended, or its socket has failed three times in a row
+    /// with no datagram in between. It turns `true` again if a datagram
+    /// then arrives.
+    pub fn beats_alive(&self) -> bool {
+        self.tasks.first().is_some_and(|task| !task.is_finished())
+            && self.beat_failures.load(Ordering::Relaxed) < BEATS_DOWN_AFTER
+    }
+
     /// Subscribe to changes.
     pub fn subscribe(&self) -> broadcast::Receiver<MonitorEvent> {
         self.events.subscribe()
@@ -936,10 +959,11 @@ impl Monitor {
     fn spawn_beats(&self, socket: UdpSocket, ours: Option<DeviceNumber>) -> JoinHandle<()> {
         let players = Arc::clone(&self.players);
         let events = self.events.clone();
+        let failures = Arc::clone(&self.beat_failures);
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             loop {
-                let datagram = receive(&socket, &mut buffer, "beat").await;
+                let datagram = receive(&socket, &mut buffer, "beat", &failures).await;
                 observe_beat_datagram(&players, &events, datagram, ours);
             }
         })
@@ -950,8 +974,9 @@ impl Monitor {
         let events = self.events.clone();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
+            let failures = AtomicU32::new(0);
             loop {
-                let datagram = receive(&socket, &mut buffer, "status").await;
+                let datagram = receive(&socket, &mut buffer, "status", &failures).await;
                 observe_status_datagram(&players, &events, datagram, ours);
             }
         })
@@ -1081,14 +1106,16 @@ fn observe_status_datagram(
 }
 
 /// Borrow one IPv4 datagram from the reusable buffer. Socket errors are
-/// ridden out ([`socket::recv_from`]), so this never gives up.
+/// ridden out ([`socket::recv_from_watched`]), so this never gives up; their
+/// current run is published in `failures`.
 async fn receive<'buf>(
     socket: &UdpSocket,
     buffer: &'buf mut [u8],
     port: &'static str,
+    failures: &AtomicU32,
 ) -> &'buf [u8] {
     loop {
-        let (len, from) = socket::recv_from(socket, buffer, port).await;
+        let (len, from) = socket::recv_from_watched(socket, buffer, port, failures).await;
         if !matches!(from, SocketAddr::V4(_)) {
             continue;
         }
@@ -1559,12 +1586,51 @@ mod tests {
             sender.send_to(payload, target).await.unwrap();
             let datagram = tokio::time::timeout(
                 Duration::from_secs(1),
-                receive(&receiver, &mut buffer, "test"),
+                receive(&receiver, &mut buffer, "test", &AtomicU32::new(0)),
             )
             .await
             .expect("loopback datagram arrived before deadline");
             assert_eq!(datagram.as_ptr(), pointer);
             assert_eq!(datagram, payload);
+        }
+    }
+
+    #[tokio::test]
+    async fn beats_alive_follows_the_beat_task() {
+        let interface = Interface {
+            name: "test0".to_owned(),
+            index: 1,
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            netmask: std::net::Ipv4Addr::new(255, 0, 0, 0),
+            mac: prolink_proto::MacAddress([0; 6]),
+        };
+        let mut monitor = Monitor::empty(interface, false);
+        assert!(!monitor.beats_alive(), "no beat task yet");
+        monitor
+            .tasks
+            .push(tokio::spawn(std::future::pending::<()>()));
+        assert!(monitor.beats_alive());
+        monitor
+            .beat_failures
+            .store(BEATS_DOWN_AFTER - 1, Ordering::Relaxed);
+        assert!(monitor.beats_alive(), "a short run of failures is a hiccup");
+        monitor
+            .beat_failures
+            .store(BEATS_DOWN_AFTER, Ordering::Relaxed);
+        assert!(
+            !monitor.beats_alive(),
+            "a socket that keeps failing is down even though its task runs"
+        );
+        monitor.beat_failures.store(0, Ordering::Relaxed);
+        assert!(monitor.beats_alive(), "a datagram brings it back");
+        monitor.tasks[0].abort();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while monitor.beats_alive() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "task never finished"
+            );
+            tokio::task::yield_now().await;
         }
     }
 

@@ -13,7 +13,7 @@ use clap::Args as ClapArgs;
 use prolink_rekordbox::{Library, Pdb, pdb::PlaylistEntryRow};
 use serde::Serialize;
 
-use crate::offline::BoxedError;
+use crate::BoxedError;
 
 const CLASSIC: &str = "PIONEER/rekordbox/export.pdb";
 const ONE_LIBRARY: &str = "PIONEER/rekordbox/exportLibrary.db";
@@ -22,8 +22,9 @@ const ANALYSIS_BYTES: u64 = 16 * 1024 * 1024;
 const ANALYSIS_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_FINDINGS: usize = 500;
 
+/// Arguments of the `doctor` command.
 #[derive(Debug, ClapArgs)]
-pub(crate) struct Args {
+pub struct Args {
     /// The mounted or copied USB root (the directory containing PIONEER).
     root: PathBuf,
     /// Emit a versioned machine-readable report; do not emit text on stdout.
@@ -34,36 +35,53 @@ pub(crate) struct Args {
     check_analysis: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+/// Which catalogs an export root holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Format {
+pub enum Format {
+    /// Neither a classic catalog nor OneLibrary.
     None,
+    /// A classic `export.pdb` only.
     Classic,
+    /// OneLibrary (`exportLibrary.db`) only.
     OneLibrary,
+    /// Both catalogs.
     Both,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+/// How serious a finding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Severity {
+pub enum Severity {
+    /// Blocks sharing.
     Error,
+    /// Worth fixing; does not block.
     Warning,
+    /// Informational.
     Info,
 }
 
+/// One observation about the export.
 #[derive(Debug, Clone, Copy, Serialize)]
-struct Finding<T = String> {
-    severity: Severity,
-    code: &'static str,
-    message: &'static str,
+pub struct Finding<T = String> {
+    /// How serious it is.
+    pub severity: Severity,
+    /// A stable machine-readable code.
+    pub code: &'static str,
+    /// The human-readable explanation.
+    pub message: &'static str,
+    /// The track concerned, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
-    track_id: Option<u32>,
+    pub track_id: Option<u32>,
+    /// The playlist concerned, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
-    playlist_id: Option<u32>,
+    pub playlist_id: Option<u32>,
+    /// The 1-based playlist position concerned, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
-    position: Option<usize>,
+    pub position: Option<usize>,
+    /// The export-relative file path concerned, if any (untrusted text).
     #[serde(skip_serializing_if = "Option::is_none")]
-    relative_path: Option<T>,
+    pub relative_path: Option<T>,
 }
 
 impl Finding<&str> {
@@ -80,18 +98,24 @@ impl Finding<&str> {
     }
 }
 
+/// Totals across all findings, including any omitted from the list.
 #[derive(Debug, Default, Serialize)]
-struct Counts {
-    errors: usize,
-    warnings: usize,
-    information: usize,
-    omitted_findings: usize,
+pub struct Counts {
+    /// Error findings.
+    pub errors: usize,
+    /// Warning findings.
+    pub warnings: usize,
+    /// Informational findings.
+    pub information: usize,
+    /// Findings counted but left out of the list (over the cap).
+    pub omitted_findings: usize,
 }
 
 // Keep these independent status flags as stable JSON fields for CLI consumers.
+/// The versioned health report; serialised as the `doctor --json` output.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Serialize)]
-struct Report {
+pub struct Report {
     schema_version: u8,
     format: Format,
     classic_inspected: bool,
@@ -155,8 +179,65 @@ impl Report {
         }
     }
 
-    fn blocking(&self) -> bool {
+    /// Whether the export must not be shared: the classic catalog was not
+    /// inspected, or an error was found.
+    #[must_use]
+    pub const fn blocking(&self) -> bool {
         !self.classic_inspected || self.counts.errors != 0
+    }
+
+    /// Which catalogs were found.
+    #[must_use]
+    pub const fn format(&self) -> Format {
+        self.format
+    }
+
+    /// Whether the classic catalog was read.
+    #[must_use]
+    pub const fn classic_inspected(&self) -> bool {
+        self.classic_inspected
+    }
+
+    /// Tracks in the classic catalog.
+    #[must_use]
+    pub const fn tracks(&self) -> usize {
+        self.tracks
+    }
+
+    /// Playlists (not folders) in the classic catalog.
+    #[must_use]
+    pub const fn playlists(&self) -> usize {
+        self.playlists
+    }
+
+    /// Whether a OneLibrary database was found by filename.
+    #[must_use]
+    pub const fn one_library_detected(&self) -> bool {
+        self.one_library_detected
+    }
+
+    /// Whether OneLibrary was opened and read.
+    #[must_use]
+    pub const fn one_library_inspected(&self) -> bool {
+        self.one_library_inspected
+    }
+
+    /// Whether the analysis read budget ran out.
+    #[must_use]
+    pub const fn analysis_budget_exhausted(&self) -> bool {
+        self.analysis_validation_budget_exhausted
+    }
+
+    /// The finding totals.
+    #[must_use]
+    pub const fn counts(&self) -> &Counts {
+        &self.counts
+    }
+
+    /// The listed findings (capped; see [`Counts::omitted_findings`]).
+    #[must_use]
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
     }
 }
 
@@ -292,7 +373,9 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, FileIssue> {
     Ok(bytes)
 }
 
-fn check(root: &Path, check_analysis: bool) -> Report {
+/// Inspect a USB-style export root without modifying it.
+#[must_use]
+pub fn check(root: &Path, check_analysis: bool) -> Report {
     let mut report = Report::new(check_analysis);
     if !supported_root(root)
         || !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
@@ -757,12 +840,26 @@ fn valid_analysis_framing(bytes: &[u8]) -> bool {
     true
 }
 
-pub(crate) fn run(args: &Args) -> Result<(), BoxedError> {
+/// Write `report` as the `doctor --json` bytes: pretty-printed JSON and a
+/// trailing newline. The CLI and the desktop both use this, so a saved report
+/// is byte-identical to the CLI output.
+///
+/// # Errors
+/// Serialising or writing fails.
+pub fn write_json(mut writer: impl Write, report: &Report) -> io::Result<()> {
+    serde_json::to_writer_pretty(&mut writer, report)?;
+    writeln!(writer)
+}
+
+/// Run `doctor`: print the report and fail when it holds a blocking finding.
+///
+/// # Errors
+/// Writing the report fails, or the export check did not pass.
+pub fn run(args: &Args) -> Result<(), BoxedError> {
     let report = check(&args.root, args.check_analysis);
     let mut out = io::stdout().lock();
     if args.json {
-        serde_json::to_writer_pretty(&mut out, &report)?;
-        writeln!(out)?;
+        write_json(&mut out, &report)?;
     } else {
         writeln!(
             out,

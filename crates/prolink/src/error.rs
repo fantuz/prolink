@@ -30,6 +30,13 @@ pub enum Error {
         name: String,
     },
 
+    /// No adapter passed the selection rules, with the reason to show a user.
+    #[error("no eligible adapter: {reason}")]
+    NoEligibleAdapter {
+        /// Why nothing qualified, worded for the person at the keyboard.
+        reason: String,
+    },
+
     /// Nothing on this host could carry Pro DJ Link traffic.
     #[error("no usable network interface")]
     NoUsableInterface,

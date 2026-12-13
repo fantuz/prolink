@@ -57,6 +57,7 @@ Status key: `todo` · `wip` · `done` · `blocked` · `dropped`
 | 43 | 0.6.0 roadmap: CI hardening, fuzzing, OneLibrary, OSC, phrases, encrypted-LINK hints, installers | done | [035](035-the-0-6-0-roadmap.md); PR #23 |
 | 44 | Encrypted PRO DJ LINK (CDJ-3000 3.64+, CDJ-3000X 1.83+): document the wire form from captures | todo | [`docs/ENCRYPTED-LINK.md`](../docs/ENCRYPTED-LINK.md), issue #17 |
 | 45 | Bridges beyond OSC: Ableton Link, MIDI clock, LTC | todo | issue #18 |
+| 46 | Native Prolink Desktop preview (`prolink-desktop`, eframe/egui) alongside the Tk app: live beat tiles, CI-built installers | done (PR1) | [spec](../docs/superpowers/specs/2026-12-12-native-desktop-design.md), [plan](../docs/superpowers/plans/2026-12-12-native-desktop.md); PR #43. PR2 (replace Tk in releases) and Windows real-rig qualification of the live tiles are todo |
 
 Step numbers are identifiers, not order: 24 was done after 31, and 28 and 31
 were each given twice. They are kept so that existing links still resolve.

@@ -8,7 +8,7 @@
 
 //! Inspect existing local export or capture files without live LINK.
 
-pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) use prolink_cli::BoxedError;
 
 /// Read a rekordbox database and print what is on the medium.
 pub(crate) fn list_tracks(

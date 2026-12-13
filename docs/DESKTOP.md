@@ -1,5 +1,7 @@
 # Prolink Desktop
 
+This guide describes the released Python/Tk application. A native preview is described in [Native Prolink Desktop (preview)](#native-prolink-desktop-preview).
+
 Download the Desktop build for your OS and architecture from
 [Prolink Releases](https://github.com/fantuz/prolink/releases/latest). Verify its
 SHA-256 using the published `SHA256SUMS`. The application uses the same Rust CLI
@@ -33,7 +35,10 @@ listed. A configured IPv4 address needs to be on the decks' subnet. If adapters
 or addresses change, refresh rather than selecting another route automatically.
 
 To share, select a **disposable local classic export** in the USB tab, then
-open **Share export** and confirm the source folder and wired adapter. It checks
+open **Share export** and confirm the source folder and wired adapter. If a
+CDJ-3000 already holds player 5 or 6 when sharing starts, the export announces
+the CDJ-3000 generation by itself. Tick **CDJ-3000 players numbered 5 or 6**
+to force it, for example when those decks are switched on later. It checks
 for blocking classic-export findings first. It presents that export, including
 its playlists and media, to decks on the selected network. It is **not** an
 implementation of AlphaTheta's computer LINK Export and does not serve your
@@ -81,6 +86,83 @@ prolink test-deck -- "/path/to/export"
 prolink test-deck --folder 0 -- "/path/to/export"
 prolink test-deck --track 123 -- "/path/to/export"
 ```
+
+## Native Prolink Desktop (preview)
+
+A native rewrite of this application, `crates/prolink-desktop` (Rust, eframe/egui
+with the glow renderer), is being prepared **beside** the Tk app. The released
+Desktop on the Releases page is still the Tk app described in the rest of this
+guide. The native preview is published only as **CI artifacts** of the
+`Desktop native` workflow (`.github/workflows/desktop-native.yml`), never as a
+release asset, and replacing the Tk app is a separate, later change.
+
+It has the same two roles, chosen at launch (`--role share` or `--role test-deck`
+skips the chooser): **Share / Monitor** (tabs **Find decks**, **Check USB export** and
+**Share export**) and **Test Deck**.
+`--version` prints the version. `--helper-dir` points a source checkout at a
+development build of `prolink`; it is refused beside a bundled `prolink`.
+
+What it adds or changes compared with Tk:
+
+- **Live deck tiles** in **Find decks**: tempo (BPM), beat-in-bar dots, and
+  "quiet" when a deck stops sending beats. This is **beats only**. Player
+  status and track details need an announced virtual CDJ, which Find decks
+  never starts, so it shows no play state or track. It still never transmits.
+- A scan listens for 12 seconds. If no LINK traffic arrives for 15 seconds, a
+  firewall hint appears. If the beat port cannot be bound, or the beat
+  socket keeps failing, the deck list stays and the app says why instead of showing
+  stale tiles.
+- Every 5 seconds the chosen adapter is compared with the system. If it
+  disappears or its address changes, listening stops with "adapter changed:
+  refresh" and never re-routes by itself.
+- If UDP 50000 is busy (another Prolink or rekordbox on the same computer),
+  listening fails with a clear reason.
+- **Check USB export** is the same report as `prolink-offline doctor --json`;
+  a saved JSON file is byte-identical and never overwrites an existing file.
+- **Share export** runs the bundled `prolink serve --stop-on-stdin-eof` as a
+  supervised child after a preflight: a wired adapter, no blocking doctor
+  finding, and a helper whose version equals the app's. It cannot run at the
+  same time as listening. Stop (or closing the window) while the preflight
+  runs cancels the share before the helper starts. Closing the window
+  mid-share keeps it open with
+  "Stopping sharing; waiting for decks to eject..." for up to 30 seconds (Tk
+  waits 8); the helper is ended only if it has not stopped by then. Helper
+  output is capped at 2 MiB on screen but always read. The CDJ-3000
+  generation is chosen automatically when a CDJ-3000 already holds player 5
+  or 6; **CDJ-3000 players numbered 5 or 6** forces it (the helper gets
+  `--generation 0x64`), for decks switched on after sharing starts.
+- **Test Deck** is the same local loopback probe (first 500 rows, find,
+  playlists, open / test load).
+
+**Packages** are named `Prolink-Desktop-<version>-<target>`: a Windows
+`-setup.exe` (per-user NSIS, static CRT), a macOS `.dmg` (ad-hoc signed, not
+notarized; the project buys no signing), and a Linux `.deb` and `.tar.gz`. The
+Apple Silicon DMG is built only on a manual run of the workflow. The Windows
+Setup installs as **Prolink Desktop Preview** in its own folder with its own
+uninstall entry and a Start Menu shortcut "Prolink Desktop (preview)", so it
+sits next to the Tk app instead of replacing it. Layout and CI checks:
+[packaging/README.md](../packaging/README.md).
+
+**Known limitations**
+
+- The window needs OpenGL 2.0 or newer. A Windows PC or VM with no GPU driver
+  (some remote sessions and GPU-less VMs offer only Microsoft's OpenGL 1.1)
+  cannot open it: a "Prolink Desktop cannot open its window" dialog says the
+  graphics driver does not provide OpenGL 2.0 (details: "egui_glow requires
+  opengl 2.0+") and suggests updating the driver or using the Tk app; the app
+  then exits with an error. CI works around this with a software renderer for
+  its smoke test only; nothing is bundled.
+- On Windows the release build is a GUI program: it opens no console window,
+  so `--version` prints only when its output is redirected or piped (for
+  example `prolink-desktop --version | more`).
+- The live tiles are not yet qualified on a real Windows rig; follow the
+  [deck qualification checklist](DECK-QUALIFICATION.md).
+- Not part of this preview: switching releases to the native app, taking over
+  the Tk installer identity and removing the Tk app.
+
+Design and plan:
+[spec](superpowers/specs/2026-12-12-native-desktop-design.md),
+[plan](superpowers/plans/2026-12-12-native-desktop.md).
 
 ## Test and build
 

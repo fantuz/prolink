@@ -327,11 +327,13 @@ const UMNT_POLL: Duration = Duration::from_millis(25);
 /// A plain medium's files are also given the names a player opens them by,
 /// `?\0D <folder> <entry>` on the export's root (PLAIN-STICKS.md §7.3).
 fn graft(vfs: &Arc<RwLock<Vfs>>, medium: &Medium) -> Result<()> {
-    let Some(_root) = medium.root() else {
+    let Some(root) = medium.root() else {
         return Ok(());
     };
+    #[cfg(not(windows))]
+    let _ = root;
     #[cfg(windows)]
-    prolink_win_net::require_local_export(_root)
+    prolink_win_net::require_local_export(root)
         .map_err(Error::io("validating the mounted Windows export folder"))?;
     let mounted = with_vfs_mut(vfs, |tree| tree.mount_medium(medium))
         .map_err(Error::io("walking a medium"))?;

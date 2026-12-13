@@ -25,6 +25,7 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
@@ -242,10 +243,12 @@ pub(crate) fn listen(
 /// index through `IP_BOUND_IF`. `socket2` exposes both, and which one is
 /// available is a compile-time fact, so this is a `cfg` rather than a runtime
 /// probe.
-fn pin_to_interface(socket: &Socket, interface: &Interface, _datagram: bool) -> Result<()> {
+fn pin_to_interface(socket: &Socket, interface: &Interface, datagram: bool) -> Result<()> {
+    #[cfg(not(windows))]
+    let _ = datagram;
     #[cfg(windows)]
     {
-        if _datagram {
+        if datagram {
             prolink_win_net::restrict_udp(socket, interface.index)
         } else {
             prolink_win_net::restrict_outgoing(socket, interface.index)
@@ -309,16 +312,31 @@ pub(crate) async fn recv_from(
     buffer: &mut [u8],
     what: &'static str,
 ) -> (usize, SocketAddr) {
-    let mut failures: u32 = 0;
+    recv_from_watched(socket, buffer, what, &AtomicU32::new(0)).await
+}
+
+/// [`recv_from`], publishing its run of consecutive non-transient failures in
+/// `streak`: incremented on each one, reset to zero by the next datagram. A
+/// loop that never gives up is otherwise indistinguishable from a working one,
+/// so this is how its owner can tell that a socket has stopped delivering.
+pub(crate) async fn recv_from_watched(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+    what: &'static str,
+    streak: &AtomicU32,
+) -> (usize, SocketAddr) {
     loop {
         match socket.recv_from(buffer).await {
-            Ok(received) => return received,
+            Ok(received) => {
+                streak.store(0, Ordering::Relaxed);
+                return received;
+            }
             Err(error) if is_transient(&error) => {
                 trace!(%error, what, "transient receive error; continuing");
                 tokio::task::yield_now().await;
             }
             Err(error) => {
-                failures = failures.saturating_add(1);
+                let failures = streak.fetch_add(1, Ordering::Relaxed).saturating_add(1);
                 if failures == 1 || failures.is_multiple_of(100) {
                     warn!(%error, what, failures, "receive failed; retrying");
                 }
@@ -397,6 +415,30 @@ mod tests {
         .await
         .expect("the loop gave up instead of receiving");
         assert_eq!(buffer.get(..len), Some(&b"hello"[..]));
+    }
+
+    #[tokio::test]
+    async fn a_received_datagram_ends_the_failure_streak() {
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        sender
+            .send_to(b"beat", listener.local_addr().expect("address"))
+            .await
+            .expect("send");
+        let streak = AtomicU32::new(7);
+        let mut buffer = [0_u8; 16];
+        let (len, _) = tokio::time::timeout(
+            Duration::from_secs(2),
+            recv_from_watched(&listener, &mut buffer, "test", &streak),
+        )
+        .await
+        .expect("nothing received");
+        assert_eq!(buffer.get(..len), Some(&b"beat"[..]));
+        assert_eq!(streak.load(Ordering::Relaxed), 0);
     }
 
     #[cfg(target_os = "linux")]
