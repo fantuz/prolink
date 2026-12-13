@@ -50,10 +50,12 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-case "$VERSION" in
-latest | v[0-9]*.[0-9]*.[0-9]*) ;;
-*) die "--version must look like v0.6.0" ;;
-esac
+if [ "$VERSION" != latest ]; then
+	case "${VERSION#v}" in
+		*[!0-9.]*) die "--version must look like v0.7.1" ;;
+	esac
+	printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "--version must look like v0.7.1"
+fi
 
 # Use sudo only when the chosen directory is not writable by this user.
 SUDO=""
@@ -160,15 +162,21 @@ say "checksum verified ($actual)"
 
 mkdir "$work/x"
 if command -v unzip >/dev/null 2>&1; then
-	unzip -q "$work/$asset" 'bin/*' -d "$work/x"
+	unzip -q "$work/$asset" 'bin/prolink' -d "$work/x"
 elif command -v bsdtar >/dev/null 2>&1; then
-	bsdtar -xf "$work/$asset" -C "$work/x" bin
+	bsdtar -xf "$work/$asset" -C "$work/x" bin/prolink
 elif command -v python3 >/dev/null 2>&1; then
-	python3 -m zipfile -e "$work/$asset" "$work/x"
+	python3 - "$work/$asset" "$work/x" <<'PY'
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    archive.extract("bin/prolink", sys.argv[2])
+PY
 else
 	die "need unzip, bsdtar or python3 to extract the archive"
 fi
-[ -f "$work/x/bin/prolink" ] || die "archive has no bin/prolink"
+[ -s "$work/x/bin/prolink" ] || die "archive has no bin/prolink"
 
 prepare_dir
 put "$work/x/bin/prolink" prolink
