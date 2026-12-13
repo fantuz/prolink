@@ -378,6 +378,10 @@ pub struct NfsClient {
 /// waits on bytes it does not need yet.
 pub const LEAD: u64 = 64 * 1024;
 
+/// Bytes reserved up front for a whole-file read, whatever size the server
+/// claims. Larger files grow the buffer as their data actually arrives.
+const RESERVE_BYTES: usize = 64 * 1024 * 1024;
+
 /// One range of a file, to be fetched as a unit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FetchStep {
@@ -1060,7 +1064,9 @@ impl NfsClient {
         mut progress: impl FnMut(Progress),
     ) -> Result<Vec<u8>> {
         let capacity = usize::try_from(file.size).unwrap_or(0);
-        let mut out = Vec::with_capacity(capacity);
+        // The size is the server's word (up to 4 GiB in NFSv2), and Windows
+        // commits a reservation at once: trust it for a head start, then grow.
+        let mut out = Vec::with_capacity(capacity.min(RESERVE_BYTES));
         progress(Progress {
             read: 0,
             total: file.size,
@@ -1217,6 +1223,9 @@ impl NfsClient {
             let (len, from) = match tokio::time::timeout_at(deadline, receive).await {
                 Err(_elapsed) => return Ok(None),
                 Ok(Ok(received)) => received,
+                // An ICMP reply to an earlier send (Windows reports it on the next
+                // receive): the deadline still bounds the wait.
+                Ok(Err(error)) if socket::is_transient(&error) => continue,
                 Ok(Err(error)) => return Err(Error::io("receiving an RPC reply")(error)),
             };
             let SocketAddr::V4(from) = from else { continue };

@@ -17,10 +17,14 @@ use crate::ffi::{
 /// explicit and used everywhere one is needed.
 pub(crate) const ABSENT: f64 = -1.0;
 
-pub(crate) fn kind(kind: LibKind) -> DeviceKind {
+/// What kind of device a peer is. A CDJ-3000 announces the kind byte rekordbox
+/// uses (`0x03`); the player number tells them apart, as rekordbox never holds
+/// one (it takes 17 and up).
+pub(crate) fn kind(kind: LibKind, number: prolink::DeviceNumber) -> DeviceKind {
     match kind {
         LibKind::CDJ => DeviceKind::Cdj,
         LibKind::MIXER => DeviceKind::Mixer,
+        LibKind::REKORDBOX_OR_CDJ3000 if number.is_player() => DeviceKind::Cdj,
         LibKind::REKORDBOX_OR_CDJ3000 => DeviceKind::Rekordbox,
         _ => DeviceKind::Unknown,
     }
@@ -67,7 +71,7 @@ pub(crate) fn play_state(state: LibState) -> PlayState {
 pub(crate) fn device(from: &prolink::Device) -> Device {
     Device {
         number: from.number.get(),
-        kind: kind(from.kind),
+        kind: kind(from.kind, from.number),
         is_player: from.number.is_player(),
         online: !from.offline,
         mac: from.mac.to_string(),
@@ -234,6 +238,28 @@ mod tests {
 
     use prolink::monitor::{PlayState, PlayerStatus, StatusObservation};
     use prolink::{DeviceNumber, PlayerState};
+
+    #[test]
+    fn a_cdj3000_is_a_player_and_rekordbox_is_not() {
+        use prolink_proto::DeviceKind as LibKind;
+
+        use crate::ffi::DeviceKind;
+
+        let player = DeviceNumber::new(3).expect("a number");
+        let computer = DeviceNumber::new(17).expect("a number");
+        assert_eq!(
+            super::kind(LibKind::REKORDBOX_OR_CDJ3000, player),
+            DeviceKind::Cdj
+        );
+        assert_eq!(
+            super::kind(LibKind::REKORDBOX_OR_CDJ3000, computer),
+            DeviceKind::Rekordbox
+        );
+        assert_eq!(
+            super::kind(LibKind::MIXER, DeviceNumber::new(33).expect("a number")),
+            DeviceKind::Mixer
+        );
+    }
 
     use super::player;
 

@@ -173,6 +173,16 @@ impl Discovery {
         }
     }
 
+    /// Reads the online devices without borrowing `self`, for a task that
+    /// outlives the borrow (a subscriber rebuilding after it lagged).
+    pub(crate) fn online_reader(&self) -> impl Fn() -> Vec<Device> + Send + Sync + 'static {
+        let table = Arc::clone(&self.table);
+        move || match table.lock() {
+            Ok(table) => table.online(),
+            Err(poisoned) => poisoned.into_inner().online(),
+        }
+    }
+
     /// Subscribe to changes in the device table.
     pub fn subscribe(&self) -> broadcast::Receiver<DeviceEvent> {
         self.events.subscribe()
@@ -214,13 +224,7 @@ impl Discovery {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             loop {
-                let (len, from) = match socket.recv_from(&mut buffer).await {
-                    Ok(received) => received,
-                    Err(error) => {
-                        warn!(%error, "discovery socket closed");
-                        return;
-                    }
-                };
+                let (len, from) = socket::recv_from(&socket, &mut buffer, "discovery").await;
                 let SocketAddr::V4(from) = from else { continue };
                 let Some(datagram) = buffer.get(..len) else {
                     continue;

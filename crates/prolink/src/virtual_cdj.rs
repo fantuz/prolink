@@ -520,11 +520,24 @@ impl VirtualCdj {
             "starting virtual CDJ"
         );
 
+        let mut config = config;
         let (phase, _) = watch::channel(Phase::Watching);
         let (number, answered) = match config.numbering {
-            Numbering::Observer(number) => (number, false),
+            Numbering::Observer(number) => {
+                config.generation = coexisting_generation(config.generation, &discovery.online());
+                (number, false)
+            }
             Numbering::Claim { preferred } => {
-                match claim(discovery, &config, &interface, preferred, was_first, &phase).await {
+                match claim(
+                    discovery,
+                    &mut config,
+                    &interface,
+                    preferred,
+                    was_first,
+                    &phase,
+                )
+                .await
+                {
                     Ok(claimed) => claimed,
                     Err(error) => {
                         let _ = phase.send(Phase::Failed);
@@ -1174,13 +1187,7 @@ impl VirtualCdj {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             loop {
-                let (len, from) = match socket.recv_from(&mut buffer).await {
-                    Ok(received) => received,
-                    Err(error) => {
-                        warn!(%error, "status socket closed");
-                        return;
-                    }
-                };
+                let (len, from) = socket::recv_from(&socket, &mut buffer, "status responder").await;
                 let SocketAddr::V4(from) = from else { continue };
                 let Some(datagram) = buffer.get(..len) else {
                     continue;
@@ -1256,8 +1263,15 @@ impl VirtualCdj {
 
         tokio::spawn(async move {
             loop {
-                let Ok(announcement) = announcements.recv().await else {
-                    return;
+                let announcement = match announcements.recv().await {
+                    Ok(announcement) => announcement,
+                    // Falling behind loses old claims, not the duty to defend:
+                    // a rival keeps claiming, so the next one is still answered.
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        debug!(missed, "number defender fell behind");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
                 };
                 let ours = number.load(Ordering::Relaxed);
                 let (Body::ClaimIp {
@@ -1592,7 +1606,7 @@ fn play_state_for(playback: &Playback) -> crate::monitor::PlayState {
 /// first-on-network role, which we then leave to it.
 async fn claim(
     discovery: &Discovery,
-    config: &VirtualCdjConfig,
+    config: &mut VirtualCdjConfig,
     interface: &crate::Interface,
     preferred: Option<BrowsableDeviceNumber>,
     was_first: bool,
@@ -1601,6 +1615,7 @@ async fn claim(
     debug!(?preferred, "watching before claiming");
     let _ = phase.send(Phase::Watching);
     tokio::time::sleep(PRESCAN).await;
+    config.generation = coexisting_generation(config.generation, &discovery.online());
 
     let seen = discovery.numbers_seen();
     let mut candidates: Vec<BrowsableDeviceNumber> = preferred
@@ -1788,6 +1803,29 @@ fn contested(
     }
 }
 
+/// Keep-alive byte `0x35` of a CDJ-3000.
+const CDJ3000_GENERATION: u8 = 0x64;
+
+/// The generation byte to announce, given who is already on the network.
+///
+/// A CDJ-3000 set to player 5 or 6 can keep knocking itself off the network
+/// while a peer announces any generation but `0x64` (see
+/// [`VirtualCdjConfig::generation`]). That used to be guarded only by the CLI,
+/// and only on Windows; here every host goes through it, Mixxx included.
+fn coexisting_generation(configured: u8, online: &[crate::device::Device]) -> u8 {
+    let upper_cdj3000 = online
+        .iter()
+        .any(|peer| peer.generation == CDJ3000_GENERATION && peer.number.get() > 4);
+    if upper_cdj3000 && configured != CDJ3000_GENERATION {
+        info!(
+            configured,
+            "a CDJ-3000 holds player 5 or 6; announcing generation 0x64 to coexist with it"
+        );
+        return CDJ3000_GENERATION;
+    }
+    configured
+}
+
 /// Whether a rival at `ip` keeps a number we are both claiming. An address of
 /// nothing outranks nobody: it is not a device anyone could unicast to.
 fn outranks(ip: Ipv4Addr, interface: &crate::Interface) -> bool {
@@ -1815,11 +1853,24 @@ impl PeerAddresses {
                 .collect::<Vec<_>>(),
         ));
         let mut events = discovery.subscribe();
+        let online = discovery.online_reader();
         let shared = Arc::clone(&devices);
         let task = tokio::spawn(async move {
             loop {
-                let Ok(event) = events.recv().await else {
-                    return;
+                let event = match events.recv().await {
+                    Ok(event) => event,
+                    // Events were missed, so patching the list would leave it
+                    // wrong: rebuild it from the table instead.
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        debug!(missed, "peer list fell behind; rebuilding it");
+                        let fresh = online().into_iter().map(|device| device.ip).collect();
+                        match shared.lock() {
+                            Ok(mut devices) => *devices = fresh,
+                            Err(poisoned) => *poisoned.into_inner() = fresh,
+                        }
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
                 };
                 let ip = event.device().ip;
                 let add = !matches!(
@@ -1863,6 +1914,42 @@ impl Drop for PeerAddresses {
 
 #[cfg(test)]
 mod tests {
+    fn peer(number: u8, generation: u8) -> crate::device::Device {
+        let now = Instant::now();
+        crate::device::Device {
+            mac: prolink_proto::MacAddress([2, 0, 0, 0, 0, number]),
+            ip: Ipv4Addr::new(169, 254, 0, number),
+            name: DeviceName::new("CDJ-3000"),
+            number: DeviceNumber::new(number).expect("a device number"),
+            kind: DeviceKind::CDJ,
+            peer_count: 2,
+            generation,
+            first_seen: now,
+            last_seen: now,
+            keep_alives: 1,
+            offline: false,
+        }
+    }
+
+    #[test]
+    fn a_cdj3000_on_five_or_six_makes_us_announce_its_generation() {
+        assert_eq!(coexisting_generation(0x00, &[]), 0x00);
+        assert_eq!(
+            coexisting_generation(0x00, &[peer(2, CDJ3000_GENERATION)]),
+            0x00,
+            "players 1 to 4 do not need it"
+        );
+        assert_eq!(
+            coexisting_generation(0x00, &[peer(2, 0x00), peer(5, CDJ3000_GENERATION)]),
+            CDJ3000_GENERATION
+        );
+        assert_eq!(
+            coexisting_generation(0x20, &[peer(6, CDJ3000_GENERATION)]),
+            CDJ3000_GENERATION,
+            "whatever was configured"
+        );
+    }
+
     /// Every status packet in a capture, fed through [`observe_loaded`] the way
     /// the live socket feeds it.
     ///

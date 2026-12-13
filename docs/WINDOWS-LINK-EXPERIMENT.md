@@ -40,9 +40,9 @@ must use 169.254.x.x/16. No Wi-Fi fallback or automatic adapter selection.
 3. Run `prolink --interface Ethernet browse <deck-ip> --slot usb --tracks`
    to read its track list. It listens first and announces only if the selected
    address is seen. This occupies one free player number in 1–4 while browsing;
-   it does not offer media or control playback. On a dedicated link with
-   CDJ-3000 players numbered 5 or 6, `--generation 0x64` opts in to the newer
-   generation. Both TCP connections stay on the selected adapter.
+   it does not offer media or control playback. If a CDJ-3000 holds
+   player 5 or 6, it announces generation `0x64` on its own so that deck is
+   not knocked off the link; `--generation 0x64` forces it. Both TCP connections stay on the selected adapter.
 4. Native packaging verifies the command surface and that missing or invalid
    adapters fail before the commands can contact a deck. Confirm live use
    separately on real hardware: compare playlist/catalog results, verify

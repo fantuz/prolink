@@ -848,7 +848,7 @@ impl Monitor {
     ) -> Result<Self> {
         let mut monitor = Self::empty(interface, true);
         let beats = socket::bind(BEAT_PORT, Some(&monitor.interface))?;
-        monitor.tasks.push(monitor.spawn_beats(beats));
+        monitor.tasks.push(monitor.spawn_beats(beats, Some(ours)));
         monitor.tasks.push(monitor.spawn_tapped_status(tap, ours));
         monitor.tasks.push(monitor.spawn_reaper());
         Ok(monitor)
@@ -862,7 +862,7 @@ impl Monitor {
     async fn build(interface: Interface, ours: Option<DeviceNumber>) -> Result<Self> {
         let mut monitor = Self::empty(interface, ours.is_some());
         let beats = socket::bind(BEAT_PORT, Some(&monitor.interface))?;
-        monitor.tasks.push(monitor.spawn_beats(beats));
+        monitor.tasks.push(monitor.spawn_beats(beats, ours));
         if let Some(ours) = ours {
             let status = socket::bind(STATUS_PORT, Some(&monitor.interface))?;
             monitor.tasks.push(monitor.spawn_status(status, ours));
@@ -933,45 +933,14 @@ impl Monitor {
         }
     }
 
-    fn spawn_beats(&self, socket: UdpSocket) -> JoinHandle<()> {
+    fn spawn_beats(&self, socket: UdpSocket, ours: Option<DeviceNumber>) -> JoinHandle<()> {
         let players = Arc::clone(&self.players);
         let events = self.events.clone();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             loop {
-                let Some(datagram) = receive(&socket, &mut buffer, "beat").await else {
-                    return;
-                };
-                let decoded = match beat::decode(datagram) {
-                    Ok(decoded) => decoded,
-                    Err(error) => {
-                        trace!(%error, bytes = datagram.len(), "undecodable datagram on 50001");
-                        continue;
-                    }
-                };
-                let beat = match decoded {
-                    beat::Packet::Beat(beat) => beat,
-                    // Somebody pressed MASTER. Unicast at whoever holds it,
-                    // which is why it is worth an event rather than a shrug:
-                    // if that is us, we have to answer and stand down, and this
-                    // socket is the only one that can hear it — the beat port
-                    // is shared with `SO_REUSEPORT` and only one member of the
-                    // group receives a given unicast datagram.
-                    beat::Packet::MasterRequest(request) => {
-                        let _ = events.send(MonitorEvent::MasterRequested(request.device));
-                        continue;
-                    }
-                    other => {
-                        // On-air and fader-start from a mixer, or a CDJ-3000's
-                        // absolute position. Nothing here models them yet, and
-                        // saying so at trace level beats a warning per packet.
-                        trace!(kind = ?other.kind(), "unmodelled datagram on 50001");
-                        continue;
-                    }
-                };
-                let now = Instant::now();
-                let event = with_table_mut(&players, |table| table.observe_beat(&beat, now));
-                let _ = events.send(event);
+                let datagram = receive(&socket, &mut buffer, "beat").await;
+                observe_beat_datagram(&players, &events, datagram, ours);
             }
         })
     }
@@ -982,9 +951,7 @@ impl Monitor {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             loop {
-                let Some(datagram) = receive(&socket, &mut buffer, "status").await else {
-                    return;
-                };
+                let datagram = receive(&socket, &mut buffer, "status").await;
                 observe_status_datagram(&players, &events, datagram, ours);
             }
         })
@@ -1042,6 +1009,52 @@ impl Drop for Monitor {
     }
 }
 
+/// Fold one datagram from UDP 50001 into the player table.
+///
+/// `ours` is the number our own virtual deck holds, if any. It broadcasts beats
+/// to 50001 while it plays, and this socket hears them back: without the
+/// filter it would appear as a beat-only player, as its status would without
+/// the same filter in [`observe_status_datagram`].
+fn observe_beat_datagram(
+    players: &Arc<Mutex<PlayerTable>>,
+    events: &broadcast::Sender<MonitorEvent>,
+    datagram: &[u8],
+    ours: Option<DeviceNumber>,
+) {
+    let decoded = match beat::decode(datagram) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            trace!(%error, bytes = datagram.len(), "undecodable datagram on 50001");
+            return;
+        }
+    };
+    let beat = match decoded {
+        beat::Packet::Beat(beat) => beat,
+        // Somebody pressed MASTER. Unicast at whoever holds it, which is why
+        // it is worth an event rather than a shrug: if that is us, we have to
+        // answer and stand down, and this socket is the only one that can hear
+        // it — the beat port is shared with `SO_REUSEPORT` and only one member
+        // of the group receives a given unicast datagram.
+        beat::Packet::MasterRequest(request) => {
+            let _ = events.send(MonitorEvent::MasterRequested(request.device));
+            return;
+        }
+        other => {
+            // On-air and fader-start from a mixer, or a CDJ-3000's absolute
+            // position. Nothing here models them yet, and saying so at trace
+            // level beats a warning per packet.
+            trace!(kind = ?other.kind(), "unmodelled datagram on 50001");
+            return;
+        }
+    };
+    if Some(beat.device) == ours {
+        return;
+    }
+    let now = Instant::now();
+    let event = with_table_mut(players, |table| table.observe_beat(&beat, now));
+    let _ = events.send(event);
+}
+
 /// Fold one datagram from UDP 50002 into the player table.
 ///
 /// Shared by the two status tasks, which differ only in where the bytes come
@@ -1067,24 +1080,20 @@ fn observe_status_datagram(
     }
 }
 
-/// Borrow one datagram from the reusable buffer, or `None` on a socket error.
+/// Borrow one IPv4 datagram from the reusable buffer. Socket errors are
+/// ridden out ([`socket::recv_from`]), so this never gives up.
 async fn receive<'buf>(
     socket: &UdpSocket,
     buffer: &'buf mut [u8],
     port: &'static str,
-) -> Option<&'buf [u8]> {
+) -> &'buf [u8] {
     loop {
-        let (len, from) = match socket.recv_from(buffer).await {
-            Ok(received) => received,
-            Err(error) => {
-                warn!(%error, port, "socket closed");
-                return None;
-            }
-        };
+        let (len, from) = socket::recv_from(socket, buffer, port).await;
         if !matches!(from, SocketAddr::V4(_)) {
             continue;
         }
-        return buffer.get(..len);
+        // `recv_from` never reports more than the buffer holds.
+        return buffer.get(..len).unwrap_or_default();
     }
 }
 
@@ -1172,6 +1181,26 @@ mod tests {
         assert!(
             with_table_mut(&players, |table| table.state(ours, now)).is_none(),
             "our own echo must not become a player"
+        );
+    }
+
+    #[test]
+    fn our_own_beats_heard_back_do_not_make_us_a_player() {
+        let players = Arc::new(Mutex::new(PlayerTable::default()));
+        let (events, _heard) = broadcast::channel(16);
+        let ours = device(5);
+        let now = Instant::now();
+
+        observe_beat_datagram(&players, &events, &beat_at(5, 1).encode(), Some(ours));
+        assert!(
+            with_table_mut(&players, |table| table.state(ours, now)).is_none(),
+            "our own beat must not become a player"
+        );
+
+        observe_beat_datagram(&players, &events, &beat_at(2, 1).encode(), Some(ours));
+        assert!(
+            with_table_mut(&players, |table| table.state(device(2), Instant::now())).is_some(),
+            "a real deck's beat still does"
         );
     }
 
@@ -1533,8 +1562,7 @@ mod tests {
                 receive(&receiver, &mut buffer, "test"),
             )
             .await
-            .expect("loopback datagram arrived before deadline")
-            .expect("a datagram");
+            .expect("loopback datagram arrived before deadline");
             assert_eq!(datagram.as_ptr(), pointer);
             assert_eq!(datagram, payload);
         }

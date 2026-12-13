@@ -23,10 +23,14 @@
 //! CDJ must transmit from the socket it is listening on. Two sockets would mean
 //! never hearing the answer.
 
+use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::time::Duration;
 
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
+
+use tracing::{trace, warn};
 
 use crate::interface::Interface;
 use crate::{Error, Result};
@@ -289,9 +293,111 @@ fn pin_to_interface(socket: &Socket, interface: &Interface, _datagram: bool) -> 
     Ok(())
 }
 
+/// Receive one datagram, riding out the errors a long-lived receive loop has
+/// to survive.
+///
+/// Every receive loop in this crate used to end on its first socket error. On
+/// Windows that is routine: after a socket sends to a port that is closed (a
+/// deck rebooting mid-share, a requester that has gone), the ICMP reply makes
+/// the *next* `recv_from` fail with `WSAECONNRESET`. The NFS server, the
+/// status responder and discovery would stop for the rest of the session with
+/// one warning. So: a transient error is skipped at once; anything else is
+/// logged (first, then every hundredth) and retried after a backoff capped at
+/// one second. The loop ends only when its task is aborted.
+pub(crate) async fn recv_from(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+    what: &'static str,
+) -> (usize, SocketAddr) {
+    let mut failures: u32 = 0;
+    loop {
+        match socket.recv_from(buffer).await {
+            Ok(received) => return received,
+            Err(error) if is_transient(&error) => {
+                trace!(%error, what, "transient receive error; continuing");
+                tokio::task::yield_now().await;
+            }
+            Err(error) => {
+                failures = failures.saturating_add(1);
+                if failures == 1 || failures.is_multiple_of(100) {
+                    warn!(%error, what, failures, "receive failed; retrying");
+                }
+                tokio::time::sleep(backoff(failures)).await;
+            }
+        }
+    }
+}
+
+/// Errors that say something about a past send or an interrupted call, not
+/// about the socket: the next receive can succeed.
+pub(crate) fn is_transient(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+    )
+}
+
+/// 20 ms, doubling, at most one second.
+fn backoff(failures: u32) -> Duration {
+    let millis = 10_u64.saturating_mul(1_u64 << failures.min(7));
+    Duration::from_millis(millis).min(Duration::from_secs(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backoff_doubles_from_twenty_milliseconds_and_stops_at_one_second() {
+        assert_eq!(backoff(1), Duration::from_millis(20));
+        assert_eq!(backoff(2), Duration::from_millis(40));
+        assert_eq!(backoff(6), Duration::from_millis(640));
+        assert_eq!(backoff(7), Duration::from_secs(1));
+        assert_eq!(backoff(u32::MAX), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_reset_is_transient_and_a_bad_descriptor_is_not() {
+        assert!(is_transient(&io::ErrorKind::ConnectionReset.into()));
+        assert!(is_transient(&io::ErrorKind::Interrupted.into()));
+        assert!(!is_transient(&io::ErrorKind::InvalidInput.into()));
+    }
+
+    /// On Windows, sending to a closed port makes the next receive fail with
+    /// `WSAECONNRESET`; the loop must ride over it to the next real datagram.
+    #[tokio::test]
+    async fn a_send_to_a_closed_port_does_not_end_the_receive_loop() {
+        let closed = {
+            let gone = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("bind");
+            gone.local_addr().expect("address")
+        };
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        listener.send_to(b"nobody", closed).await.expect("send");
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind");
+        sender
+            .send_to(b"hello", listener.local_addr().expect("address"))
+            .await
+            .expect("send");
+        let mut buffer = [0_u8; 16];
+        let (len, _) = tokio::time::timeout(
+            Duration::from_secs(2),
+            recv_from(&listener, &mut buffer, "test"),
+        )
+        .await
+        .expect("the loop gave up instead of receiving");
+        assert_eq!(buffer.get(..len), Some(&b"hello"[..]));
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -376,7 +482,7 @@ mod tests {
             listen(Ipv4Addr::UNSPECIFIED, 0, Some(&interface), "listening").expect("listen");
         // Linux refuses it at once; macOS lets the connection wait unanswered.
         let connected = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            Duration::from_secs(1),
             TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&listener))),
         )
         .await;
