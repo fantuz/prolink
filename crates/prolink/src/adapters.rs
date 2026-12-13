@@ -99,7 +99,17 @@ pub fn choose(name: Option<&str>, policy: Policy) -> Result<Interface> {
             None => Interface::best_guess(),
         };
     }
-    let mut candidates = eligible(policy)?;
+    let candidates = eligible(policy)?;
+    pick(candidates, name, || diagnose(policy))
+}
+
+/// The decision of [`choose`] once the eligible interfaces are known: the one
+/// called `name`, or the only one when no name is given.
+fn pick(
+    mut candidates: Vec<Interface>,
+    name: Option<&str>,
+    why_none: impl FnOnce() -> Option<&'static str>,
+) -> Result<Interface> {
     if let Some(name) = name {
         candidates.retain(|interface| interface.name == name);
     }
@@ -110,7 +120,7 @@ pub fn choose(name: Option<&str>, policy: Policy) -> Result<Interface> {
             reason: "Several adapters are eligible. Choose one by name.".to_owned(),
         }),
         (None, _) => Err(Error::NoEligibleAdapter {
-            reason: diagnose(policy)
+            reason: why_none()
                 .unwrap_or("No eligible adapter matches the requested name.")
                 .to_owned(),
         }),
@@ -137,7 +147,12 @@ fn explain_strict(rows: &[Interface]) -> Option<&'static str> {
 /// Unix: say which of the three things is missing.
 #[cfg(not(windows))]
 fn explain_strict(rows: &[Interface]) -> Option<&'static str> {
-    let wired = wired_names().unwrap_or_default();
+    explain_with(rows, &wired_names().unwrap_or_default())
+}
+
+/// The decision of [`explain_strict`] once the wired adapter names are known.
+#[cfg(not(windows))]
+fn explain_with(rows: &[Interface], wired: &BTreeSet<String>) -> Option<&'static str> {
     let on_wired: Vec<_> = rows
         .iter()
         .filter(|interface| wired.contains(&interface.name))
@@ -363,5 +378,74 @@ en5: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         let kept = unambiguous(vec![row("eth0", 1), row("eth0", 2), row("eth1", 3)]);
         let names: Vec<_> = kept.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["eth1"], "only the single-address name survives");
+    }
+
+    fn row(name: &str, last: u8) -> Interface {
+        Interface {
+            name: name.to_owned(),
+            index: 1,
+            ip: Ipv4Addr::new(169, 254, 1, last),
+            netmask: Ipv4Addr::new(255, 255, 0, 0),
+            mac: MacAddress([2, 0, 0, 0, 0, 1]),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn names(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn explain_names_the_missing_thing() {
+        // One wired adapter with one address: nothing to explain.
+        assert_eq!(explain_with(&[row("eth0", 1)], &names(&["eth0"])), None);
+        // Wired, but two addresses on the name.
+        assert_eq!(
+            explain_with(&[row("eth0", 1), row("eth0", 2)], &names(&["eth0"])),
+            Some(SEVERAL_IPV4)
+        );
+        // No adapter with carrier at all (Wi-Fi only).
+        assert_eq!(
+            explain_with(&[row("wlan0", 1)], &names(&[])),
+            Some(NO_WIRED)
+        );
+        // A wired adapter exists but has no IPv4 row.
+        assert_eq!(
+            explain_with(&[row("wlan0", 1)], &names(&["eth0"])),
+            Some(NO_IPV4)
+        );
+        // One good adapter beside an ambiguous one is still usable.
+        assert_eq!(
+            explain_with(
+                &[row("eth0", 1), row("eth1", 2), row("eth1", 3)],
+                &names(&["eth0", "eth1"])
+            ),
+            None
+        );
+    }
+
+    fn reason_of(result: Result<Interface>) -> String {
+        match result {
+            Err(Error::NoEligibleAdapter { reason }) => reason,
+            other => panic!("expected NoEligibleAdapter, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pick_chooses_by_name_or_the_only_one() {
+        let only = pick(vec![row("eth0", 1)], None, || None).unwrap();
+        assert_eq!(only.name, "eth0");
+        let named = pick(vec![row("eth0", 1), row("eth1", 2)], Some("eth1"), || None).unwrap();
+        assert_eq!(named.name, "eth1");
+        let several = pick(vec![row("eth0", 1), row("eth1", 2)], None, || None);
+        assert!(reason_of(several).contains("Several"));
+        let none = pick(vec![], None, || Some("none eligible"));
+        assert_eq!(reason_of(none), "none eligible");
+        let unknown = pick(vec![row("eth0", 1)], Some("eth9"), || None);
+        assert_eq!(
+            reason_of(unknown),
+            "No eligible adapter matches the requested name."
+        );
     }
 }

@@ -132,20 +132,24 @@ pub struct Medium {
     /// gone. Strings only, a few hundred bytes a file: the covers are apart.
     tags: Mutex<BTreeMap<u32, Arc<FileTags>>>,
     /// A plain medium's covers: read when a player asks for one, and a few
-    /// kept. See [`Covers`].
-    covers: Mutex<Covers>,
-    /// track id → its analysis. A load asks for four tags across two files
-    /// within milliseconds, and asks again when the DJ reloads the same track.
-    analysis: Mutex<BTreeMap<u32, Arc<Analysis>>>,
-    /// artwork id → the image. Memoised for the same reason the analysis is,
-    /// and for one more: these are the only copy once the medium is gone.
-    artwork: Mutex<BTreeMap<u32, Arc<Vec<u8>>>>,
+    /// kept. See [`Budgeted`].
+    covers: Mutex<Budgeted<Vec<u8>>>,
+    /// track id → its analysis, for tracks in the library only. A load asks
+    /// for four tags across two files within milliseconds, and asks again when
+    /// the DJ reloads the same track. Within [`ANALYSIS_BUDGET`], a loaded
+    /// track's kept regardless.
+    analysis: Mutex<Budgeted<Analysis>>,
+    /// artwork id → the image, for a rekordbox medium. Memoised for the same
+    /// reason the analysis is, and for one more: a loaded track's is the only
+    /// copy once the medium is gone. Within [`COVER_BUDGET`].
+    artwork: Mutex<Budgeted<Vec<u8>>>,
     /// Whether the medium behind this is gone while a player is still playing
     /// from it. See [`Self::go_phantom`].
     phantom: AtomicBool,
 }
 
-/// The most bytes of covers a plain medium keeps of those asked for lately.
+/// The most bytes of covers a plain medium, or of artwork a rekordbox medium,
+/// keeps of those asked for lately, besides those of loaded tracks.
 ///
 /// Enough for the rows on a player's screen and their neighbours, which is
 /// what a CDJ asks for, at a few tens of KB a cover; a cover is up to 1 MiB.
@@ -153,58 +157,120 @@ pub struct Medium {
 /// second: whatever it asks for, no more than this is held.
 pub const COVER_BUDGET: usize = 4 * 1024 * 1024;
 
-/// A plain medium's covers, read off the stick when a player asks for one.
+/// The most bytes of parsed analysis a medium keeps of the tracks asked about
+/// lately, besides the tracks a player has loaded.
 ///
-/// The few asked for lately are kept, least recently asked for first out,
-/// within [`COVER_BUDGET`]. A file a player has loaded keeps its cover for as
-/// long as the medium is served: that is all a phantom can still be asked for,
-/// since nothing on it can be browsed.
-#[derive(Debug, Default)]
-struct Covers {
-    /// The covers asked for lately, the least recent first.
-    recent: Vec<(u32, Arc<Vec<u8>>)>,
+/// A load asks for four tags across two files within milliseconds, and a deck
+/// browsing with previews asks about many more tracks than it loads. A track's
+/// `.DAT` and `.EXT` together are typically a few hundred KB, so this holds
+/// several dozen; a loaded track's analysis is kept regardless.
+pub const ANALYSIS_BUDGET: usize = 16 * 1024 * 1024;
+
+/// What one cached analysis entry is charged besides its files, so an entry
+/// whose files are missing still counts towards [`ANALYSIS_BUDGET`].
+const ANALYSIS_OVERHEAD: usize = 256;
+
+/// What a medium keeps of what players ask it for: the items asked for lately,
+/// least recently asked for first out, within a byte budget; and the items of
+/// tracks a player has loaded, for as long as the medium is served.
+///
+/// The second half is what a phantom is served from: once the stick is gone,
+/// only a loaded track can still be asked about, and this is the only copy.
+///
+/// Used for a plain medium's covers and a rekordbox medium's artwork (both
+/// within [`COVER_BUDGET`]) and for parsed analysis (within
+/// [`ANALYSIS_BUDGET`]). Keyed on an id a deck supplies, so a caller must only
+/// remember an id the medium actually has: the budget bounds the bytes, not
+/// the number of entries a stream of made-up ids could add.
+#[derive(Debug)]
+struct Budgeted<V> {
+    /// The most bytes `recent` may hold.
+    budget: usize,
+    /// The items asked for lately, the least recent first, with their size.
+    recent: Vec<(u32, Arc<V>, usize)>,
     /// What `recent` holds, in bytes.
     recent_bytes: usize,
-    /// The covers of files a player has loaded.
-    loaded: BTreeMap<u32, Arc<Vec<u8>>>,
+    /// The items of tracks a player has loaded, with their size.
+    pinned: BTreeMap<u32, (Arc<V>, usize)>,
 }
 
-impl Covers {
-    fn get(&mut self, file_id: u32) -> Option<Arc<Vec<u8>>> {
-        if let Some(held) = self.loaded.get(&file_id) {
+impl<V> Budgeted<V> {
+    fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            recent: Vec::new(),
+            recent_bytes: 0,
+            pinned: BTreeMap::new(),
+        }
+    }
+
+    /// The item for an id, if held; asking for it makes it the most recent.
+    fn get(&mut self, id: u32) -> Option<Arc<V>> {
+        if let Some((held, _)) = self.pinned.get(&id) {
             return Some(Arc::clone(held));
         }
-        let at = self.recent.iter().position(|(id, _)| *id == file_id)?;
+        let at = self.recent.iter().position(|(held, _, _)| *held == id)?;
         let entry = self.recent.remove(at);
         let held = Arc::clone(&entry.1);
         self.recent.push(entry);
         Some(held)
     }
 
-    fn remember(&mut self, file_id: u32, cover: Arc<Vec<u8>>) {
-        if self.loaded.contains_key(&file_id) || self.recent.iter().any(|(id, _)| *id == file_id) {
+    /// Hold an item asked for, evicting the least recently asked for past the
+    /// budget.
+    fn remember(&mut self, id: u32, item: Arc<V>, size: usize) {
+        if self.pinned.contains_key(&id) || self.recent.iter().any(|(held, _, _)| *held == id) {
             return;
         }
-        self.recent_bytes += cover.len();
-        self.recent.push((file_id, cover));
+        self.recent_bytes = self.recent_bytes.saturating_add(size);
+        self.recent.push((id, item, size));
         // The newest stays even alone past the budget: it is the one asked for.
-        while self.recent_bytes > COVER_BUDGET && self.recent.len() > 1 {
-            let (_, gone) = self.recent.remove(0);
-            self.recent_bytes -= gone.len();
+        while self.recent_bytes > self.budget && self.recent.len() > 1 {
+            let (_, _, gone) = self.recent.remove(0);
+            self.recent_bytes = self.recent_bytes.saturating_sub(gone);
         }
     }
 
-    fn keep(&mut self, file_id: u32, cover: Arc<Vec<u8>>) {
-        if let Some(at) = self.recent.iter().position(|(id, _)| *id == file_id) {
-            let (_, moved) = self.recent.remove(at);
-            self.recent_bytes -= moved.len();
+    /// Hold an item for as long as the medium is served: a player loaded it.
+    fn pin(&mut self, id: u32, item: Arc<V>, size: usize) {
+        if let Some(at) = self.recent.iter().position(|(held, _, _)| *held == id) {
+            let (_, _, moved) = self.recent.remove(at);
+            self.recent_bytes = self.recent_bytes.saturating_sub(moved);
         }
-        self.loaded.insert(file_id, cover);
+        self.pinned.insert(id, (item, size));
     }
 
+    /// Everything held, in bytes.
     fn bytes(&self) -> usize {
-        self.recent_bytes + self.loaded.values().map(|cover| cover.len()).sum::<usize>()
+        self.pinned
+            .values()
+            .map(|(_, size)| *size)
+            .fold(self.recent_bytes, usize::saturating_add)
     }
+
+    #[cfg(test)]
+    fn holds(&self, id: u32) -> bool {
+        self.pinned.contains_key(&id) || self.recent.iter().any(|(held, _, _)| *held == id)
+    }
+}
+
+/// What an analysis entry costs against [`ANALYSIS_BUDGET`]: the bytes its
+/// parsed files actually hold. Not their declared lengths, which a file can
+/// overstate.
+fn analysis_size(analysis: &Analysis) -> usize {
+    /// The common header every tag has besides its body.
+    const TAG_HEADER: usize = 12;
+    [analysis.dat.as_ref(), analysis.ext.as_ref()]
+        .into_iter()
+        .flatten()
+        .flat_map(|file| {
+            std::iter::once(file.header_extra.len()).chain(
+                file.tags
+                    .iter()
+                    .map(|tag| tag.body().len().saturating_add(TAG_HEADER)),
+            )
+        })
+        .fold(ANALYSIS_OVERHEAD, usize::saturating_add)
 }
 
 // DeviceSQL references use paths relative to the selected medium. Resolve
@@ -279,9 +345,9 @@ impl Medium {
             settings,
             size: crate::volumes::size_of(volume),
             tags: Mutex::new(BTreeMap::new()),
-            covers: Mutex::new(Covers::default()),
-            analysis: Mutex::new(BTreeMap::new()),
-            artwork: Mutex::new(BTreeMap::new()),
+            covers: Mutex::new(Budgeted::new(COVER_BUDGET)),
+            analysis: Mutex::new(Budgeted::new(ANALYSIS_BUDGET)),
+            artwork: Mutex::new(Budgeted::new(COVER_BUDGET)),
             phantom: AtomicBool::new(false),
         })
     }
@@ -322,9 +388,9 @@ impl Medium {
             settings: Self::read_settings(volume),
             size: crate::volumes::size_of(volume),
             tags: Mutex::new(BTreeMap::new()),
-            covers: Mutex::new(Covers::default()),
-            analysis: Mutex::new(BTreeMap::new()),
-            artwork: Mutex::new(BTreeMap::new()),
+            covers: Mutex::new(Budgeted::new(COVER_BUDGET)),
+            analysis: Mutex::new(Budgeted::new(ANALYSIS_BUDGET)),
+            artwork: Mutex::new(Budgeted::new(COVER_BUDGET)),
             phantom: AtomicBool::new(false),
         })
     }
@@ -342,9 +408,9 @@ impl Medium {
             settings: Vec::new(),
             size: None,
             tags: Mutex::new(BTreeMap::new()),
-            covers: Mutex::new(Covers::default()),
-            analysis: Mutex::new(BTreeMap::new()),
-            artwork: Mutex::new(BTreeMap::new()),
+            covers: Mutex::new(Budgeted::new(COVER_BUDGET)),
+            analysis: Mutex::new(Budgeted::new(ANALYSIS_BUDGET)),
+            artwork: Mutex::new(Budgeted::new(COVER_BUDGET)),
             phantom: AtomicBool::new(false),
         }
     }
@@ -504,7 +570,7 @@ impl Medium {
         if !cover.is_empty()
             && let Ok(mut covers) = self.covers.lock()
         {
-            covers.remember(file_id, Arc::clone(&cover));
+            covers.remember(file_id, Arc::clone(&cover), cover.len());
         }
         Some(cover)
     }
@@ -522,7 +588,7 @@ impl Medium {
     /// artwork" share one shape.
     ///
     /// Memoised, and that is not only about round trips: once the medium has
-    /// gone phantom this map is the only copy of the image there is.
+    /// gone phantom, what is kept of a loaded track is the only copy there is.
     pub fn artwork(&self, artwork_id: u32) -> Vec<u8> {
         // A plain file's artwork id is its own: its embedded picture, or its
         // folder's (§6).
@@ -532,34 +598,47 @@ impl Medium {
                 .map(|cover| cover.as_ref().clone())
                 .unwrap_or_default();
         }
-        if let Ok(cache) = self.artwork.lock()
-            && let Some(held) = cache.get(&artwork_id)
+        self.rekordbox_artwork(artwork_id)
+            .map(|art| art.as_ref().clone())
+            .unwrap_or_default()
+    }
+
+    /// A rekordbox medium's artwork image, kept if asked for lately or if its
+    /// track is loaded, else read off the medium. `None` for an id the library
+    /// does not have; empty for one that cannot be read.
+    fn rekordbox_artwork(&self, artwork_id: u32) -> Option<Arc<Vec<u8>>> {
+        let path = self.library.artwork.get(&artwork_id)?;
+        if let Ok(mut cache) = self.artwork.lock()
+            && let Some(held) = cache.get(artwork_id)
         {
-            return held.as_ref().clone();
+            return Some(held);
         }
-        let (Some(root), Some(path)) =
-            (self.root.as_deref(), self.library.artwork.get(&artwork_id))
-        else {
-            return Vec::new();
-        };
-        let bytes = read_local_asset(root, path).unwrap_or_default();
+        let bytes = Arc::new(
+            self.root
+                .as_deref()
+                .and_then(|root| read_local_asset(root, path))
+                .unwrap_or_default(),
+        );
         // A read that failed is not remembered: the file may simply not have
         // been reachable this once, and caching the emptiness would make a
         // cover that is there stay missing for the life of the medium.
         if !bytes.is_empty()
             && let Ok(mut cache) = self.artwork.lock()
         {
-            cache.insert(artwork_id, Arc::new(bytes.clone()));
+            cache.remember(artwork_id, Arc::clone(&bytes), bytes.len());
         }
-        bytes
+        Some(bytes)
     }
 
-    /// Read everything about a track that will not survive the medium going.
+    /// Read everything about a track that will not survive the medium going,
+    /// and keep it for as long as the medium is served.
     ///
     /// Called when a player is seen to have loaded it, which is the point at
     /// which it becomes worth holding on to — a CDJ streams the audio rather
     /// than buffering it, so a stick pulled mid-track needs all of this to
-    /// still be answerable afterwards.
+    /// still be answerable afterwards. What is kept here is outside the
+    /// budgets ([`COVER_BUDGET`], [`ANALYSIS_BUDGET`]) that bound what is
+    /// merely asked about.
     ///
     /// The audio itself is not here: it is served straight out of the NFS tree
     /// and is preserved there, by [`Vfs`](crate::serve::vfs::Vfs) repointing at
@@ -571,15 +650,26 @@ impl Medium {
                 && !cover.is_empty()
                 && let Ok(mut covers) = self.covers.lock()
             {
-                covers.keep(track_id, cover);
+                let size = cover.len();
+                covers.pin(track_id, cover, size);
             }
             return;
         }
-        let _ = self.analysis(track_id);
-        if let Some(track) = self.library.tracks.get(&track_id)
-            && track.artwork_id != 0
+        let Some(track) = self.library.tracks.get(&track_id) else {
+            return;
+        };
+        let analysis = self.analysis(track_id);
+        if let Ok(mut cache) = self.analysis.lock() {
+            let size = analysis_size(&analysis);
+            cache.pin(track_id, analysis, size);
+        }
+        if track.artwork_id != 0
+            && let Some(art) = self.rekordbox_artwork(track.artwork_id)
+            && !art.is_empty()
+            && let Ok(mut cache) = self.artwork.lock()
         {
-            let _ = self.artwork(track.artwork_id);
+            let size = art.len();
+            cache.pin(track.artwork_id, art, size);
         }
     }
 
@@ -606,15 +696,21 @@ impl Medium {
 
     /// The parsed analysis for a track, read once and cached.
     pub fn analysis(&self, track_id: u32) -> Arc<Analysis> {
-        if let Ok(cache) = self.analysis.lock()
-            && let Some(cached) = cache.get(&track_id)
+        // The id comes off the wire. One the library does not have has no
+        // analysis to read, and remembering its emptiness would let a stream of
+        // made-up ids grow the cache.
+        if !self.library.tracks.contains_key(&track_id) {
+            return Arc::new(Analysis::default());
+        }
+        if let Ok(mut cache) = self.analysis.lock()
+            && let Some(cached) = cache.get(track_id)
         {
-            return Arc::clone(cached);
+            return cached;
         }
 
         let parsed = Arc::new(self.read_analysis(track_id));
         if let Ok(mut cache) = self.analysis.lock() {
-            cache.insert(track_id, Arc::clone(&parsed));
+            cache.remember(track_id, Arc::clone(&parsed), analysis_size(&parsed));
         }
         parsed
     }
@@ -759,6 +855,141 @@ mod tests {
             "asked for long ago: not kept, and a phantom reads nothing"
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_budgeted_cache_evicts_the_least_recently_asked_for() {
+        let mut cache = Budgeted::new(30);
+        for id in 1..=3 {
+            cache.remember(id, Arc::new(id), 10);
+        }
+        // Asking for 1 makes 2 the least recent.
+        assert!(cache.get(1).is_some());
+        cache.remember(4, Arc::new(4), 10);
+        assert!(cache.holds(1), "asked for lately");
+        assert!(!cache.holds(2), "the least recently asked for went first");
+        assert!(cache.holds(3) && cache.holds(4));
+        assert_eq!(cache.bytes(), 30);
+        // The newest stays even alone past the budget.
+        cache.remember(5, Arc::new(5), 100);
+        assert!(cache.holds(5));
+        assert_eq!(cache.bytes(), 100);
+    }
+
+    #[test]
+    fn a_pinned_entry_survives_the_budget() {
+        let mut cache = Budgeted::new(20);
+        cache.remember(1, Arc::new(1), 10);
+        cache.pin(1, Arc::new(1), 10);
+        for id in 2..=10 {
+            cache.remember(id, Arc::new(id), 10);
+        }
+        assert!(cache.holds(1), "a loaded track's entry is kept");
+        assert!(!cache.holds(2));
+        assert_eq!(cache.bytes(), 30, "the budget plus what is pinned");
+        assert_eq!(cache.get(1).as_deref(), Some(&1));
+    }
+
+    /// A one-track library, track 1, analysed at `PIONEER/1.DAT`.
+    fn one_track() -> Library {
+        let mut library = Library::default();
+        library.tracks.insert(
+            1,
+            prolink_rekordbox::Track {
+                id: 1,
+                analyze_path: "/PIONEER/1.DAT".to_owned(),
+                ..prolink_rekordbox::Track::default()
+            },
+        );
+        library
+    }
+
+    #[test]
+    fn analysis_is_cached_only_for_a_track_the_library_has() {
+        let medium = Medium::synthetic(ServedSlot::USB, one_track(), "DJ");
+        for unknown in [0, 2, 999, u32::MAX] {
+            let analysis = medium.analysis(unknown);
+            assert!(analysis.dat.is_none() && analysis.ext.is_none());
+        }
+        let cache = medium.analysis.lock().expect("lock");
+        assert!(!cache.holds(2) && !cache.holds(999) && !cache.holds(u32::MAX));
+        assert_eq!(cache.bytes(), 0, "nothing remembered for a made-up id");
+        drop(cache);
+        let _ = medium.analysis(1);
+        assert!(medium.analysis.lock().expect("lock").holds(1));
+    }
+
+    /// An ANLZ file of no tags whose header carries `size` bytes, so its
+    /// parse holds about that much.
+    fn anlz(size: usize) -> Vec<u8> {
+        let len = u32::try_from(size).expect("a small file");
+        let mut file = b"PMAI".to_vec();
+        file.extend_from_slice(&len.to_be_bytes());
+        file.extend_from_slice(&len.to_be_bytes());
+        file.resize(size, 0);
+        file
+    }
+
+    #[test]
+    fn analysis_and_artwork_are_budgeted_and_a_loaded_tracks_are_pinned() {
+        const MIB: usize = 1024 * 1024;
+        let root =
+            std::env::temp_dir().join(format!("prolink-medium-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("PIONEER")).expect("a temporary medium");
+        let tracks = ANALYSIS_BUDGET / MIB + 8;
+        let mut library = Library::default();
+        for id in 1..=u32::try_from(tracks).expect("a few tracks") {
+            let analysis = format!("PIONEER/{id}.DAT");
+            let art = format!("PIONEER/{id}.jpg");
+            std::fs::write(root.join(&analysis), anlz(MIB)).expect("an analysis file");
+            std::fs::write(root.join(&art), vec![0x5a; MIB]).expect("an artwork file");
+            library.artwork.insert(id, format!("/{art}"));
+            library.tracks.insert(
+                id,
+                prolink_rekordbox::Track {
+                    id,
+                    analyze_path: format!("/{analysis}"),
+                    artwork_id: id,
+                    ..prolink_rekordbox::Track::default()
+                },
+            );
+        }
+        let mut medium = Medium::synthetic(ServedSlot::USB, library, "DJ");
+        medium.root = Some(root.clone());
+
+        medium.warm(1);
+        let last = u32::try_from(tracks).expect("a few tracks");
+        for id in 2..=last {
+            assert!(medium.analysis(id).dat.is_some(), "track {id} reads");
+            assert_eq!(medium.artwork(id).len(), MIB, "art {id} reads");
+        }
+
+        let analysis = medium.analysis.lock().expect("lock");
+        assert!(analysis.holds(1), "the loaded track's analysis is pinned");
+        assert!(!analysis.holds(2), "the least recently asked for went");
+        assert!(analysis.holds(last), "the newest stays");
+        assert!(
+            analysis.bytes() <= ANALYSIS_BUDGET + 2 * MIB,
+            "{} bytes of analysis held",
+            analysis.bytes()
+        );
+        drop(analysis);
+        let artwork = medium.artwork.lock().expect("lock");
+        assert!(artwork.holds(1), "the loaded track's artwork is pinned");
+        assert!(!artwork.holds(2));
+        assert!(
+            artwork.bytes() <= COVER_BUDGET + MIB,
+            "{} bytes of artwork held",
+            artwork.bytes()
+        );
+        drop(artwork);
+
+        // With the medium gone, the loaded track is still answerable.
+        std::fs::remove_dir_all(&root).ok();
+        medium.go_phantom();
+        assert!(medium.analysis(1).dat.is_some());
+        assert_eq!(medium.artwork(1).len(), MIB);
     }
 
     #[test]

@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use prolink_proto::djl::{self, Body};
 use prolink_proto::{DeviceKind, DeviceName, DeviceNumber, MacAddress};
+use tracing::{debug, info};
 
 /// A device silent for this long is marked offline, but kept.
 pub const STALE_AFTER: Duration = djl::DEVICE_TIMEOUT;
@@ -153,11 +154,49 @@ impl DeviceEvent {
     }
 }
 
+/// How many (sender, number) pairs of number-assignment packets are
+/// remembered for logging, as for undecodable sources in discovery: past
+/// this many the pair seen least recently is forgotten.
+const MAX_ASSIGNMENTS_LOGGED: usize = 64;
+
+/// The number-assignment packets (discovery `0x01`/`0x03`) already logged at
+/// info level, keyed by sender name and number, at most
+/// [`MAX_ASSIGNMENTS_LOGGED`] of them.
+#[derive(Debug, Default)]
+struct AssignmentLog {
+    /// When each pair was last seen, in packets counted overall.
+    pairs: BTreeMap<([u8; DeviceName::LEN], u8), u64>,
+    /// Packets counted so far.
+    seen: u64,
+}
+
+impl AssignmentLog {
+    /// Note one packet; `true` if this pair was not remembered yet.
+    fn first_time(&mut self, from: DeviceName, number: u8) -> bool {
+        self.seen = self.seen.saturating_add(1);
+        let key = (from.0, number);
+        let first = !self.pairs.contains_key(&key);
+        if first
+            && self.pairs.len() >= MAX_ASSIGNMENTS_LOGGED
+            && let Some(oldest) = self
+                .pairs
+                .iter()
+                .min_by_key(|(_, last)| **last)
+                .map(|(pair, _)| *pair)
+        {
+            self.pairs.remove(&oldest);
+        }
+        self.pairs.insert(key, self.seen);
+        first
+    }
+}
+
 /// Peers keyed by MAC, with staleness and forgetting.
 #[derive(Debug)]
 pub struct DeviceTable {
     devices: BTreeMap<[u8; 6], Device>,
     numbers_seen: BTreeSet<u8>,
+    assignments: AssignmentLog,
     ignored: BTreeSet<[u8; 6]>,
     stale_after: Duration,
     forget_after: Duration,
@@ -175,6 +214,7 @@ impl DeviceTable {
         Self {
             devices: BTreeMap::new(),
             numbers_seen: BTreeSet::new(),
+            assignments: AssignmentLog::default(),
             ignored: BTreeSet::new(),
             stale_after: STALE_AFTER,
             forget_after: FORGET_AFTER,
@@ -218,6 +258,7 @@ impl DeviceTable {
             if let Some(number) = packet.body.device_number().filter(|&number| number != 0) {
                 self.numbers_seen.insert(number);
             }
+            self.observe_mixer_assignment(packet);
             return None;
         };
 
@@ -265,6 +306,52 @@ impl DeviceTable {
                 } else {
                     None
                 }
+            }
+        }
+    }
+
+    /// Log a type `0x01` or `0x03` discovery packet, and remember the number a
+    /// `0x03` carries.
+    ///
+    /// A DJM unicasts type `0x01` ("I will assign you a number") and then
+    /// `0x03` ("use number D") to a player on one of its channel-specific LINK
+    /// ports — **literature only**, since no DJM is in this project's captures.
+    /// An emulated CDJ-2000nexus sends the same `0x03` carrying the number it
+    /// holds, to a joiner proposing that number (`emu-captures/E10`–`E20`).
+    /// Either way the number is taken or being handed out, so it is recorded
+    /// in [`Self::numbers_seen`], which the claim chain's candidates skip once
+    /// its prescan is over. It is **not** honoured: a virtual CDJ keeps its
+    /// own claim until a DJM capture shows what a real exchange looks like
+    /// ([#42](https://github.com/fantuz/prolink/issues/42)).
+    ///
+    /// A DJM repeats these, and an emulated deck answers every joiner, so each
+    /// (sender, number) is logged at info level once and at debug level after
+    /// that; see [`AssignmentLog`].
+    fn observe_mixer_assignment(&mut self, packet: &djl::Packet) {
+        if let Some(assign) = packet.mixer_assign() {
+            let number = assign.device_number.get();
+            self.numbers_seen.insert(number);
+            if self.assignments.first_time(packet.name, number) {
+                info!(
+                    from = %packet.name,
+                    number,
+                    "number assignment (discovery type 0x03) seen; recorded as a number \
+                     seen, not honoured (literature-only decode for a mixer)"
+                );
+            } else {
+                debug!(from = %packet.name, number, "number assignment (discovery type 0x03) again");
+            }
+        } else if let Some(intent) = packet.mixer_assign_intent() {
+            // The intent carries no number: one entry per mixer, as number 0.
+            if self.assignments.first_time(packet.name, 0) {
+                info!(
+                    mixer = %packet.name,
+                    ip = %intent.ip,
+                    "a mixer announced it will assign a device number on its channel port \
+                     (discovery type 0x01, literature-only decode; not honoured)"
+                );
+            } else {
+                debug!(mixer = %packet.name, ip = %intent.ip, "number assignment intent (discovery type 0x01) again");
             }
         }
     }
@@ -476,6 +563,76 @@ mod tests {
         table.reap(start + STALE_AFTER + FORGET_AFTER + Duration::from_secs(1));
         assert!(table.is_empty());
         assert!(table.numbers_seen().contains(&2));
+    }
+
+    fn from_mixer(kind: djl::PacketKind, payload: Vec<u8>) -> djl::Packet {
+        djl::Packet::new(
+            DeviceName::new("DJM-2000nexus"),
+            DeviceKind::MIXER,
+            Body::Unknown { kind, payload },
+        )
+    }
+
+    #[test]
+    fn a_mixer_assigned_number_is_seen_but_creates_no_device() {
+        let mut table = DeviceTable::new();
+        let now = Instant::now();
+        let intent = from_mixer(
+            djl::PacketKind::MIXER_ASSIGN_INTENT,
+            vec![169, 254, 1, 33, 0, 0xe0, 0x36, 1, 2, 3, 1],
+        );
+        assert!(table.observe(&intent, now).is_none());
+        assert!(
+            table.numbers_seen().is_empty(),
+            "the intent carries no number"
+        );
+
+        let assign = from_mixer(djl::PacketKind::MIXER_ASSIGN, vec![3, 1, 0]);
+        assert!(table.observe(&assign, now).is_none());
+        assert!(table.is_empty(), "only keep-alives create devices");
+        assert!(table.numbers_seen().contains(&3));
+
+        let zero = from_mixer(djl::PacketKind::MIXER_ASSIGN, vec![0, 1, 0]);
+        table.observe(&zero, now);
+        assert!(!table.numbers_seen().contains(&0));
+    }
+
+    #[test]
+    fn a_repeated_assignment_is_logged_once_and_the_log_is_bounded() {
+        let mut table = DeviceTable::new();
+        let now = Instant::now();
+        let assign = from_mixer(djl::PacketKind::MIXER_ASSIGN, vec![3, 1, 0]);
+        for _ in 0..10 {
+            table.observe(&assign, now);
+        }
+        assert!(
+            table.numbers_seen().contains(&3),
+            "still recorded every time"
+        );
+        assert_eq!(table.assignments.pairs.len(), 1, "one pair, logged once");
+        assert!(
+            !table
+                .assignments
+                .first_time(DeviceName::new("DJM-2000nexus"), 3)
+        );
+        assert!(
+            table
+                .assignments
+                .first_time(DeviceName::new("DJM-2000nexus"), 4)
+        );
+
+        let mut log = AssignmentLog::default();
+        assert!(log.first_time(DeviceName::new("first"), 1));
+        assert_eq!(MAX_ASSIGNMENTS_LOGGED, 64);
+        // 65 new pairs: one more than fits, so "first" has to go.
+        for number in 0..=64u8 {
+            log.first_time(DeviceName::new("flood"), number);
+            assert!(log.pairs.len() <= MAX_ASSIGNMENTS_LOGGED);
+        }
+        assert!(
+            log.first_time(DeviceName::new("first"), 1),
+            "the pair seen least recently was forgotten"
+        );
     }
 
     #[test]

@@ -95,7 +95,7 @@ use prolink_proto::dbserver::{
 use prolink_proto::{BrowsableDeviceNumber, Slot};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tracing::{debug, info, warn};
 
 use crate::interface::Interface;
@@ -124,7 +124,22 @@ const IO_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Enough for all decks and their port lookups, without leaving an unbounded
 /// set of detached sockets after repeated disconnects.
+///
+/// At the limit the session that has been idle longest is closed to make room
+/// (see `spawn_connections`): a deck that lost power leaves a half-open
+/// connection behind, and refusing the deck's own reconnection in favour of
+/// its ghost would end browsing until keepalive noticed.
 const MAX_CONNECTIONS_PER_LISTENER: usize = 32;
+
+/// The most a dbserver client may have sent us without completing a message.
+///
+/// A request is a few hundred bytes; the largest a deck sends is well under a
+/// kilobyte. The decoder will accept up to twelve 16 MiB blobs, so without a
+/// cap one connection could pin about 200 MB by never finishing its message.
+/// Past this the session is dropped — there is no frame boundary to recover
+/// at — and the deck reconnects. The client side has its own, larger cap for
+/// replies, which really can be megabytes.
+const MAX_REQUEST_BUFFER: usize = 1024 * 1024;
 
 /// How long a listener waits after an accept error that is not the client's
 /// doing (out of descriptors, say) before trying again.
@@ -440,45 +455,113 @@ fn local_port(listener: &TcpListener) -> Result<u16> {
 /// enough to arrive in one segment; reading it at all is politeness towards a
 /// peer that expects its bytes to be consumed.
 fn spawn_port_query(listener: TcpListener, port: u16) -> JoinHandle<()> {
-    spawn_connections(listener, move |mut stream, peer| async move {
-        let mut request = [0u8; dbserver::PORT_QUERY.len()];
-        let read = bounded_io(stream.read(&mut request), "reading a dbserver port query").await;
-        if matches!(read, Ok(n) if n != 0)
-            && bounded_io(
-                stream.write_all(&dbserver::encode_port_reply(port)),
-                "answering a dbserver port query",
-            )
-            .await
-            .is_ok()
-        {
-            debug!(%peer, port, "told a peer where our dbserver is");
-        }
-    })
+    // Never marked idle, so never evicted: a lookup is answered or abandoned
+    // within one I/O deadline anyway.
+    spawn_connections(
+        listener,
+        MAX_CONNECTIONS_PER_LISTENER,
+        move |mut stream, peer, _| async move {
+            let mut request = [0u8; dbserver::PORT_QUERY.len()];
+            let read = bounded_io(stream.read(&mut request), "reading a dbserver port query").await;
+            if matches!(read, Ok(n) if n != 0)
+                && bounded_io(
+                    stream.write_all(&dbserver::encode_port_reply(port)),
+                    "answering a dbserver port query",
+                )
+                .await
+                .is_ok()
+            {
+                debug!(%peer, port, "told a peer where our dbserver is");
+            }
+        },
+    )
 }
 
 /// Accept dbserver connections, one task each.
 fn spawn_dbserver(listener: TcpListener, shared: Arc<Shared>) -> JoinHandle<()> {
-    spawn_connections(listener, move |stream, peer| {
-        let shared = Arc::clone(&shared);
-        async move {
-            info!(%peer, "dbserver client connected");
-            if let Err(error) = serve(stream, &shared).await {
-                debug!(%peer, %error, "dbserver connection ended");
+    spawn_connections(
+        listener,
+        MAX_CONNECTIONS_PER_LISTENER,
+        move |stream, peer, activity| {
+            let shared = Arc::clone(&shared);
+            async move {
+                info!(%peer, "dbserver client connected");
+                if let Err(error) = serve(stream, &shared, &activity).await {
+                    debug!(%peer, %error, "dbserver connection ended");
+                }
+                info!(%peer, "dbserver client disconnected");
             }
-            info!(%peer, "dbserver client disconnected");
-        }
-    })
+        },
+    )
 }
 
-fn spawn_connections<F, Fut>(listener: TcpListener, handle: F) -> JoinHandle<()>
+/// Whether a session is waiting for its client's next request, and since when.
+///
+/// Only an idle session can be a ghost. A busy one — mid-handshake, part-way
+/// through a request, or writing a reply — has [`IO_DEADLINE`] on every read and
+/// write, so it ends by itself; an idle one waits as long as the DJ does.
+#[derive(Debug, Default)]
+struct Activity {
+    idle_since: Mutex<Option<Instant>>,
+}
+
+impl Activity {
+    /// The session is about to wait for a new request.
+    fn idle(&self) {
+        if let Ok(mut since) = self.idle_since.lock() {
+            *since = Some(Instant::now());
+        }
+    }
+
+    /// The session has something to do.
+    fn busy(&self) {
+        if let Ok(mut since) = self.idle_since.lock() {
+            *since = None;
+        }
+    }
+
+    fn idle_since(&self) -> Option<Instant> {
+        self.idle_since.lock().ok().and_then(|since| *since)
+    }
+}
+
+/// An accepted connection, as the accept loop keeps track of it.
+#[derive(Debug)]
+struct Tracked {
+    peer: SocketAddr,
+    task: AbortHandle,
+    activity: Arc<Activity>,
+}
+
+/// The session to close for a newcomer: the one idle longest, or none if every
+/// session is busy. Ties go to the earliest accepted.
+fn longest_idle(sessions: &[Tracked]) -> Option<usize> {
+    sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(at, session)| session.activity.idle_since().map(|since| (at, since)))
+        .min_by_key(|&(_, since)| since)
+        .map(|(at, _)| at)
+}
+
+/// Accept connections, one task each, at most `limit` at a time.
+///
+/// At the limit the session idle longest is closed to make room, with a
+/// warning; if every session is busy the newcomer is refused instead, since a
+/// busy session ends by itself within an I/O deadline.
+fn spawn_connections<F, Fut>(listener: TcpListener, limit: usize, handle: F) -> JoinHandle<()>
 where
-    F: Fn(TcpStream, SocketAddr) -> Fut + Send + 'static,
+    F: Fn(TcpStream, SocketAddr, Arc<Activity>) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     tokio::spawn(async move {
         // Dropping the listener task drops this JoinSet, aborting accepted
         // sessions as well as the accept loop during eject or startup failure.
         let mut clients = JoinSet::new();
+        // What counts towards the limit. Not `clients.len()`: an evicted task
+        // stays in the set until it is reaped, and counting it would evict a
+        // second session for one newcomer.
+        let mut sessions: Vec<Tracked> = Vec::new();
         let mut failures: u32 = 0;
         loop {
             tokio::select! {
@@ -504,11 +587,25 @@ where
                         }
                     };
                     failures = 0;
-                    if clients.len() < MAX_CONNECTIONS_PER_LISTENER {
-                        clients.spawn(handle(stream, peer));
-                    } else {
-                        debug!(%peer, "dbserver listener at connection limit");
+                    sessions.retain(|session| !session.task.is_finished());
+                    if sessions.len() >= limit {
+                        let Some(at) = longest_idle(&sessions) else {
+                            warn!(%peer, limit, "dbserver listener full of busy sessions; refused a connection");
+                            continue;
+                        };
+                        let evicted = sessions.remove(at);
+                        evicted.task.abort();
+                        warn!(
+                            %peer,
+                            evicted = %evicted.peer,
+                            idle = ?evicted.activity.idle_since().map(|since| since.elapsed()),
+                            limit,
+                            "dbserver listener full; closed the longest-idle session to make room"
+                        );
                     }
+                    let activity = Arc::new(Activity::default());
+                    let task = clients.spawn(handle(stream, peer, Arc::clone(&activity)));
+                    sessions.push(Tracked { peer, task, activity });
                 }
             }
         }
@@ -526,10 +623,15 @@ async fn bounded_io<T>(
 }
 
 /// One client conversation, from the preamble to the disconnect.
-async fn serve(mut stream: TcpStream, shared: &Shared) -> Result<()> {
+async fn serve(mut stream: TcpStream, shared: &Shared, activity: &Activity) -> Result<()> {
     // Small messages, and a render is sixty-six of them; the delay Nagle adds
     // is the difference between a menu that appears and one that crawls.
     let _ = stream.set_nodelay(true);
+    // An idle session has no deadline, so a deck that lost power would hold
+    // its slot until evicted; keepalive lets the kernel find out first.
+    if let Err(error) = socket::keep_alive(&stream) {
+        debug!(%error, "could not turn on TCP keepalive for a dbserver client");
+    }
 
     let mut buffer = Vec::with_capacity(READ_CHUNK);
     // The five-byte preamble, exchanged in both directions before any message.
@@ -584,8 +686,29 @@ async fn serve(mut stream: TcpStream, shared: &Shared) -> Result<()> {
         }
         buffer.drain(..consumed);
         flush(&mut stream, &mut out).await?;
+        if closing {
+            return Ok(());
+        }
+        if buffer.len() >= MAX_REQUEST_BUFFER {
+            warn!(
+                peer = ?stream.peer_addr().ok(),
+                buffered = buffer.len(),
+                "dbserver client sent too much without completing a request; dropping it"
+            );
+            return Err(Error::Refused {
+                what: "a dbserver request",
+                detail: format!(
+                    "{MAX_REQUEST_BUFFER} bytes arrived without completing one message"
+                ),
+            });
+        }
         let partial = !buffer.is_empty();
-        if closing || read_more(&mut stream, &mut buffer, partial).await? == 0 {
+        if !partial {
+            activity.idle();
+        }
+        let read = read_more(&mut stream, &mut buffer, partial).await;
+        activity.busy();
+        if read? == 0 {
             return Ok(());
         }
     }

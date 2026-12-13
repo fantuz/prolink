@@ -63,6 +63,7 @@ Parity with the C++ it replaces, plus what hardware testing has since added.
 |---|---|
 | Interfaces, session lifecycle, device table | `interfaces()`, `open()`, `devices()` |
 | Live player state | `players()` — tempo, pitch, beat and bar phase, master, sync, handoff target, play state, loaded track |
+| On air | `player_on_air(n)` — `1`, `0` or `-1`; from a DJM's packet or the deck's flag, `-1` until a mixer has been heard (literature-only decode) |
 | Events | `drain_events()` |
 | Slot contents per player | `media()` |
 | Browse | `root_menu()`, `track_rows()`, `search()`, `metadata()` |

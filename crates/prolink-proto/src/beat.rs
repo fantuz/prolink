@@ -77,10 +77,13 @@
 //! literature and **have never been observed**: no mixer took part in any
 //! capture in this project's corpus, where every datagram addressed to 50001 is
 //! either a beat packet or a master handoff. They are decode-only for that
-//! reason. The sync-control kind (`0x2a`) and the CDJ-3000's absolute position
-//! packet (`0x0b`) are named in [`BeatKind`] so a log can say what it saw, and
-//! are otherwise left alone — `0x2a` has never been seen here because SYNC is
-//! toggled on a deck's own front panel rather than over the network.
+//! reason. The CDJ-3000's absolute position packet (`0x0b`) is likewise
+//! decoded from the literature only, by [`AbsolutePosition`]; it stays a
+//! [`Packet::Other`] out of [`decode`] and is read with
+//! [`AbsolutePosition::from_packet`]. The sync-control kind (`0x2a`) is named
+//! in [`BeatKind`] so a log can say what it saw, and is otherwise left alone —
+//! it has never been seen here because SYNC is toggled on a deck's own front
+//! panel rather than over the network.
 
 use std::fmt;
 use std::time::Duration;
@@ -109,8 +112,9 @@ impl BeatKind {
     /// observed.*
     pub const CHANNELS_ON_AIR: Self = Self(0x03);
     /// A CDJ-3000's absolute playhead position, sent every 30 ms whenever a
-    /// track is loaded. Named so a log can identify it; not modelled, because
-    /// no CDJ-3000 has been on the wire here.
+    /// track is loaded. *Literature only; never observed.* Decoded by
+    /// [`AbsolutePosition`], not by [`decode`], which returns it as
+    /// [`Packet::Other`].
     pub const ABSOLUTE_POSITION: Self = Self(0x0b);
     /// "Turn sync on", "turn sync off" or "become tempo master", unicast at a
     /// target's 50001. Named, not modelled.
@@ -876,6 +880,127 @@ impl fmt::Debug for MasterResponse {
     }
 }
 
+// -- absolute position (0x0b) ---------------------------------------------
+
+/// A CDJ-3000's absolute playhead position, sent to every peer's 50001 about
+/// every 30 ms while a track is loaded, playing or not.
+///
+/// **Literature only: never observed.** No CDJ-3000 has been on the wire in
+/// this project's corpus, so this layout is Deep Symmetry's ("Absolute
+/// Position Packets" in the DJ Link analysis,
+/// <https://djl-analysis.deepsymmetry.org/djl-analysis/beats.html#absolute-position-packets>,
+/// packet found by David Ng) and is untested against hardware. Decode-only,
+/// and deliberately **not** a [`Packet`] variant: [`decode`] still returns
+/// kind `0x0b` as [`Packet::Other`], and [`Self::from_packet`] reads it from
+/// there.
+///
+/// ```text
+/// 0x1f       0x02 in the literature (0x01 on every other 50001 kind); not checked
+/// 0x21       sending player
+/// 0x22-0x23  body length, 0x0018
+/// 0x24-0x27  track length, whole seconds (rounded down)
+/// 0x28-0x2b  playhead, milliseconds
+/// 0x2c-0x2f  pitch, signed, percent x 100 (+3.26% is 326)
+/// 0x30-0x37  zero
+/// 0x38-0x3b  effective BPM x 10, 0xffffffff when unknown
+/// ```
+///
+/// The position is the deck's own, so unlike a beat-grid estimate it stays
+/// right through scratching, reverse play, loops and needle jumps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AbsolutePosition {
+    /// `0x0b`–`0x1e`, the sending player's name.
+    pub name: DeviceName,
+    /// Byte `0x21`. A packet from device 0 is refused.
+    pub device: DeviceNumber,
+    /// `0x24`–`0x27`: the loaded track's length, rounded down to the second.
+    pub track_length: Duration,
+    /// `0x28`–`0x2b`: where the playhead is, to the millisecond.
+    pub playhead: Duration,
+    /// `0x2c`–`0x2f`: the pitch fader as the deck's screen shows it, in
+    /// hundredths of a percent, signed. `0` at centre.
+    pub pitch_centi_percent: i32,
+    /// `0x38`–`0x3b`: the effective tempo (track tempo with pitch applied) in
+    /// tenths of a BPM, or `None` for the `0xffffffff` of an unknown tempo.
+    pub bpm_deci: Option<u32>,
+}
+
+impl AbsolutePosition {
+    /// Bytes on the wire, per the literature: a `0x18`-byte body.
+    pub const LEN: usize = 0x3c;
+
+    const OFF_TRACK_LENGTH: usize = 0x24;
+    const OFF_PLAYHEAD: usize = 0x28;
+    const OFF_PITCH: usize = 0x2c;
+    const OFF_BPM: usize = 0x38;
+    const NO_BPM: u32 = 0xffff_ffff;
+
+    /// Parse an absolute position packet, or fail if it is not one.
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        check_header(data, BeatKind::ABSOLUTE_POSITION.0, Self::LEN)?;
+        let device = DeviceNumber::new(byte_at(data, OFF_SENDER).unwrap_or(0))
+            .ok_or_else(|| Error::malformed(OFF_SENDER, "position packet from device 0"))?;
+        let word = |offset: usize| be_u32_at(data, offset).unwrap_or(0);
+        Ok(Self {
+            name: name_at(data),
+            device,
+            track_length: Duration::from_secs(u64::from(word(Self::OFF_TRACK_LENGTH))),
+            playhead: Duration::from_millis(u64::from(word(Self::OFF_PLAYHEAD))),
+            pitch_centi_percent: i32::from_be_bytes(word(Self::OFF_PITCH).to_be_bytes()),
+            bpm_deci: Some(word(Self::OFF_BPM)).filter(|&raw| raw != Self::NO_BPM),
+        })
+    }
+
+    /// The position packet inside a decoded datagram, if that is what it is.
+    ///
+    /// [`decode`] leaves kind `0x0b` as [`Packet::Other`] — adding a variant
+    /// would break every exhaustive match on [`Packet`] — so this is how a
+    /// caller that already decoded reads it.
+    pub fn from_packet(packet: &Packet) -> Option<Self> {
+        match packet {
+            Packet::Other { kind, raw } if *kind == BeatKind::ABSOLUTE_POSITION => {
+                Self::parse(raw).ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// The pitch fader in percent, `0.0` at centre.
+    pub fn pitch_percent(&self) -> f64 {
+        f64::from(self.pitch_centi_percent) / 100.0
+    }
+
+    /// The same pitch in the fixed-point form beat and status packets use.
+    ///
+    /// Clamped to the encoding's −100%…+100% range.
+    pub fn pitch(&self) -> Pitch {
+        let unity = i64::from(Pitch::UNITY.0);
+        let offset = i64::from(self.pitch_centi_percent).saturating_mul(unity) / 10_000;
+        let raw = unity
+            .saturating_add(offset)
+            .clamp(0, unity.saturating_mul(2));
+        Pitch(u32::try_from(raw).unwrap_or(Pitch::UNITY.0))
+    }
+
+    /// The tempo playing, in BPM. `None` when the deck does not know it.
+    pub fn effective_bpm(&self) -> Option<f64> {
+        self.bpm_deci.map(|deci| f64::from(deci) / 10.0)
+    }
+}
+
+impl fmt::Debug for AbsolutePosition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AbsolutePosition")
+            .field("device", &self.device)
+            .field("playhead", &self.playhead)
+            .field("track_length", &self.track_length)
+            .field("pitch_percent", &self.pitch_percent())
+            .field("effective_bpm", &self.effective_bpm())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The name field, `0x0b`–`0x1e`. Empty on a datagram too short to hold it,
 /// which the constructors have already ruled out.
 fn name_at(raw: &[u8]) -> DeviceName {
@@ -1107,6 +1232,89 @@ mod tests {
         write_shared_header(&mut raw, kind.0, DeviceName::new("DJM-2000nexus"), 0x21);
         raw[OFF_SUBTYPE] = subtype;
         raw
+    }
+
+    /// An absolute position packet built from the documented layout (Deep
+    /// Symmetry, "Absolute Position Packets"), using the document's own
+    /// examples: +3.26% is `0x0146`, 120.2 BPM is `0x04b2`. No CDJ-3000 is in
+    /// the corpus, so there is no captured one to compare against.
+    fn absolute_position_fixture() -> Vec<u8> {
+        let mut raw = vec![0u8; AbsolutePosition::LEN];
+        write_shared_header(
+            &mut raw,
+            BeatKind::ABSOLUTE_POSITION.0,
+            DeviceName::new("CDJ-3000"),
+            3,
+        );
+        raw[OFF_CONST_ONE] = 0x02;
+        raw[0x24..0x28].copy_from_slice(&245u32.to_be_bytes());
+        raw[0x28..0x2c].copy_from_slice(&120_000u32.to_be_bytes());
+        raw[0x2c..0x30].copy_from_slice(&326i32.to_be_bytes());
+        raw[0x38..0x3c].copy_from_slice(&0x04b2u32.to_be_bytes());
+        raw
+    }
+
+    #[test]
+    fn an_absolute_position_packet_decodes_from_the_documented_layout() {
+        let raw = absolute_position_fixture();
+        assert_eq!(
+            u16::from_be_bytes([raw[OFF_BODY_LEN], raw[OFF_BODY_LEN + 1]]),
+            0x18,
+            "the body the literature describes"
+        );
+        let decoded = decode(&raw).expect("a 50001 datagram");
+        assert!(
+            matches!(decoded, Packet::Other { kind, .. } if kind == BeatKind::ABSOLUTE_POSITION),
+            "decode leaves it as Other, so no exhaustive match breaks"
+        );
+        let position = AbsolutePosition::from_packet(&decoded).expect("a position packet");
+        assert_eq!(position, AbsolutePosition::parse(&raw).expect("parses"));
+        assert_eq!(position.device.get(), 3);
+        assert_eq!(position.name, DeviceName::new("CDJ-3000"));
+        assert_eq!(position.track_length, Duration::from_secs(245));
+        assert_eq!(position.playhead, Duration::from_mins(2));
+        assert_eq!(position.pitch_centi_percent, 326);
+        assert!((position.pitch_percent() - 3.26).abs() < 1e-9);
+        assert!((position.pitch().percent() - 3.26).abs() < 0.001);
+        assert_eq!(position.bpm_deci, Some(1202));
+        assert!((position.effective_bpm().expect("a tempo") - 120.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_absolute_position_with_negative_pitch_and_no_tempo() {
+        let mut raw = absolute_position_fixture();
+        raw[0x2c..0x30].copy_from_slice(&(-800i32).to_be_bytes());
+        raw[0x38..0x3c].fill(0xff);
+        let position = AbsolutePosition::parse(&raw).expect("parses");
+        assert!((position.pitch_percent() + 8.0).abs() < 1e-9);
+        assert!((position.pitch().percent() + 8.0).abs() < 0.001);
+        assert_eq!(position.effective_bpm(), None, "0xffffffff is unknown");
+
+        raw[0x2c..0x30].copy_from_slice(&i32::MIN.to_be_bytes());
+        let extreme = AbsolutePosition::parse(&raw).expect("parses");
+        assert_eq!(extreme.pitch(), Pitch(0), "clamped at -100%");
+    }
+
+    #[test]
+    fn a_short_or_anonymous_absolute_position_is_refused() {
+        let raw = absolute_position_fixture();
+        assert!(AbsolutePosition::parse(&raw[..AbsolutePosition::LEN - 1]).is_err());
+        let mut anonymous = raw.clone();
+        anonymous[OFF_SENDER] = 0;
+        assert!(AbsolutePosition::parse(&anonymous).is_err());
+        let beat = beat_fixture_kind_mismatch(&raw);
+        assert!(AbsolutePosition::parse(&beat).is_err());
+        assert_eq!(
+            AbsolutePosition::from_packet(&decode(&beat).expect("decodes")),
+            None
+        );
+    }
+
+    /// The same bytes with another kind byte.
+    fn beat_fixture_kind_mismatch(raw: &[u8]) -> Vec<u8> {
+        let mut other = raw.to_vec();
+        other[MAGIC.len()] = BeatKind::SYNC_CONTROL.0;
+        other
     }
 
     #[test]

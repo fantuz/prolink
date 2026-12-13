@@ -2,7 +2,7 @@
 # Build the per-user Windows Setup for the native Prolink Desktop and exercise
 # it: silent install, launch smoke, upgrade (install twice), uninstall.
 #
-#   windows-setup.ps1 -Target x86_64-pc-windows-msvc -Version 0.7.0 `
+#   windows-setup.ps1 -Target x86_64-pc-windows-msvc -Version 0.7.1 `
 #       -BinDir target\x86_64-pc-windows-msvc\release -OutDir dist
 [CmdletBinding()]
 param(
@@ -91,7 +91,7 @@ if ($helper -ne "prolink $Version") { throw "Unexpected helper version: $helper"
 if (-not $SkipWindowSmoke) {
     $mesa = @()
     if ($MesaDir) {
-        foreach ($dll in Get-ChildItem -LiteralPath $MesaDir -Filter *.dll) {
+        foreach ($dll in Get-ChildItem -LiteralPath $MesaDir -Filter *.dll -File -Recurse) {
             Copy-Item -LiteralPath $dll.FullName "$install\"
             $mesa += Join-Path $install $dll.Name
         }

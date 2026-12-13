@@ -274,6 +274,10 @@ impl App {
                 }
             }
             Event::ReportFilePicked(path) => self.save_to(path),
+            Event::ReportSaved(note) => {
+                self.check_phase = check_view::Phase::Idle;
+                self.check_note = note;
+            }
             Event::Share(event) => self.share_event(event),
             Event::TestDeck(result) => self.deck.finished(&result),
         }
@@ -297,10 +301,24 @@ impl App {
         let (Some(path), Some(report)) = (path, &self.report) else {
             return;
         };
-        self.check_note = match check::save_report(&path, report) {
-            Ok(()) => "Report saved. Review any track paths before sharing it.".to_owned(),
-            Err(error) => check::save_failure(&error),
-        };
+        // Serialising is quick CPU work; the file I/O (which can stall on a
+        // slow or removable disk) happens on the worker.
+        match check::report_bytes(report) {
+            Ok(json) => {
+                self.check_phase = check_view::Phase::Checking;
+                "Saving the report...".clone_into(&mut self.check_note);
+                // The worker owns the receiver: if it is gone, so is the save,
+                // and nothing would ever end the "Saving" phase.
+                if self
+                    .commands
+                    .send(Command::SaveReport { path, json })
+                    .is_err()
+                {
+                    self.worker_lost();
+                }
+            }
+            Err(error) => self.check_note = check::save_failure(&error),
+        }
     }
 
     /// Apply what the sharing supervisor reported.
@@ -854,12 +872,23 @@ mod tests {
     fn saving_over_an_existing_file_is_refused_with_a_clear_note() {
         let dir = std::env::temp_dir().join(format!("prolink-app-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = app();
+        let (mut app, commands) = app_with_commands();
         app.checked(Ok(check::run_check(&dir, false)));
         let target = dir.join("report.json");
-        app.save_to(Some(target.clone()));
+        // The save is a command for the worker; run its job here and feed the
+        // answer back as the worker would.
+        let save = |app: &mut App, target: &PathBuf| {
+            app.save_to(Some(target.clone()));
+            assert_eq!(app.check_phase, check_view::Phase::Checking);
+            let Ok(Command::SaveReport { path, json }) = commands.try_recv() else {
+                panic!("no SaveReport command");
+            };
+            app.apply(Event::ReportSaved(check::save_note(&path, &json)));
+            assert_eq!(app.check_phase, check_view::Phase::Idle);
+        };
+        save(&mut app, &target);
         assert!(app.check_note.contains("saved"), "{}", app.check_note);
-        app.save_to(Some(target));
+        save(&mut app, &target);
         assert_eq!(
             app.check_note,
             "A file with that name already exists; choose another name."
@@ -879,5 +908,76 @@ mod tests {
         app.phase = Phase::Monitoring;
         app.act(Action::Stop);
         assert_eq!(app.phase, Phase::Idle, "Stop must not wait for the worker");
+    }
+
+    /// An app whose commands go to a receiver the test can read.
+    #[test]
+    fn a_save_with_the_worker_gone_does_not_stay_saving() {
+        let dir =
+            std::env::temp_dir().join(format!("prolink-app-save-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, commands) = app_with_commands();
+        app.checked(Ok(check::run_check(&dir, false)));
+        drop(commands);
+        app.save_to(Some(dir.join("report.json")));
+        assert_eq!(app.check_phase, check_view::Phase::Idle);
+        assert_eq!(app.check_note, WORKER_GONE);
+        assert!(!dir.join("report.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn app_with_commands() -> (App, Receiver<Command>) {
+        let mut app = app();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.commands = sender;
+        (app, receiver)
+    }
+
+    fn deck_row(kind: test_deck::Kind) -> test_deck::Row {
+        test_deck::Row {
+            id: 7,
+            kind,
+            title: "row".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_error_or_an_empty_adapter_list_is_unavailable() {
+        let mut app = app();
+        app.apply(Event::Adapters(Err("no route".to_owned()), None));
+        assert!(matches!(&app.adapters, Adapters::Unavailable(why) if why == "no route"));
+        app.apply(Event::Adapters(Ok(Vec::new()), None));
+        assert!(
+            matches!(&app.adapters, Adapters::Unavailable(why) if why == "No eligible adapter.")
+        );
+        // The policy's own explanation wins over the generic one.
+        app.apply(Event::Adapters(Ok(Vec::new()), Some("Plug in a cable.")));
+        assert!(matches!(&app.adapters, Adapters::Unavailable(why) if why == "Plug in a cable."));
+    }
+
+    #[test]
+    fn a_menu_row_is_not_openable() {
+        let (mut app, commands) = app_with_commands();
+        app.deck.export = Some(std::env::temp_dir());
+        app.deck.rows = vec![deck_row(test_deck::Kind::Menu)];
+        app.act_deck(deck_view::Action::OpenRow(0));
+        assert!(commands.try_recv().is_err(), "a menu must send nothing");
+        assert_eq!(app.deck.phase, test_deck::Phase::Idle);
+        // The same row as a track is sent: the test is not vacuous.
+        app.deck.rows = vec![deck_row(test_deck::Kind::Track)];
+        app.act_deck(deck_view::Action::OpenRow(0));
+        assert!(matches!(commands.try_recv(), Ok(Command::TestDeck(_))));
+        assert_eq!(app.deck.phase, test_deck::Phase::Running);
+    }
+
+    #[test]
+    fn open_row_is_ignored_while_a_probe_runs() {
+        let (mut app, commands) = app_with_commands();
+        app.deck.export = Some(std::env::temp_dir());
+        app.deck.rows = vec![deck_row(test_deck::Kind::Track)];
+        app.deck.phase = test_deck::Phase::Running;
+        app.act_deck(deck_view::Action::OpenRow(0));
+        assert!(commands.try_recv().is_err(), "one probe at a time");
+        assert_eq!(app.deck.phase, test_deck::Phase::Running);
     }
 }

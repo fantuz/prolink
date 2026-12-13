@@ -2036,6 +2036,141 @@ async fn a_peer_that_is_not_speaking_the_protocol_is_dropped() {
     }
 }
 
+#[tokio::test]
+async fn a_request_that_outgrows_the_buffer_cap_drops_the_session() {
+    // A well-formed start of a message whose blob is larger than the cap: the
+    // decoder would keep waiting for the rest, so only the cap ends it.
+    let server = DbServer::start(
+        DbServerConfig {
+            port: 0,
+            query_port: None,
+            ..DbServerConfig::default()
+        },
+        [usb()],
+    )
+    .await
+    .expect("the server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port()))
+        .await
+        .expect("connect");
+    stream.write_all(&PREAMBLE).await.expect("preamble");
+    let mut buffer = Vec::new();
+    read_exactly(&mut stream, &mut buffer, PREAMBLE.len()).await;
+
+    let huge = Message::new(
+        1,
+        MessageKind::MENU_ROOT,
+        [Field::Blob(vec![0x55; 2 * MAX_REQUEST_BUFFER])],
+    )
+    .encode();
+    // Everything but the last byte, so the message can never complete. The
+    // server hangs up part-way, so the write may fail; that is the point.
+    let sent = huge.get(..huge.len() - 1).unwrap_or_default();
+    let _ = tokio::time::timeout(Duration::from_secs(10), stream.write_all(sent)).await;
+
+    let mut byte = [0];
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte))
+        .await
+        .expect("the server hangs up rather than buffering on");
+    assert!(
+        matches!(ended, Ok(0)) || ended.is_err(),
+        "no reply, just a closed connection: {ended:?}"
+    );
+}
+
+/// Listen on the loopback with `limit` slots, handing each session to a
+/// handler that says it is up with one byte and then waits for EOF.
+async fn small_listener(limit: usize, idle: bool) -> (JoinHandle<()>, u16) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let port = local_port(&listener).expect("port");
+    let task = spawn_connections(listener, limit, move |mut stream, _, activity| async move {
+        if idle {
+            activity.idle();
+        }
+        if stream.write_all(b"!").await.is_ok() {
+            let mut byte = [0];
+            let _ = stream.read(&mut byte).await;
+        }
+    });
+    (task, port)
+}
+
+async fn connect_and_wait(port: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let mut hello = Vec::new();
+    read_exactly(&mut stream, &mut hello, 1).await;
+    stream
+}
+
+async fn is_closed(stream: &mut TcpStream, wait: Duration) -> bool {
+    let mut byte = [0];
+    match tokio::time::timeout(wait, stream.read(&mut byte)).await {
+        Ok(Ok(0) | Err(_)) => true,
+        Ok(Ok(_)) | Err(_) => false,
+    }
+}
+
+#[tokio::test]
+async fn a_full_listener_closes_the_longest_idle_session_for_a_newcomer() {
+    let (task, port) = small_listener(2, true).await;
+    let mut first = connect_and_wait(port).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut second = connect_and_wait(port).await;
+    // The newcomer is served, not dropped as it used to be.
+    let mut third = connect_and_wait(port).await;
+
+    assert!(
+        is_closed(&mut first, Duration::from_secs(5)).await,
+        "the session idle longest made room"
+    );
+    assert!(
+        !is_closed(&mut second, Duration::from_millis(200)).await,
+        "only one session is evicted per newcomer"
+    );
+    assert!(!is_closed(&mut third, Duration::from_millis(200)).await);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_full_listener_of_busy_sessions_refuses_the_newcomer() {
+    let (task, port) = small_listener(1, false).await;
+    let mut busy = connect_and_wait(port).await;
+    let mut late = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("the kernel accepts it");
+    assert!(
+        is_closed(&mut late, Duration::from_secs(5)).await,
+        "nobody idle to make room for it"
+    );
+    assert!(!is_closed(&mut busy, Duration::from_millis(200)).await);
+    task.abort();
+}
+
+#[tokio::test]
+async fn the_longest_idle_session_is_the_eviction_candidate() {
+    let session = |idle: Option<Duration>| {
+        let activity = Arc::new(Activity::default());
+        if let Some(ago) = idle {
+            *activity.idle_since.lock().expect("lock") = Instant::now().checked_sub(ago);
+        }
+        Tracked {
+            peer: SocketAddr::from(([127, 0, 0, 1], 1)),
+            task: tokio::spawn(async {}).abort_handle(),
+            activity,
+        }
+    };
+    let sessions = [
+        session(None),
+        session(Some(Duration::from_secs(5))),
+        session(Some(Duration::from_secs(50))),
+        session(Some(Duration::from_secs(1))),
+    ];
+    assert_eq!(longest_idle(&sessions), Some(2));
+    assert_eq!(longest_idle(&[session(None), session(None)]), None);
+}
+
 async fn read_exactly(stream: &mut TcpStream, buffer: &mut Vec<u8>, want: usize) {
     while buffer.len() < want {
         let mut chunk = vec![0u8; want - buffer.len()];

@@ -620,6 +620,13 @@ mod tests {
         fn new() -> Option<(Self, Vec<u8>)> {
             let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/export.pdb");
             let Ok(bytes) = fs::read(&catalog) else {
+                // A source archive may lack the fixture; CI never may, or
+                // every test here would pass by skipping.
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "the fixture {} is missing on CI",
+                    catalog.display()
+                );
                 eprintln!("SKIPPED: {} is absent", catalog.display());
                 return None;
             };

@@ -184,14 +184,16 @@ cannot collide with hardware.
 
 ```sh
 prolink osc --target 127.0.0.1:9000              # beats and tempo master, passively
-prolink osc --target 192.168.1.50:7000 --announce # ...plus play state and sync per player
+prolink osc --target 192.168.1.50:7000 --announce # ...plus play state, sync and on-air per player
 ```
 
 Every beat, tempo change, master handover and stop becomes an OSC 1.0
 message such as `/prolink/master/beat 1 128.0 2`, for Resolume,
 TouchDesigner, QLab, Max or a lighting desk. See [`docs/OSC.md`](docs/OSC.md)
-for the address space. Ableton Link, MIDI clock and timecode are tracked in
-[#18](https://github.com/fantuz/prolink/issues/18).
+for the address space. Ableton Link, MIDI clock and LTC timecode are tracked in
+[#32](https://github.com/fantuz/prolink/issues/32),
+[#33](https://github.com/fantuz/prolink/issues/33) and
+[#35](https://github.com/fantuz/prolink/issues/35).
 
 ### What media the players have
 
@@ -318,6 +320,10 @@ repository is the fork’s release based on upstream 0.5.0, not the upstream
 tag or a crates.io publication. Use the fork release link when sharing a download.
 
 ## Why this exists
+
+Looking for something else? See [Prolink and similar projects](docs/COMPARISON.md)
+for how Prolink compares with beat-link, Beat Link Trigger, prolink-connect,
+python-prodj-link, vynull and others, and which one fits which job.
 
 The reference projects in this space are all *consumers*: they watch a Pro DJ
 Link network and read from it. Serving — being the device a CDJ browses and

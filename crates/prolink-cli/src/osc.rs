@@ -9,6 +9,7 @@
 //! |----------------------------------|-----------------------------------|------|
 //! | `/prolink/player/<n>/beat`       | `i` beat in bar (1–4, 0 unknown), `f` BPM | every beat packet |
 //! | `/prolink/player/<n>/status`     | `f` BPM, `s` play state, `i` master, `i` sync | status change (needs `--announce`) |
+//! | `/prolink/player/<n>/onair`      | `i` on air (1, 0, -1 unknown)     | with every `status` message |
 //! | `/prolink/player/<n>/stopped`    | —                                 | beats stopped |
 //! | `/prolink/player/<n>/gone`       | —                                 | device left |
 //! | `/prolink/master`                | `i` device (0 = none)             | tempo master moved |
@@ -88,8 +89,9 @@ fn beat_number(state: &PlayerState) -> i32 {
     state.beat_in_bar().map_or(0, |beat| i32::from(beat.get()))
 }
 
-/// The messages one monitor event becomes.
-pub(crate) fn encode(event: &MonitorEvent) -> Vec<Vec<u8>> {
+/// The messages one monitor event becomes. `on_air` answers
+/// [`Monitor::on_air`] for the event's device.
+pub(crate) fn encode(event: &MonitorEvent, on_air: Option<bool>) -> Vec<Vec<u8>> {
     match event {
         MonitorEvent::Beat(state) => {
             let device = i32::from(state.device.get());
@@ -112,15 +114,21 @@ pub(crate) fn encode(event: &MonitorEvent) -> Vec<Vec<u8>> {
             let play = state
                 .play_state()
                 .map_or_else(|| String::from("unknown"), |play| play.to_string());
-            vec![message(
-                &format!("/prolink/player/{device}/status"),
-                &[
-                    Arg::Float(bpm(state.effective_bpm())),
-                    Arg::Str(&play),
-                    Arg::Int(flag(state.is_tempo_master())),
-                    Arg::Int(flag(state.is_synced())),
-                ],
-            )]
+            vec![
+                message(
+                    &format!("/prolink/player/{device}/status"),
+                    &[
+                        Arg::Float(bpm(state.effective_bpm())),
+                        Arg::Str(&play),
+                        Arg::Int(flag(state.is_tempo_master())),
+                        Arg::Int(flag(state.is_synced())),
+                    ],
+                ),
+                message(
+                    &format!("/prolink/player/{device}/onair"),
+                    &[Arg::Int(flag(on_air))],
+                ),
+            ]
         }
         MonitorEvent::TempoMaster(device) => vec![message(
             "/prolink/master",
@@ -153,7 +161,8 @@ pub(crate) async fn bridge(monitor: &Monitor, target: SocketAddr) -> Result<(), 
         tokio::select! {
             received = events.recv() => match received {
                 Ok(event) => {
-                    for datagram in encode(&event) {
+                    let on_air = event.device().and_then(|device| monitor.on_air(device));
+                    for datagram in encode(&event, on_air) {
                         // A receiver that is not up yet is not an error worth
                         // stopping for; the next beat will try again.
                         if let Err(error) = socket.send(&datagram).await {
@@ -197,6 +206,28 @@ mod tests {
         expected.extend_from_slice(b"playing\0");
         assert_eq!(packet, expected);
         assert!(packet.len().is_multiple_of(4));
+    }
+
+    #[test]
+    fn a_status_event_carries_the_on_air_state_alongside() {
+        let state = PlayerState {
+            device: prolink::DeviceNumber::new(2).expect("2 is a device number"),
+            name: prolink::DeviceName::new("CDJ-2000nexus"),
+            beat: None,
+            status: None,
+        };
+        let event = MonitorEvent::Status(Box::new(state));
+        for (on_air, expected) in [(Some(true), 1i32), (Some(false), 0), (None, -1)] {
+            let out = encode(&event, on_air);
+            assert_eq!(out.len(), 2, "status, then onair");
+            assert_eq!(
+                out.get(1),
+                Some(&message("/prolink/player/2/onair", &[Arg::Int(expected)])),
+                "on air {on_air:?}"
+            );
+        }
+        let gone = MonitorEvent::Gone(prolink::DeviceNumber::new(2).expect("2 is a device number"));
+        assert_eq!(encode(&gone, Some(true)).len(), 1, "only status carries it");
     }
 
     #[test]

@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use binrw::{BinRead, binrw, helpers::until_eof};
 
-use crate::device::{DeviceKind, DeviceName, MacAddress};
+use crate::device::{DeviceKind, DeviceName, DeviceNumber, MacAddress};
 use crate::{Error, MAGIC, Result};
 
 /// Steady-state keep-alive cadence.
@@ -343,9 +343,10 @@ pub enum Body {
     /// A well-formed datagram whose kind this crate does not model.
     ///
     /// Returned rather than raised. The mixer-side assignment types `0x01` and
-    /// `0x03` land here, and so would anything a newer firmware invents; a
-    /// decoder that threw would take out discovery for the kinds we do
-    /// understand.
+    /// `0x03` land here — read them with [`Packet::mixer_assign_intent`] and
+    /// [`Packet::mixer_assign`] (literature only) — and so would anything a
+    /// newer firmware invents; a decoder that threw would take out discovery
+    /// for the kinds we do understand.
     Unknown {
         /// The kind byte, carried over from the header so the packet can be
         /// re-encoded.
@@ -455,6 +456,99 @@ impl Packet {
     pub fn encode(&self) -> Vec<u8> {
         crate::to_bytes(self)
     }
+
+    /// A mixer's "I am going to assign you a number" (type `0x01`), if that is
+    /// what this is.
+    ///
+    /// **Literature only; never observed.** See [`MixerAssignIntent`]. The
+    /// packet itself still decodes as [`Body::Unknown`].
+    pub fn mixer_assign_intent(&self) -> Option<MixerAssignIntent> {
+        let Body::Unknown { kind, payload } = &self.body else {
+            return None;
+        };
+        if *kind != PacketKind::MIXER_ASSIGN_INTENT {
+            return None;
+        }
+        let ip: [u8; 4] = payload.get(0..4)?.try_into().ok()?;
+        let mac: [u8; 6] = payload.get(4..10)?.try_into().ok()?;
+        Some(MixerAssignIntent {
+            ip: Ipv4Addr::from(ip),
+            mac: MacAddress(mac),
+        })
+    }
+
+    /// A mixer's "use device number D" (type `0x03`), if that is what this is.
+    ///
+    /// **Literature only from a mixer, emulated only from a CDJ** — see
+    /// [`MixerAssign`]. The packet itself still decodes as [`Body::Unknown`].
+    /// `None` for a number of 0.
+    pub fn mixer_assign(&self) -> Option<MixerAssign> {
+        let Body::Unknown { kind, payload } = &self.body else {
+            return None;
+        };
+        if *kind != PacketKind::MIXER_ASSIGN {
+            return None;
+        }
+        Some(MixerAssign {
+            device_number: DeviceNumber::new(*payload.first()?)?,
+            iteration: payload.get(1).copied().unwrap_or(0),
+        })
+    }
+}
+
+/// Type `0x01`: a mixer telling a player on one of its channel-specific LINK
+/// ports that it is about to be assigned a device number.
+///
+/// **Literature only; never observed.** No DJM took part in any capture in
+/// this project's corpus, so this layout is Deep Symmetry's ("Startup in a
+/// Channel-Specific Port" in the DJ Link analysis,
+/// <https://djl-analysis.deepsymmetry.org/djl-analysis/startup.html#assignment-intention-packet>).
+/// Unicast to the player's 50000, `0x2f` bytes, interrupting its stage-1
+/// claims; the player answers with a unicast stage-2 claim proposing number 0.
+///
+/// ```text
+/// 0x24-0x27  the mixer's IP address
+/// 0x28-0x2d  the mixer's MAC address
+/// 0x2e       0x01
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct MixerAssignIntent {
+    /// `0x24`–`0x27`, the mixer's own address.
+    pub ip: Ipv4Addr,
+    /// `0x28`–`0x2d`, the mixer's own hardware address.
+    pub mac: MacAddress,
+}
+
+/// Type `0x03`: a mixer telling a player on a channel-specific port which
+/// device number to take — the channel it is plugged into.
+///
+/// **From a mixer, literature only; never observed** (same source as
+/// [`MixerAssignIntent`],
+/// <https://djl-analysis.deepsymmetry.org/djl-analysis/startup.html#assignment-packet>).
+/// Unicast, `0x27` bytes, byte `0x0b` `0x01`. The player takes the number even
+/// if it was set to another, sends one stage-3 claim, and the mixer closes the
+/// exchange with a type `0x05` carrying its own number.
+///
+/// **From a CDJ, emulated only.** The emulated CDJ-2000nexus in
+/// `emu-captures/E10`–`E20` unicasts the same `0x27`-byte layout, byte `0x0b`
+/// `0x00`, body `01 01 01`, 2 ms after a joiner's stage-2 claim proposes the
+/// number it holds (1); the joiner then proposes 2. There the number is the
+/// sender's own. Either way it is a number in use or being handed out, which
+/// is why the `prolink` device table records it as a number seen.
+///
+/// ```text
+/// 0x24  the device number assigned (a mixer) or held (a CDJ, emulated)
+/// 0x25  N (not explained by the literature; 0x01 in the emulated captures)
+/// 0x26  0x00 in the literature, 0x01 in the emulated captures
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct MixerAssign {
+    /// Byte `0x24`, the number the mixer assigns.
+    pub device_number: DeviceNumber,
+    /// Byte `0x25`, undocumented; `0` when the packet stops short of it.
+    pub iteration: u8,
 }
 
 /// Cheap guard: does this datagram carry the Pro DJ Link magic?
@@ -566,5 +660,84 @@ mod tests {
             KEEP_ALIVE,
             "must be indistinguishable from the real one"
         );
+    }
+
+    /// The common header of a discovery packet from a DJM-2000nexus, with
+    /// byte `0x0b` and the length byte set as the literature shows them.
+    fn mixer_header(kind: u8, subtype: u8, len: u8) -> Vec<u8> {
+        let mut raw = MAGIC.to_vec();
+        raw.push(kind);
+        raw.push(subtype);
+        let mut name = [0u8; 20];
+        name[..13].copy_from_slice(b"DJM-2000nexus");
+        raw.extend_from_slice(&name);
+        raw.extend_from_slice(&[0x01, 0x02, 0x00, len]);
+        raw
+    }
+
+    /// Type `0x01` from the documented layout (Deep Symmetry, "Startup in a
+    /// Channel-Specific Port"): `0x2f` bytes, the mixer's IP and MAC, `01`.
+    #[test]
+    fn a_mixer_assign_intent_decodes_from_the_documented_layout() {
+        let mut raw = mixer_header(0x01, 0x00, 0x2f);
+        raw.extend_from_slice(&[169, 254, 1, 33]);
+        raw.extend_from_slice(&[0x00, 0xe0, 0x36, 0x11, 0x22, 0x33]);
+        raw.push(0x01);
+        assert_eq!(raw.len(), 0x2f);
+        let packet = Packet::decode(&raw).unwrap();
+        assert!(matches!(packet.body, Body::Unknown { .. }));
+        assert_eq!(packet.encode(), raw, "still round-trips byte for byte");
+        let intent = packet.mixer_assign_intent().expect("an assignment intent");
+        assert_eq!(intent.ip, Ipv4Addr::new(169, 254, 1, 33));
+        assert_eq!(intent.mac.to_string(), "00:e0:36:11:22:33");
+        assert_eq!(packet.mixer_assign(), None, "not the assignment itself");
+        assert_eq!(
+            Packet::decode(&raw[..0x2d]).unwrap().mixer_assign_intent(),
+            None
+        );
+    }
+
+    /// Type `0x03` from the documented layout: `0x27` bytes, byte `0x0b`
+    /// `01`, then D, N, `00`.
+    #[test]
+    fn a_mixer_assign_decodes_from_the_documented_layout() {
+        let mut raw = mixer_header(0x03, 0x01, 0x27);
+        raw.extend_from_slice(&[0x02, 0x01, 0x00]);
+        assert_eq!(raw.len(), 0x27);
+        let packet = Packet::decode(&raw).unwrap();
+        assert_eq!(packet.subtype, 0x01);
+        assert_eq!(packet.encode(), raw);
+        let assign = packet.mixer_assign().expect("an assignment");
+        assert_eq!(assign.device_number.get(), 2);
+        assert_eq!(assign.iteration, 1);
+        assert_eq!(packet.mixer_assign_intent(), None);
+        assert_eq!(packet.body.device_number(), None, "Body is unchanged");
+
+        let mut zero = raw.clone();
+        zero[0x24] = 0;
+        assert_eq!(Packet::decode(&zero).unwrap().mixer_assign(), None);
+        assert_eq!(Packet::decode(&raw[..0x24]).unwrap().mixer_assign(), None);
+        assert_eq!(Packet::decode(KEEP_ALIVE).unwrap().mixer_assign(), None);
+    }
+
+    /// A type `0x03` as the emulated CDJ-2000nexus sends it
+    /// (`emu-captures/E11-link-browse`, frame 25): unicast to a joiner whose
+    /// stage-2 claim proposed number 1, which this deck holds.
+    const EMULATED_CDJ_TYPE_03: &[u8] = &[
+        0x51, 0x73, 0x70, 0x74, 0x31, 0x57, 0x6d, 0x4a, 0x4f, 0x4c, 0x03, 0x00, 0x43, 0x44, 0x4a,
+        0x2d, 0x32, 0x30, 0x30, 0x30, 0x6e, 0x65, 0x78, 0x75, 0x73, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x02, 0x00, 0x27, 0x01, 0x01, 0x01,
+    ];
+
+    #[test]
+    fn an_emulated_cdjs_type_03_carries_the_number_it_holds() {
+        let packet = Packet::decode(EMULATED_CDJ_TYPE_03).unwrap();
+        assert_eq!(packet.kind(), PacketKind::MIXER_ASSIGN);
+        assert_eq!(packet.device_kind, DeviceKind::CDJ);
+        assert_eq!(packet.stype, 0x27);
+        assert_eq!(packet.encode(), EMULATED_CDJ_TYPE_03);
+        let assign = packet.mixer_assign().expect("the 0x03 layout");
+        assert_eq!(assign.device_number.get(), 1);
+        assert_eq!(assign.iteration, 1);
     }
 }

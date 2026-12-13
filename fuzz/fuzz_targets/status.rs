@@ -3,7 +3,11 @@
 
 use libfuzzer_sys::fuzz_target;
 
-// UDP 50002: CDJ and mixer status, media and settings queries.
+// UDP 50002: CDJ and mixer status, media and settings queries. Mixer status
+// is decoded beside `decode`, which leaves it as `Packet::Other`.
 fuzz_target!(|data: &[u8]| {
-    let _ = prolink_proto::status::decode(data);
+    if let Ok(packet) = prolink_proto::status::decode(data) {
+        let _ = prolink_proto::status::MixerStatus::from_packet(&packet);
+    }
+    let _ = prolink_proto::status::MixerStatus::parse(data);
 });

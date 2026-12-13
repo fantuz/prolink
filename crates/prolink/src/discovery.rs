@@ -84,7 +84,7 @@ pub struct Discovery {
     table: Arc<Mutex<DeviceTable>>,
     events: broadcast::Sender<DeviceEvent>,
     announcements: broadcast::Sender<Announcement>,
-    undecodable: Arc<Mutex<std::collections::BTreeMap<Ipv4Addr, Undecodable>>>,
+    undecodable: Arc<Mutex<UndecodableSources>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -168,8 +168,8 @@ impl Discovery {
     /// Empty on a healthy legacy link. See [`Undecodable`].
     pub fn undecodable(&self) -> Vec<Undecodable> {
         match self.undecodable.lock() {
-            Ok(map) => map.values().copied().collect(),
-            Err(poisoned) => poisoned.into_inner().values().copied().collect(),
+            Ok(sources) => sources.list(),
+            Err(poisoned) => poisoned.into_inner().list(),
         }
     }
 
@@ -311,35 +311,93 @@ impl Discovery {
     }
 }
 
+/// How many sources of undecodable datagrams are remembered.
+///
+/// Anyone on the segment can send junk to UDP 50000, from as many addresses as
+/// they like; past this many the source seen least recently is forgotten. A
+/// real link has a handful of devices, so a source that matters is never the
+/// one dropped.
+const MAX_UNDECODABLE_SOURCES: usize = 64;
+
+/// The sources of undecodable datagrams, at most [`MAX_UNDECODABLE_SOURCES`].
+#[derive(Debug, Default)]
+struct UndecodableSources {
+    /// Each source's counts, and when it was last seen in datagrams counted
+    /// overall: a sequence number, so ties cannot happen.
+    sources: std::collections::BTreeMap<Ipv4Addr, (Undecodable, u64)>,
+    /// Datagrams counted so far.
+    seen: u64,
+    /// Whether a source has ever been forgotten to make room.
+    overflowed: bool,
+}
+
+impl UndecodableSources {
+    fn list(&self) -> Vec<Undecodable> {
+        self.sources.values().map(|(source, _)| *source).collect()
+    }
+}
+
 /// Count one undecodable datagram, and say so once per source.
-fn record_undecodable(
-    map: &Mutex<std::collections::BTreeMap<Ipv4Addr, Undecodable>>,
-    from: Ipv4Addr,
-    datagram: &[u8],
-) {
-    let mut map = match map.lock() {
-        Ok(map) => map,
+///
+/// Once per source *remembered*: past [`MAX_UNDECODABLE_SOURCES`] the least
+/// recently seen is forgotten, and a source new at that point is reported at
+/// debug level only — one warning says the table overflowed — so that junk
+/// from ever-changing addresses cannot turn into a warning per datagram.
+fn record_undecodable(sources: &Mutex<UndecodableSources>, from: Ipv4Addr, datagram: &[u8]) {
+    let mut sources = match sources.lock() {
+        Ok(sources) => sources,
         Err(poisoned) => poisoned.into_inner(),
     };
+    let sources = &mut *sources;
+    sources.seen = sources.seen.saturating_add(1);
+    let mut evicted = None;
+    if !sources.sources.contains_key(&from) && sources.sources.len() >= MAX_UNDECODABLE_SOURCES {
+        evicted = sources
+            .sources
+            .iter()
+            .min_by_key(|(_, (_, last))| *last)
+            .map(|(address, _)| *address);
+        if let Some(address) = evicted {
+            sources.sources.remove(&address);
+        }
+    }
     let has_magic = datagram.starts_with(&prolink_proto::MAGIC);
-    let entry = map.entry(from).or_insert(Undecodable {
-        from,
-        count: 0,
-        last_len: 0,
-        has_magic,
-    });
+    let (entry, last) = sources.sources.entry(from).or_insert((
+        Undecodable {
+            from,
+            count: 0,
+            last_len: 0,
+            has_magic,
+        },
+        0,
+    ));
+    *last = sources.seen;
     entry.count = entry.count.saturating_add(1);
     entry.last_len = datagram.len();
     entry.has_magic = has_magic;
-    if entry.count == 1 {
-        warn!(
+    if entry.count != 1 {
+        return;
+    }
+    match evicted {
+        None => warn!(
             %from,
             bytes = datagram.len(),
             has_magic,
             "a device on UDP 50000 sends datagrams this version cannot decode; \
              if it is a deck on encrypted PRO DJ LINK firmware it will not appear \
              (see docs/ENCRYPTED-LINK.md)"
-        );
+        ),
+        Some(forgotten) => {
+            if !sources.overflowed {
+                warn!(
+                    limit = MAX_UNDECODABLE_SOURCES,
+                    "more sources than this sends undecodable datagrams to UDP 50000; \
+                     forgetting the least recently seen, and reporting new ones at debug level"
+                );
+                sources.overflowed = true;
+            }
+            debug!(%from, %forgotten, bytes = datagram.len(), has_magic, "another source of undecodable datagrams");
+        }
     }
 }
 
@@ -349,13 +407,42 @@ mod undecodable_tests {
 
     #[test]
     fn counts_per_source_and_tracks_the_magic() {
-        let map = Mutex::new(std::collections::BTreeMap::new());
+        let map = Mutex::new(UndecodableSources::default());
         let deck = Ipv4Addr::new(169, 254, 1, 2);
         record_undecodable(&map, deck, &[0xde, 0xad, 0xbe, 0xef]);
         record_undecodable(&map, deck, b"Qspt1WmJOL\xff\xff");
-        let seen = map.lock().unwrap().get(&deck).copied().unwrap();
-        assert_eq!(seen.count, 2);
-        assert_eq!(seen.last_len, 12);
-        assert!(seen.has_magic);
+        let seen = map.lock().unwrap().list();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].count, 2);
+        assert_eq!(seen[0].last_len, 12);
+        assert!(seen[0].has_magic);
+    }
+
+    #[test]
+    fn the_map_is_capped_and_forgets_the_least_recently_seen() {
+        let map = Mutex::new(UndecodableSources::default());
+        let source = |n: usize| Ipv4Addr::new(10, 0, 0, u8::try_from(n).unwrap());
+        for n in 0..MAX_UNDECODABLE_SOURCES {
+            record_undecodable(&map, source(n), &[0]);
+        }
+        // Source 0 is heard from again, so source 1 is now the least recent.
+        record_undecodable(&map, source(0), &[0]);
+        for n in MAX_UNDECODABLE_SOURCES..MAX_UNDECODABLE_SOURCES + 3 {
+            record_undecodable(&map, source(n), &[0]);
+        }
+        let sources = map.lock().unwrap();
+        let held: Vec<Ipv4Addr> = sources.list().iter().map(|seen| seen.from).collect();
+        assert_eq!(held.len(), MAX_UNDECODABLE_SOURCES, "capped");
+        assert!(held.contains(&source(0)), "seen lately: kept");
+        assert_eq!(
+            sources.sources.get(&source(0)).map(|(seen, _)| seen.count),
+            Some(2),
+            "and its count with it"
+        );
+        for gone in 1..=3 {
+            assert!(!held.contains(&source(gone)), "source {gone} forgotten");
+        }
+        assert!(held.contains(&source(MAX_UNDECODABLE_SOURCES + 2)));
+        assert!(sources.overflowed);
     }
 }

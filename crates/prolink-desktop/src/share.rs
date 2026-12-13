@@ -448,8 +448,18 @@ impl Drop for Supervisor {
     }
 }
 
+/// The pause before asking a pipe again after "no data yet" or a timeout.
+/// An anonymous pipe in blocking mode never reports either; a descriptor
+/// someone made non-blocking would. That is not a failure, so it is retried
+/// for as long as it lasts: giving up would leave the helper blocked on a
+/// full pipe. The reader runs on its own thread and ends at end of output
+/// (the helper closing it) or on a hard error.
+/// (Shorter in tests, which stall on purpose many times.)
+const STALL_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 10 });
+
 /// Read one line into `line` (cut to [`LINE_LIMIT`] bytes, break kept) and
-/// return how many bytes it took, or `None` at the end of the output.
+/// return how many bytes it took, or `None` at the end of the output. On a
+/// hard error, `line` keeps whatever part of a line came before it.
 fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<usize>> {
     line.clear();
     let mut taken = 0usize;
@@ -457,6 +467,15 @@ fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option
         let available = match reader.fill_buf() {
             Ok(available) => available,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                thread::sleep(STALL_PAUSE);
+                continue;
+            }
             Err(error) => return Err(error),
         };
         if available.is_empty() {
@@ -486,27 +505,57 @@ fn player_number(line: &str) -> Option<u8> {
         .filter(|number| (1..=6).contains(number))
 }
 
+/// What [`read_output`] has shown so far.
+#[derive(Default)]
+struct Shown {
+    /// Bytes of output seen.
+    passed: usize,
+    /// Whether [`LIMIT_NOTE`] has been shown.
+    capped: bool,
+}
+
+impl Shown {
+    /// Classify (stdout only) and show one line that took `taken` bytes.
+    fn line(&mut self, line: &[u8], taken: usize, control: Option<&Control>, notify: &Notify) {
+        self.passed = self.passed.saturating_add(taken);
+        let text = String::from_utf8_lossy(line);
+        if let Some(control) = control {
+            note_line(&text, control, notify);
+        }
+        if self.passed <= OUTPUT_LIMIT {
+            let shown = clean(&text, LABEL_LIMIT);
+            if !shown.is_empty() {
+                notify(ShareEvent::Line(shown));
+            }
+        } else if !self.capped {
+            self.capped = true;
+            notify(ShareEvent::Line(LIMIT_NOTE.to_owned()));
+        }
+    }
+}
+
 /// Drain `pipe` to its end. Stdout (with `control`) is classified line by
 /// line, always; lines are shown until [`OUTPUT_LIMIT`] bytes have passed.
 fn read_output(pipe: impl Read, control: Option<&Control>, notify: &Notify) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
-    let mut passed = 0usize;
-    let mut capped = false;
-    while let Ok(Some(taken)) = next_line(&mut reader, &mut line) {
-        passed = passed.saturating_add(taken);
-        let text = String::from_utf8_lossy(&line);
-        if let Some(control) = control {
-            note_line(&text, control, notify);
-        }
-        if passed <= OUTPUT_LIMIT {
-            let shown = clean(&text, LABEL_LIMIT);
-            if !shown.is_empty() {
-                notify(ShareEvent::Line(shown));
+    let mut shown = Shown::default();
+    loop {
+        match next_line(&mut reader, &mut line) {
+            Ok(Some(taken)) => shown.line(&line, taken, control, notify),
+            Ok(None) => break,
+            Err(error) => {
+                // The part of a line read before the error is output too.
+                if !line.is_empty() {
+                    shown.line(&line, line.len(), control, notify);
+                }
+                // Not the end of the output: say why the log stops here.
+                notify(ShareEvent::Line(clean(
+                    &format!("Helper output stopped: {error}"),
+                    LABEL_LIMIT,
+                )));
+                break;
             }
-        } else if !capped {
-            capped = true;
-            notify(ShareEvent::Line(LIMIT_NOTE.to_owned()));
         }
     }
 }
@@ -1096,5 +1145,154 @@ mod tests {
             Some(&ShareEvent::Status(ShareStatus::Ejected)),
             "{seen:#?}"
         );
+    }
+
+    /// A reader that hands out `pieces` one `read` at a time, then ends.
+    struct Script {
+        pieces: std::collections::VecDeque<io::Result<Vec<u8>>>,
+    }
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.pieces.pop_front() {
+                None => Ok(0),
+                Some(Err(error)) => Err(error),
+                Some(Ok(bytes)) => {
+                    let n = bytes.len().min(buf.len());
+                    let (dest, from) = (buf.get_mut(..n).unwrap(), bytes.get(..n).unwrap());
+                    dest.copy_from_slice(from);
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    fn drip(pieces: Vec<io::Result<Vec<u8>>>) -> Script {
+        Script {
+            pieces: pieces.into(),
+        }
+    }
+
+    fn fresh_control() -> Control {
+        Control {
+            stdin: Mutex::new(None),
+            stop_at: Mutex::new(None),
+            seen: Mutex::new(Seen::default()),
+        }
+    }
+
+    /// Everything `read_output` reported for `pipe` as stdout.
+    fn read_all(pipe: Script) -> (Vec<ShareEvent>, Control) {
+        let (notify, events) = collector();
+        let control = fresh_control();
+        read_output(pipe, Some(&control), &notify);
+        drop(notify);
+        (events.try_iter().collect(), control)
+    }
+
+    fn ready_count(events: &[ShareEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, ShareEvent::Status(ShareStatus::Sharing)))
+            .count()
+    }
+
+    #[test]
+    fn ready_split_across_reads_is_still_ready() {
+        let line = format!("{}\n", prolink_cli::share_lines::READY).into_bytes();
+        // One byte per read: every possible split point.
+        let (events, control) = read_all(drip(line.iter().map(|byte| Ok(vec![*byte])).collect()));
+        assert_eq!(ready_count(&events), 1);
+        assert!(lock(&control.seen).ready);
+        // And split in two halves.
+        let (head, tail) = line.split_at(line.len() / 2);
+        let (events, _) = read_all(drip(vec![Ok(head.to_vec()), Ok(tail.to_vec())]));
+        assert_eq!(ready_count(&events), 1);
+    }
+
+    #[test]
+    fn ready_ending_in_crlf_is_ready_and_shown_clean() {
+        let line = format!("{}\r\n", prolink_cli::share_lines::READY).into_bytes();
+        let (events, control) = read_all(drip(vec![Ok(line)]));
+        assert_eq!(ready_count(&events), 1);
+        assert!(lock(&control.seen).ready);
+        let shown = events.iter().find_map(|event| match event {
+            ShareEvent::Line(text) => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(shown, Some(prolink_cli::share_lines::READY));
+    }
+
+    #[test]
+    fn a_transient_read_error_does_not_end_the_output() {
+        let wait = || Err(io::Error::from(io::ErrorKind::WouldBlock));
+        let ready = format!("{}\n", prolink_cli::share_lines::READY).into_bytes();
+        let (head, tail) = ready.split_at(5);
+        // The stall falls in the middle of a line: nothing is lost.
+        let (events, _) = read_all(drip(vec![
+            Ok(head.to_vec()),
+            wait(),
+            wait(),
+            Ok(tail.to_vec()),
+        ]));
+        assert_eq!(ready_count(&events), 1);
+    }
+
+    #[test]
+    fn a_hard_read_error_says_why_the_output_stopped() {
+        let broken = Err(io::Error::other("pipe exploded"));
+        let (events, control) =
+            read_all(drip(vec![Ok(b"announcing as device 3\n".to_vec()), broken]));
+        assert!(!lock(&control.seen).ready);
+        let last = events.iter().rev().find_map(|event| match event {
+            ShareEvent::Line(text) => Some(text.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            last.as_deref(),
+            Some("Helper output stopped: pipe exploded")
+        );
+    }
+
+    #[test]
+    fn a_long_stall_never_gives_up() {
+        // Far more "no data yet" answers in a row than the reader once allowed
+        // (500): it keeps waiting, and the line after the stall arrives whole.
+        let mut pieces = vec![Ok(b"announcing as ".to_vec())];
+        pieces.extend((0..600).map(|_| Err(io::Error::from(io::ErrorKind::WouldBlock))));
+        pieces.push(Err(io::Error::from(io::ErrorKind::TimedOut)));
+        pieces.push(Ok(b"device 4\n".to_vec()));
+        let (events, _) = read_all(drip(pieces));
+        assert!(
+            events.contains(&ShareEvent::Player(4)),
+            "the line split by the stall was lost: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event, ShareEvent::Line(text) if text.starts_with("Helper output stopped"))),
+            "a stall is not a failure: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_hard_error_mid_line_still_shows_the_partial_line() {
+        let (events, _) = read_all(drip(vec![
+            Ok(b"announcing as device 5".to_vec()),
+            Err(io::Error::other("pipe exploded")),
+        ]));
+        let lines: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ShareEvent::Line(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "announcing as device 5",
+                "Helper output stopped: pipe exploded"
+            ]
+        );
+        assert!(events.contains(&ShareEvent::Player(5)), "{events:?}");
     }
 }
