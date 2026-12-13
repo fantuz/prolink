@@ -1181,10 +1181,24 @@ impl MixerStatus {
     const HANDOFF_NO_MASTER: u8 = 0x00;
     /// Byte `0x36` once a master exists and no handoff is under way.
     const HANDOFF_NONE: u8 = 0xff;
+    /// Byte `0x20` of the documented mixer layout. Rekordbox sends kind
+    /// `0x29` with subtype `0x01` and a different body, which is not this.
+    const SUBTYPE_MIXER: u8 = 0x00;
 
     /// Parse a mixer status packet, or fail if it is not one.
+    ///
+    /// Only subtype `0x00` (byte `0x20`) is the mixer layout; rekordbox's
+    /// subtype `0x01` is refused, and stays [`Packet::Other`] for
+    /// [`Self::from_packet`].
     pub fn parse(data: &[u8]) -> Result<Self> {
         check(data, StatusKind::MIXER_STATUS, Self::LEN)?;
+        let subtype = byte_at(data, OFF_SUBTYPE).unwrap_or(0);
+        if subtype != Self::SUBTYPE_MIXER {
+            return Err(Error::malformed(
+                OFF_SUBTYPE,
+                format!("mixer status subtype {subtype:#04x} is not the mixer layout (0x00)"),
+            ));
+        }
         let device = DeviceNumber::new(byte_at(data, OFF_SENDER).unwrap_or(0))
             .ok_or_else(|| Error::malformed(OFF_SENDER, "mixer status from device 0"))?;
         let mut name = [0u8; DeviceName::LEN];
@@ -2327,5 +2341,19 @@ mod tests {
         let mut cdj = raw;
         cdj[MAGIC.len()] = StatusKind::CDJ_STATUS.0;
         assert!(MixerStatus::parse(&cdj).is_err());
+    }
+
+    #[test]
+    fn rekordbox_subtype_one_is_not_a_mixer_status() {
+        // Rekordbox sends kind 0x29 with subtype 0x01 and its own body.
+        let mut raw = mixer_status_fixture();
+        raw[OFF_SUBTYPE] = 0x01;
+        assert!(MixerStatus::parse(&raw).is_err());
+        let decoded = decode(&raw).unwrap();
+        assert!(
+            matches!(decoded, Packet::Other { kind, .. } if kind == StatusKind::MIXER_STATUS),
+            "it stays Other"
+        );
+        assert_eq!(MixerStatus::from_packet(&decoded), None);
     }
 }

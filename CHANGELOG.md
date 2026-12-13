@@ -51,8 +51,9 @@ analysis): no DJM or CDJ-3000 is in `captures/`. All API changes are additive.
   number now goes into `numbers_seen`, so a claim steers around it; nothing
   honours an assignment yet. The `0x03` layout matches the one an emulated
   CDJ-2000nexus sends (`emu-captures/E10`–`E20`); the mixer's use of it is
-  literature only.
-
+  literature only. Each (sender, number) is logged at info level once and at
+  debug level after that (at most 64 remembered), so a repeating DJM or an
+  emulated deck answering every joiner no longer fills the log.
 - **A deck that loses power no longer holds a dbserver slot forever.** Besides
   keepalive, when all 32 connections of a listener are taken the session idle
   longest is closed for the newcomer, with a warning, instead of the newcomer
@@ -72,6 +73,14 @@ analysis): no DJM or CDJ-3000 is in `captures/`. All API changes are additive.
   the least recently seen. The once-per-source warning is kept; sources new
   after the table overflowed are logged at debug level, with one warning for
   the overflow.
+- **Desktop: saving the check report no longer blocks the window** and a
+  failed write removes the partial file (it never touches an existing one).
+  If the background worker has stopped, the save says so instead of showing
+  "Saving the report..." forever.
+- **Desktop: the share log keeps reading through any stall.** "No data yet"
+  and timeouts from the helper's pipe are waited out for as long as they last
+  (before, 5 s of them ended the log); on a hard error the part of a line
+  already read is shown before the reason the log stopped. No wire change.
 
 ### New
 
@@ -83,12 +92,19 @@ analysis): no DJM or CDJ-3000 is in `captures/`. All API changes are additive.
   superseded.
 - **On air per player** (#40): `Monitor::on_air`, from a mixer's
   channels-on-air packet while fresh, otherwise the deck's own status flag.
-  A change of on-air alone is now a `MonitorEvent::Status`. OSC sends
-  `/prolink/player/<n>/onair` after every `status` message (`docs/OSC.md`);
-  the C++ binding has `Session::player_on_air`.
+  It is `None` until a mixer has been heard (a decoded mixer packet, or any
+  device numbered `0x21` or above): without one a deck's clear flag says
+  nothing. A change of on-air alone is now a `MonitorEvent::Status`. OSC
+  sends `/prolink/player/<n>/onair` (`-1` while unknown) after every `status`
+  message (`docs/OSC.md`); a DJM's on-air packet is broadcast, so a change it
+  reports is forwarded as `status` and `onair` even without `--announce`
+  (with the status fields unknown). The C++ binding has
+  `Session::player_on_air`.
 - **Mixer status `0x29`** (#40, literature only):
   `prolink_proto::status::MixerStatus`, read with `MixerStatus::from_packet`
-  from the `Packet::Other` that `status::decode` still returns.
+  from the `Packet::Other` that `status::decode` still returns. Only subtype
+  `0x00` (byte `0x20`) is read as a mixer status; rekordbox's kind `0x29`
+  with subtype `0x01` stays `Packet::Other`.
 - **Mixer number assignment** (#42, literature only):
   `prolink_proto::djl::{MixerAssignIntent, MixerAssign}` and
   `Packet::mixer_assign_intent`/`Packet::mixer_assign`, read from
@@ -99,10 +115,6 @@ analysis): no DJM or CDJ-3000 is in `captures/`. All API changes are additive.
   `Packet::Other` that `beat::decode` still returns; `Monitor::position`
   (with `PositionSource::PrecisePacket`), `Monitor::absolute_position` and
   `POSITION_STALE_AFTER`. A beat-grid estimate for older decks is not done.
-- **Desktop: saving the check report no longer blocks the window** and a
-  failed write removes the partial file (it never touches an existing one).
-  The share log keeps reading through a transient pipe error and says why it
-  stopped on a hard one. No wire change.
 - `docs/COMPARISON.md`: how Prolink compares with the other PRO DJ LINK
   projects, linked from the README.
 - The `djl`, `beat` and `status` fuzz targets drive the new decoders.

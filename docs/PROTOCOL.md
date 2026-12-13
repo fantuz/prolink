@@ -404,7 +404,8 @@ exactly eight values appear, so `0x80` and `0x04` are always set and `0x08`,
 `0x02`, `0x01` never are (F50). On-air is never set because no DJM took part in
 any capture — a CDJ believes it is on air only because a mixer said so. The
 monitor reports it anyway (`Monitor::on_air`), behind a mixer's own on-air
-packet when there is one (§3.6).
+packet when there is one (§3.6), and only once a mixer has been heard: until
+then the answer is unknown, not "off".
 
 **A synced follower does not hold its own tempo.** When `0x10` lights, the deck
 slews `0x8c` continuously so that `bpm × pitch` equals the master's `bpm ×
@@ -464,7 +465,7 @@ hardware. `status::decode` still returns it as `Packet::Other`.
 
 | Offset | Field |
 |---|---|
-| `0x20` | subtype `0x00`; rekordbox sends `0x01` with a whole-packet length |
+| `0x20` | subtype `0x00`; rekordbox sends `0x01` with a whole-packet length, which `MixerStatus` refuses (it stays `Packet::Other`) |
 | `0x21`, `0x24` | device number, `0x21` on a lone DJM-2000nexus |
 | `0x27` | flags as the CDJ's `0x89`: only `0xf0` (master) and `0xd0` reported |
 | `0x28`–`0x2b` | pitch, always +0% |
@@ -489,8 +490,10 @@ channels are audible, four flags at `0x24`–`0x27` (body length `0x0009`), or
 six with channels 5 and 6 at `0x2d`–`0x2e` (body `0x0011`), per
 [Mixer Integration](https://djl-analysis.deepsymmetry.org/djl-analysis/mixer_integration.html).
 Channel N is player N. `Monitor::on_air` prefers it while it is no older than
-3 s and otherwise falls back to the deck's own `0x89` bit `0x08`; the OSC
-bridge sends `/prolink/player/<n>/onair` and the C++ binding
+3 s and otherwise falls back to the deck's own `0x89` bit `0x08`. Until a
+mixer has been heard (a decoded mixer packet, or any device numbered `0x21` or
+above) it answers "unknown", since a deck's clear flag means nothing without
+one. The OSC bridge sends `/prolink/player/<n>/onair` and the C++ binding
 `player_on_air(n)`.
 
 **Absolute position, `0x0b`** (`beat::AbsolutePosition`), from a CDJ-3000

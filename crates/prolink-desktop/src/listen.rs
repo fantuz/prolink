@@ -457,21 +457,23 @@ pub(crate) mod tests {
             let _ = tx.send(event);
         };
         let stop = CancellationToken::new();
-        let run = watch(
+        let mut task = tokio::spawn(watch(
             loopback(),
             emit,
             stop.clone(),
             moved_adapters,
             Duration::from_millis(50),
-        );
+        ));
         // Returning is the point: it stops by itself, without being asked.
-        if tokio::time::timeout(Duration::from_secs(10), run)
+        let returned = tokio::time::timeout(Duration::from_secs(10), &mut task)
             .await
-            .is_err()
-        {
-            stop.cancel();
-            panic!("the watcher kept running after the adapter changed");
-        }
+            .is_ok();
+        // Either way its sockets are released before PORTS is.
+        shut_down(&stop, task).await;
+        assert!(
+            returned,
+            "the watcher kept running after the adapter changed"
+        );
         let events = collect(&rx);
         if discovery_failed(&events) {
             skip("cannot bind UDP 50000 on loopback here");
@@ -494,6 +496,26 @@ pub(crate) mod tests {
         );
     }
 
+    /// Stop a spawned [`monitor`] and wait until it has ended, so its sockets
+    /// are released while the caller still holds [`PORTS`]: the next test
+    /// must not find a lingering listener on 50000/50001 (on Windows a stale
+    /// socket sharing the port can take the datagrams meant for another).
+    async fn shut_down(stop: &CancellationToken, mut task: tokio::task::JoinHandle<()>) {
+        stop.cancel();
+        // A handle already awaited to completion must not be polled again.
+        if !task.is_finished()
+            && tokio::time::timeout(Duration::from_secs(5), &mut task)
+                .await
+                .is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
+        // Discovery and Monitor abort their own tasks when dropped; let the
+        // runtime run those aborts, which close the sockets.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn discovery_bind_failure_returns_ui_to_idle() {
         let _ports = PORTS.lock().await;
@@ -507,7 +529,7 @@ pub(crate) mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let Some(_holder) = holder else {
+        let Some(holder) = holder else {
             skip("cannot take UDP 50000 exclusively");
             return;
         };
@@ -516,9 +538,11 @@ pub(crate) mod tests {
             let _ = tx.send(event);
         };
         let stop = CancellationToken::new();
-        let task = tokio::spawn(monitor(loopback(), emit, stop.clone()));
-        let finished = tokio::time::timeout(Duration::from_secs(3), task).await;
-        stop.cancel();
+        let mut task = tokio::spawn(monitor(loopback(), emit, stop.clone()));
+        let finished = tokio::time::timeout(Duration::from_secs(3), &mut task).await;
+        // Whatever happened, the monitor is gone before the port is let go.
+        shut_down(&stop, task).await;
+        drop(holder);
         let events = collect(&rx);
         if finished.is_err() {
             skip("this platform lets Discovery share a held port");
@@ -545,14 +569,34 @@ pub(crate) mod tests {
         Ok(socket.into())
     }
 
-    /// Wait for one datagram on `socket`.
-    async fn receive_one(socket: &std::net::UdpSocket) -> bool {
-        let mut buffer = [0u8; 64];
-        for _ in 0..50 {
-            if socket.recv_from(&mut buffer).is_ok() {
-                return true;
+    const CANARY: &[u8] = b"canary";
+
+    /// Every datagram waiting on `socket`, without blocking.
+    fn drain(socket: &std::net::UdpSocket) -> Vec<Vec<u8>> {
+        let mut buffer = [0u8; 2048];
+        let mut received = Vec::new();
+        while let Ok((length, _)) = socket.recv_from(&mut buffer) {
+            received.push(buffer.get(..length).unwrap_or(&buffer).to_vec());
+        }
+        received
+    }
+
+    /// Send the canary to `port` until `socket` hears it: up to ten tries,
+    /// 100 ms apart, since a socket of an earlier test may still be closing
+    /// and take the first ones.
+    async fn hears_canary(
+        canary: &std::net::UdpSocket,
+        socket: &std::net::UdpSocket,
+        port: u16,
+    ) -> bool {
+        for _ in 0..10 {
+            canary.send_to(CANARY, (Ipv4Addr::LOCALHOST, port)).unwrap();
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if drain(socket).iter().any(|payload| payload == CANARY) {
+                    return true;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         false
     }
@@ -567,11 +611,15 @@ pub(crate) mod tests {
         // Prove the sniffers hear a datagram at all, so silence means something.
         let canary = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         for (port, socket) in [(50000, &on_50000), (50001, &on_50001)] {
-            canary
-                .send_to(b"canary", (Ipv4Addr::LOCALHOST, port))
-                .unwrap();
-            assert!(receive_one(socket).await, "sniffer on {port} is deaf");
+            assert!(
+                hears_canary(&canary, socket, port).await,
+                "sniffer on {port} is deaf"
+            );
         }
+        // Late copies of the canary are not the monitor's.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drain(&on_50000);
+        drain(&on_50001);
         let (tx, rx) = mpsc::channel();
         let emit = move |event| {
             let _ = tx.send(event);
@@ -579,19 +627,21 @@ pub(crate) mod tests {
         let stop = CancellationToken::new();
         let task = tokio::spawn(monitor(loopback(), emit, stop.clone()));
         tokio::time::sleep(Duration::from_secs(1)).await;
-        stop.cancel();
-        task.await.unwrap();
+        shut_down(&stop, task).await;
         let events = collect(&rx);
         if discovery_failed(&events) {
             skip("cannot bind UDP 50000 on loopback here");
             return;
         }
-        let mut buffer = [0u8; 2048];
         for (port, socket) in [(50000, &on_50000), (50001, &on_50001)] {
-            match socket.recv_from(&mut buffer) {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                other => panic!("a datagram reached the sniffer on {port}: {other:?}"),
-            }
+            let sent: Vec<Vec<u8>> = drain(socket)
+                .into_iter()
+                .filter(|payload| payload != CANARY)
+                .collect();
+            assert!(
+                sent.is_empty(),
+                "datagrams reached the sniffer on {port}: {sent:?}"
+            );
         }
     }
 }

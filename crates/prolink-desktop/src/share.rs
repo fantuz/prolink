@@ -448,20 +448,21 @@ impl Drop for Supervisor {
     }
 }
 
-/// How many times in a row a pipe may report "no data yet" or a timeout
-/// before it is treated as failed, and the pause between tries (5 s in all).
-/// An anonymous pipe in blocking mode never does; a descriptor someone made
-/// non-blocking would, and giving up at the first would leave the helper
-/// blocked on a full pipe.
-const STALL_RETRIES: u32 = 500;
-const STALL_PAUSE: Duration = Duration::from_millis(10);
+/// The pause before asking a pipe again after "no data yet" or a timeout.
+/// An anonymous pipe in blocking mode never reports either; a descriptor
+/// someone made non-blocking would. That is not a failure, so it is retried
+/// for as long as it lasts: giving up would leave the helper blocked on a
+/// full pipe. The reader runs on its own thread and ends at end of output
+/// (the helper closing it) or on a hard error.
+/// (Shorter in tests, which stall on purpose many times.)
+const STALL_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 10 });
 
 /// Read one line into `line` (cut to [`LINE_LIMIT`] bytes, break kept) and
-/// return how many bytes it took, or `None` at the end of the output.
+/// return how many bytes it took, or `None` at the end of the output. On a
+/// hard error, `line` keeps whatever part of a line came before it.
 fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<usize>> {
     line.clear();
     let mut taken = 0usize;
-    let mut stalls = 0u32;
     loop {
         let available = match reader.fill_buf() {
             Ok(available) => available,
@@ -470,15 +471,13 @@ fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option
                 if matches!(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) && stalls < STALL_RETRIES =>
+                ) =>
             {
-                stalls = stalls.saturating_add(1);
                 thread::sleep(STALL_PAUSE);
                 continue;
             }
             Err(error) => return Err(error),
         };
-        stalls = 0;
         if available.is_empty() {
             return Ok((taken != 0).then_some(taken));
         }
@@ -506,18 +505,50 @@ fn player_number(line: &str) -> Option<u8> {
         .filter(|number| (1..=6).contains(number))
 }
 
+/// What [`read_output`] has shown so far.
+#[derive(Default)]
+struct Shown {
+    /// Bytes of output seen.
+    passed: usize,
+    /// Whether [`LIMIT_NOTE`] has been shown.
+    capped: bool,
+}
+
+impl Shown {
+    /// Classify (stdout only) and show one line that took `taken` bytes.
+    fn line(&mut self, line: &[u8], taken: usize, control: Option<&Control>, notify: &Notify) {
+        self.passed = self.passed.saturating_add(taken);
+        let text = String::from_utf8_lossy(line);
+        if let Some(control) = control {
+            note_line(&text, control, notify);
+        }
+        if self.passed <= OUTPUT_LIMIT {
+            let shown = clean(&text, LABEL_LIMIT);
+            if !shown.is_empty() {
+                notify(ShareEvent::Line(shown));
+            }
+        } else if !self.capped {
+            self.capped = true;
+            notify(ShareEvent::Line(LIMIT_NOTE.to_owned()));
+        }
+    }
+}
+
 /// Drain `pipe` to its end. Stdout (with `control`) is classified line by
 /// line, always; lines are shown until [`OUTPUT_LIMIT`] bytes have passed.
 fn read_output(pipe: impl Read, control: Option<&Control>, notify: &Notify) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
-    let mut passed = 0usize;
-    let mut capped = false;
+    let mut shown = Shown::default();
     loop {
-        let taken = match next_line(&mut reader, &mut line) {
-            Ok(Some(taken)) => taken,
+        match next_line(&mut reader, &mut line) {
+            Ok(Some(taken)) => shown.line(&line, taken, control, notify),
             Ok(None) => break,
             Err(error) => {
+                // The part of a line read before the error is output too.
+                if !line.is_empty() {
+                    shown.line(&line, line.len(), control, notify);
+                }
                 // Not the end of the output: say why the log stops here.
                 notify(ShareEvent::Line(clean(
                     &format!("Helper output stopped: {error}"),
@@ -525,20 +556,6 @@ fn read_output(pipe: impl Read, control: Option<&Control>, notify: &Notify) {
                 )));
                 break;
             }
-        };
-        passed = passed.saturating_add(taken);
-        let text = String::from_utf8_lossy(&line);
-        if let Some(control) = control {
-            note_line(&text, control, notify);
-        }
-        if passed <= OUTPUT_LIMIT {
-            let shown = clean(&text, LABEL_LIMIT);
-            if !shown.is_empty() {
-                notify(ShareEvent::Line(shown));
-            }
-        } else if !capped {
-            capped = true;
-            notify(ShareEvent::Line(LIMIT_NOTE.to_owned()));
         }
     }
 }
@@ -1235,5 +1252,47 @@ mod tests {
             last.as_deref(),
             Some("Helper output stopped: pipe exploded")
         );
+    }
+
+    #[test]
+    fn a_long_stall_never_gives_up() {
+        // Far more "no data yet" answers in a row than the reader once allowed
+        // (500): it keeps waiting, and the line after the stall arrives whole.
+        let mut pieces = vec![Ok(b"announcing as ".to_vec())];
+        pieces.extend((0..600).map(|_| Err(io::Error::from(io::ErrorKind::WouldBlock))));
+        pieces.push(Err(io::Error::from(io::ErrorKind::TimedOut)));
+        pieces.push(Ok(b"device 4\n".to_vec()));
+        let (events, _) = read_all(drip(pieces));
+        assert!(
+            events.contains(&ShareEvent::Player(4)),
+            "the line split by the stall was lost: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event, ShareEvent::Line(text) if text.starts_with("Helper output stopped"))),
+            "a stall is not a failure: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_hard_error_mid_line_still_shows_the_partial_line() {
+        let (events, _) = read_all(drip(vec![
+            Ok(b"announcing as device 5".to_vec()),
+            Err(io::Error::other("pipe exploded")),
+        ]));
+        let lines: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ShareEvent::Line(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "announcing as device 5",
+                "Helper output stopped: pipe exploded"
+            ]
+        );
+        assert!(events.contains(&ShareEvent::Player(5)), "{events:?}");
     }
 }

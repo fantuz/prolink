@@ -29,7 +29,7 @@ commands listed in [WINDOWS-LINK-EXPERIMENT.md](WINDOWS-LINK-EXPERIMENT.md).
 | `/prolink/player/<n>/beat` | `if` | beat in bar (1–4, 0 unknown), BPM | every beat packet |
 | `/prolink/master/beat` | `ifi` | beat in bar, BPM, player number | the beat came from the tempo master |
 | `/prolink/player/<n>/status` | `fsii` | BPM, play state, master, sync | a status packet (needs `--announce`) |
-| `/prolink/player/<n>/onair` | `i` | on air: `1`, `0`, or `-1` not known | right after each `status` message |
+| `/prolink/player/<n>/onair` | `i` | on air: `1`, `0`, or `-1` not known (always `-1` until a mixer has been heard) | right after each `status` message |
 | `/prolink/master` | `i` | player number (0 = none) | the tempo master changed |
 | `/prolink/player/<n>/stopped` | (none) | | beats from that player stopped |
 | `/prolink/player/<n>/gone` | (none) | | the device left LINK |
@@ -47,8 +47,10 @@ from a DJM's channels-on-air packet when one is on the network, otherwise
 from the deck's own on-air flag, which a CDJ sets only because a mixer told it
 so. Both are decoded from Deep Symmetry's protocol analysis alone, since no
 DJM appears in Prolink's captures, so treat the value as untested against
-hardware. Without a mixer that sends it, a deck reports `0`. The message also
-goes out when only the on-air state changed.
+hardware. Until a mixer has been heard (a packet from one, or any device
+numbered 33 or above) the value is `-1`, since a deck's clear flag means
+nothing without one. The message also goes out when only the on-air state
+changed.
 
 ## Recipes
 

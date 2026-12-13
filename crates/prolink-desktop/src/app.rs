@@ -307,7 +307,15 @@ impl App {
             Ok(json) => {
                 self.check_phase = check_view::Phase::Checking;
                 "Saving the report...".clone_into(&mut self.check_note);
-                let _ = self.commands.send(Command::SaveReport { path, json });
+                // The worker owns the receiver: if it is gone, so is the save,
+                // and nothing would ever end the "Saving" phase.
+                if self
+                    .commands
+                    .send(Command::SaveReport { path, json })
+                    .is_err()
+                {
+                    self.worker_lost();
+                }
             }
             Err(error) => self.check_note = check::save_failure(&error),
         }
@@ -903,6 +911,21 @@ mod tests {
     }
 
     /// An app whose commands go to a receiver the test can read.
+    #[test]
+    fn a_save_with_the_worker_gone_does_not_stay_saving() {
+        let dir =
+            std::env::temp_dir().join(format!("prolink-app-save-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, commands) = app_with_commands();
+        app.checked(Ok(check::run_check(&dir, false)));
+        drop(commands);
+        app.save_to(Some(dir.join("report.json")));
+        assert_eq!(app.check_phase, check_view::Phase::Idle);
+        assert_eq!(app.check_note, WORKER_GONE);
+        assert!(!dir.join("report.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn app_with_commands() -> (App, Receiver<Command>) {
         let mut app = app();
         let (sender, receiver) = std::sync::mpsc::channel();

@@ -756,9 +756,25 @@ impl PlayerTable {
         entry.position = Some((*packet, now));
     }
 
-    /// Whether `device` is on air: the mixer's word while its packet is
-    /// fresh, otherwise the deck's own flag while its status is.
+    /// Whether a mixer has been heard: one whose packets were decoded (an
+    /// on-air packet counts even without a sender), or any device numbered
+    /// like one (`0x21` and up) in the table.
+    fn mixer_seen(&self) -> bool {
+        !self.mixers.is_empty()
+            || self.channels_on_air.is_some()
+            || self
+                .players
+                .keys()
+                .any(|device| device.get() >= MIXER_NUMBER_MIN)
+    }
+
+    /// Whether `device` is on air: unknown until a mixer has been heard (a
+    /// deck's flag means nothing without one), then the mixer's word while
+    /// its packet is fresh, otherwise the deck's own flag while its status is.
     fn on_air(&self, device: DeviceNumber, now: Instant) -> Option<bool> {
+        if !self.mixer_seen() {
+            return None;
+        }
         let from_mixer = self
             .channels_on_air
             .as_ref()
@@ -1076,10 +1092,12 @@ impl Monitor {
     /// channel N being player N, which wins while it is no older than
     /// [`STATUS_STALE_AFTER`]; otherwise the player's own on-air flag (bit
     /// `0x08` of status byte `0x89`), which needs [`Self::watches_status`] and
-    /// which a CDJ sets only because a mixer told it so. Without a mixer that
-    /// does this, the flag is clear and the answer is `Some(false)` with
-    /// status and `None` without. Changes arrive as
-    /// [`MonitorEvent::Status`].
+    /// which a CDJ sets only because a mixer told it so.
+    ///
+    /// Until a mixer has been heard — a packet decoded from one, or any device
+    /// numbered `0x21` or above — the answer is `None`: without a mixer the
+    /// deck's flag is simply clear, and `Some(false)` would claim a silence
+    /// nothing reported. Changes arrive as [`MonitorEvent::Status`].
     pub fn on_air(&self, device: DeviceNumber) -> Option<bool> {
         self.with_table(|table| table.on_air(device, Instant::now()))
     }
@@ -2079,7 +2097,20 @@ mod tests {
         let mut table = PlayerTable::default();
         let now = Instant::now();
         assert_eq!(table.on_air(device(2), now), None, "nothing heard yet");
-        table.observe_status(&on_air_status(2, false), now);
+        table.observe_status(&on_air_status(2, true), now);
+        assert_eq!(
+            table.on_air(device(2), now),
+            None,
+            "without a mixer the flag says nothing"
+        );
+        assert!(
+            table
+                .observe_status(&on_air_status(2, false), now)
+                .is_empty(),
+            "nor does its change: on air stays unknown"
+        );
+        // A DJM's beats are enough to know a mixer is there.
+        table.observe_beat(&beat_at(0x21, 1), now);
         assert_eq!(table.on_air(device(2), now), Some(false));
         assert!(
             table
