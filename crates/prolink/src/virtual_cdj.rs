@@ -337,7 +337,8 @@ impl PeerSlot {
 ///
 /// Filled from two kinds of datagram as they arrive: every peer status packet
 /// updates the slot states, and every media response fills in a description.
-/// Reading it never transmits — [`VirtualCdj::survey_media`] is what asks.
+/// Reading it never transmits — [`VirtualCdj::ask_due_media`] and
+/// [`VirtualCdj::survey_loaded_media`] are what ask.
 #[derive(Debug, Default)]
 pub struct PeerMedia {
     /// `(device, slot)` → what that peer says about it.
@@ -419,6 +420,67 @@ impl PeerMedia {
             Ok(slots) => read(&slots),
             Err(poisoned) => read(&poisoned.into_inner()),
         }
+    }
+}
+
+/// How long an unanswered media query waits before it is asked again.
+///
+/// What a real deck does: unanswered, it asked again every 5.03 s (S10, 22
+/// times), and once answered never again (S10b, at the fourth).
+pub const MEDIA_RETRY: Duration = Duration::from_secs(5);
+
+/// Which peer slots are due a media query, decided the way a deck decides it.
+///
+/// A slot is due when its owner's status shows a medium in it, no answer has
+/// come, and it has not been asked about in the last [`MEDIA_RETRY`]. So a
+/// slot is asked about as soon as it turns loaded, again every 5 s while
+/// unanswered, and never once answered. A slot without a medium is
+/// forgotten, so the next medium in it is asked about at once — an eject
+/// walks through empty, and an empty slot has no description
+/// ([`PeerMedia`] drops it).
+///
+/// Holds only when each slot was last asked; keep one for as long as the
+/// [`VirtualCdj`] it asks through, and pass it to
+/// [`VirtualCdj::ask_due_media`] from a timer (a deck asks 0.3–0.9 s after a
+/// slot shows loaded, so twice a second is close enough).
+#[derive(Debug, Default)]
+pub struct MediaQueryPolicy {
+    /// When each `(device, slot)` was last asked about, while unanswered.
+    asked: BTreeMap<(u8, Slot), Instant>,
+}
+
+impl MediaQueryPolicy {
+    /// A policy that has asked about nothing yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The slots to ask about now, noted as asked.
+    ///
+    /// `slots` is what [`PeerMedia::all`] returns, already narrowed to the
+    /// peers worth asking ([`VirtualCdj::ask_due_media`] narrows it to online
+    /// players that are not mixers and not us).
+    pub fn due(&mut self, slots: &[PeerSlot], now: Instant) -> Vec<(DeviceNumber, Slot)> {
+        let mut due = Vec::new();
+        for slot in slots {
+            let key = (slot.device.get(), slot.slot);
+            if !slot.has_media() {
+                self.asked.remove(&key);
+                continue;
+            }
+            if slot.description.is_some() {
+                continue;
+            }
+            let recently = self
+                .asked
+                .get(&key)
+                .is_some_and(|&asked| now.saturating_duration_since(asked) < MEDIA_RETRY);
+            if !recently {
+                self.asked.insert(key, now);
+                due.push((slot.device, slot.slot));
+            }
+        }
+        due
     }
 }
 
@@ -633,8 +695,8 @@ impl VirtualCdj {
     ///
     /// Reading this never transmits. The slot states are current from the
     /// moment peers start unicasting status to us, which announcing is what
-    /// earns (F21); the names and counts appear once [`Self::survey_media`] or
-    /// [`Self::query_media`] has asked for them.
+    /// earns (F21); the names and counts appear once [`Self::ask_due_media`],
+    /// [`Self::survey_loaded_media`] or [`Self::query_media`] has asked for them.
     pub fn peer_media(&self) -> Arc<PeerMedia> {
         Arc::clone(&self.peers)
     }
@@ -848,6 +910,12 @@ impl VirtualCdj {
 
     /// Ask every online peer what is in both of its slots, and return the table.
     ///
+    /// **Superseded by [`Self::survey_loaded_media`]**, which asks the way a
+    /// deck does. This one asks about both slots of every online device —
+    /// mixers and rekordbox included, loaded or not — which no deck does
+    /// (`docs/PROTOCOL.md` §3.3). Kept with its old behaviour so that existing
+    /// callers see no change within 0.7.
+    ///
     /// One `0x05` per peer per slot, then a single wait — rather than a wait per
     /// slot — because the answers land in [`Self::peer_media`] as they arrive
     /// and nothing here needs to match them up. A peer that does not answer in
@@ -919,6 +987,80 @@ impl VirtualCdj {
     /// again while it is unanswered.
     pub async fn ask_media(&self, peer: Ipv4Addr, target: DeviceNumber, slot: Slot) -> Result<()> {
         self.send_media_query(peer, target, slot).await
+    }
+
+    /// Send the media queries `policy` says are due, and return how many went.
+    ///
+    /// The deck-style policy (`docs/PROTOCOL.md` §3.3): a slot is asked about
+    /// when a peer's status shows it loaded, again every [`MEDIA_RETRY`] while
+    /// unanswered, and never once answered. Only online **players** are asked
+    /// — not mixers, which have no slots, not us — and only about slots their
+    /// status says hold a medium, which [`Self::peer_media`] already tracks.
+    /// Call it from a timer, with the same `policy` each time; answers land in
+    /// [`Self::peer_media`].
+    ///
+    /// Fails only when this virtual CDJ does not hold UDP 50002 (it was built
+    /// without `emit_status`), since an answer comes back to the port the
+    /// question left from. A query that cannot be sent is logged and skipped.
+    pub async fn ask_due_media(
+        &self,
+        discovery: &Discovery,
+        policy: &mut MediaQueryPolicy,
+    ) -> Result<usize> {
+        if self.status_socket.is_none() {
+            return Err(Error::NoStatusPort { port: STATUS_PORT });
+        }
+        let ours = self.number();
+        let players: BTreeMap<u8, Ipv4Addr> = discovery
+            .online()
+            .into_iter()
+            .filter(|device| device.number != ours && device.kind != DeviceKind::MIXER)
+            .map(|device| (device.number.get(), device.ip))
+            .collect();
+        let slots: Vec<PeerSlot> = self
+            .peers
+            .all()
+            .into_iter()
+            .filter(|slot| players.contains_key(&slot.device.get()))
+            .collect();
+        let mut sent = 0usize;
+        for (device, slot) in policy.due(&slots, Instant::now()) {
+            let Some(&address) = players.get(&device.get()) else {
+                continue;
+            };
+            match self.send_media_query(address, device, slot).await {
+                Ok(()) => sent += 1,
+                Err(error) => debug!(%error, %device, %slot, "could not ask about a slot"),
+            }
+        }
+        if sent > 0 {
+            debug!(queries = sent, "asked our peers about their loaded slots");
+        }
+        Ok(sent)
+    }
+
+    /// Ask about every loaded, undescribed slot of every online player, wait
+    /// once, and return the table.
+    ///
+    /// The one-shot form of [`Self::ask_due_media`], for a command that asks
+    /// and exits: one `0x05` per slot a player's status shows loaded and no
+    /// answer has described yet, then a single `wait` if anything was asked.
+    /// Mixers and empty slots are not asked about, as a deck would not; empty
+    /// slots are still in the table, from status. Status needs a moment after
+    /// announcing to arrive, so call this a second or so after
+    /// [`Self::start`].
+    pub async fn survey_loaded_media(
+        &self,
+        discovery: &Discovery,
+        wait: Duration,
+    ) -> Result<Vec<PeerSlot>> {
+        let asked = self
+            .ask_due_media(discovery, &mut MediaQueryPolicy::new())
+            .await?;
+        if asked > 0 {
+            tokio::time::sleep(wait).await;
+        }
+        Ok(self.peers.all())
     }
 
     /// Send one `0x05`, addressed the way a deck addresses it.
@@ -3120,5 +3262,115 @@ mod tests {
             slot: Slot::USB,
         };
         assert!(answer_media_query(query, ours, DeviceName::default(), &NoMedia).is_none());
+    }
+
+    fn usb_slot(state: MediaState, answered: bool) -> PeerSlot {
+        PeerSlot {
+            device: DeviceNumber::new(1).expect("1 is a device number"),
+            slot: Slot::USB,
+            state,
+            description: answered.then(|| MediaDescription {
+                volume_name: "SAM1".to_owned(),
+                created: "2026-01-04".to_owned(),
+                track_count: 141,
+                playlist_count: 4,
+                total_bytes: None,
+                free_bytes: None,
+                plain: false,
+            }),
+        }
+    }
+
+    fn policy_asks(policy: &mut MediaQueryPolicy, slot: &PeerSlot, at: Instant) -> bool {
+        !policy.due(std::slice::from_ref(slot), at).is_empty()
+    }
+
+    /// S10b's deck asked at 4.29, 9.32 and 14.35 s, was answered after its
+    /// fourth (20.44), and never asked again; S10's, never answered, asked
+    /// every 5.03 s to the end.
+    #[test]
+    fn a_loaded_slot_is_asked_about_every_5_s_until_answered_then_never() {
+        let start = Instant::now();
+        let s = |secs: u64| start + Duration::from_secs(secs);
+        let mut policy = MediaQueryPolicy::new();
+        let loaded = usb_slot(MediaState::LOADED, false);
+        assert!(
+            policy_asks(&mut policy, &loaded, s(0)),
+            "asked as soon as it shows loaded"
+        );
+        assert!(!policy_asks(&mut policy, &loaded, s(1)), "not again at 1 s");
+        assert!(!policy_asks(&mut policy, &loaded, s(4)), "not again at 4 s");
+        assert!(
+            policy_asks(&mut policy, &loaded, s(5)),
+            "unanswered: again at 5 s"
+        );
+        assert!(
+            policy_asks(&mut policy, &loaded, s(10)),
+            "and its third try at 10 s"
+        );
+        let answered = usb_slot(MediaState::LOADED, true);
+        assert!(
+            !policy_asks(&mut policy, &answered, s(15)),
+            "answered: never again"
+        );
+        assert!(!policy_asks(&mut policy, &answered, s(60)), "not ever");
+    }
+
+    #[test]
+    fn an_empty_or_ejecting_slot_is_never_asked_about() {
+        let mut policy = MediaQueryPolicy::new();
+        let now = Instant::now();
+        let empty = usb_slot(MediaState::EMPTY, false);
+        assert!(!policy_asks(&mut policy, &empty, now), "empty");
+        assert!(
+            !policy_asks(&mut policy, &empty, now + Duration::from_secs(30)),
+            "still empty"
+        );
+        let ejecting = usb_slot(MediaState::UNMOUNTING, false);
+        assert!(!policy_asks(&mut policy, &ejecting, now), "ejecting");
+    }
+
+    #[test]
+    fn a_swapped_medium_is_asked_about_afresh() {
+        let start = Instant::now();
+        let mut policy = MediaQueryPolicy::new();
+        assert!(
+            policy_asks(&mut policy, &usb_slot(MediaState::LOADED, false), start),
+            "the first stick"
+        );
+        assert!(
+            !policy_asks(&mut policy, &usb_slot(MediaState::LOADED, true), start),
+            "answered"
+        );
+        assert!(
+            !policy_asks(&mut policy, &usb_slot(MediaState::EMPTY, false), start),
+            "pulled"
+        );
+        assert!(
+            policy_asks(
+                &mut policy,
+                &usb_slot(MediaState::LOADED, false),
+                start + Duration::from_secs(1)
+            ),
+            "the next stick is asked about at once, not 5 s after the last"
+        );
+    }
+
+    /// The slot table `PeerMedia` keeps feeds the policy directly: a status
+    /// packet turning a slot loaded makes it due, with nothing asked by hand.
+    #[test]
+    fn a_slot_turning_loaded_in_peer_media_is_due() {
+        let peers = PeerMedia::default();
+        let device = DeviceNumber::new(2).expect("2 is a device number");
+        let mut policy = MediaQueryPolicy::new();
+        let now = Instant::now();
+        peers.note_state(device, Slot::SD, MediaState::EMPTY);
+        assert!(policy.due(&peers.all(), now).is_empty(), "nothing loaded");
+        peers.note_state(device, Slot::SD, MediaState::LOADED);
+        assert_eq!(
+            policy.due(&peers.all(), now),
+            vec![(device, Slot::SD)],
+            "loaded: due at once"
+        );
     }
 }

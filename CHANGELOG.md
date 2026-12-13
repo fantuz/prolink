@@ -10,7 +10,14 @@ by [`work_log/`](work_log/README.md).
 ## Unreleased
 
 Stability fixes from the runtime audit ([#37](https://github.com/fantuz/prolink/issues/37),
-[#38](https://github.com/fantuz/prolink/issues/38), [#39](https://github.com/fantuz/prolink/issues/39)).
+[#38](https://github.com/fantuz/prolink/issues/38), [#39](https://github.com/fantuz/prolink/issues/39)),
+and the protocol follow-ups from the same audit: the deck-style media query
+policy in the library ([#41](https://github.com/fantuz/prolink/issues/41)),
+mixers in the monitor ([#40](https://github.com/fantuz/prolink/issues/40)),
+mixer number assignment ([#42](https://github.com/fantuz/prolink/issues/42))
+and the CDJ-3000 absolute position ([#34](https://github.com/fantuz/prolink/issues/34)).
+The mixer and CDJ-3000 decodes are **literature-only** (Deep Symmetry's DJ Link
+analysis): no DJM or CDJ-3000 is in `captures/`. All API changes are additive.
 
 ### On the wire
 
@@ -18,8 +25,33 @@ Stability fixes from the runtime audit ([#37](https://github.com/fantuz/prolink/
   probe every 10 s, 3 probes; where a platform has no per-socket interval or
   count, only the idle time is set). Keepalive probes are empty TCP segments:
   no Pro DJ Link message is new or different.
+- **Media queries (`0x05`) are sent the way a deck sends them, from the
+  library** ([#41](https://github.com/fantuz/prolink/issues/41)). The C++
+  binding now uses `VirtualCdj::ask_due_media`, which follows the policy it
+  already had (a player's slot once when its status shows it loaded, then
+  every 5 s until answered; never a mixer, never an empty slot), so its
+  traffic is unchanged. `prolink media` now uses
+  `VirtualCdj::survey_loaded_media` and so sends **fewer** queries than
+  before: none to mixers or rekordbox, none for empty or already described
+  slots. The query packet itself is unchanged.
+- The mixer, on-air, number-assignment and position decodes below only read;
+  nothing new is transmitted.
 
 ### Fixed
+
+- **A tempo master held by a DJM no longer expires after 3 s**
+  ([#40](https://github.com/fantuz/prolink/issues/40)). When a deck handed
+  master to the mixer (`0x21` in `0x9f`), nothing refreshed the claim and the
+  monitor reported `TempoMaster(None)` three seconds later. A mixer's beats,
+  which it sends continuously, now keep its mastership fresh, and the mixer's
+  own status (`0x29`, literature only) sets and moves it, so a mixer that was
+  master before the monitor started is seen too.
+- **Discovery types `0x01` and `0x03` are logged and their number recorded**
+  ([#42](https://github.com/fantuz/prolink/issues/42), still open). A `0x03`'s
+  number now goes into `numbers_seen`, so a claim steers around it; nothing
+  honours an assignment yet. The `0x03` layout matches the one an emulated
+  CDJ-2000nexus sends (`emu-captures/E10`–`E20`); the mixer's use of it is
+  literature only.
 
 - **A deck that loses power no longer holds a dbserver slot forever.** Besides
   keepalive, when all 32 connections of a listener are taken the session idle
@@ -44,6 +76,32 @@ Stability fixes from the runtime audit ([#37](https://github.com/fantuz/prolink/
 ### New
 
 - `prolink::serve::medium::ANALYSIS_BUDGET`.
+- **Deck-style media queries in `prolink`** (#41): `MediaQueryPolicy`,
+  `MEDIA_RETRY`, `VirtualCdj::ask_due_media` and
+  `VirtualCdj::survey_loaded_media`. `VirtualCdj::survey_media` keeps its old
+  behaviour (both slots of every online device) and is documented as
+  superseded.
+- **On air per player** (#40): `Monitor::on_air`, from a mixer's
+  channels-on-air packet while fresh, otherwise the deck's own status flag.
+  A change of on-air alone is now a `MonitorEvent::Status`. OSC sends
+  `/prolink/player/<n>/onair` after every `status` message (`docs/OSC.md`);
+  the C++ binding has `Session::player_on_air`.
+- **Mixer status `0x29`** (#40, literature only):
+  `prolink_proto::status::MixerStatus`, read with `MixerStatus::from_packet`
+  from the `Packet::Other` that `status::decode` still returns.
+- **Mixer number assignment** (#42, literature only):
+  `prolink_proto::djl::{MixerAssignIntent, MixerAssign}` and
+  `Packet::mixer_assign_intent`/`Packet::mixer_assign`, read from
+  `Body::Unknown`.
+- **CDJ-3000 absolute position** (#34, literature only, still open):
+  `prolink_proto::beat::AbsolutePosition` (track length, playhead, pitch,
+  effective BPM), read with `AbsolutePosition::from_packet` from the
+  `Packet::Other` that `beat::decode` still returns; `Monitor::position`
+  (with `PositionSource::PrecisePacket`), `Monitor::absolute_position` and
+  `POSITION_STALE_AFTER`. A beat-grid estimate for older decks is not done.
+- The `djl`, `beat` and `status` fuzz targets drive the new decoders.
+- `docs/PROTOCOL.md` §2.6, §3.5 and §3.6 describe the literature-only
+  layouts with their sources; §3.3 describes the media query code as it is.
 
 ## 0.7.0 (fantuz fork)
 

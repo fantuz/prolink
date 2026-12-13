@@ -8,9 +8,9 @@ takes a DJ's set down with it.
 
 | Target | Parser | Input source |
 |---|---|---|
-| `djl` | discovery packets, UDP 50000 | network |
-| `beat` | beat packets, UDP 50001 | network |
-| `status` | status packets, UDP 50002 | network |
+| `djl` | discovery packets, UDP 50000, and the number-assignment reads of `Body::Unknown` | network |
+| `beat` | beat packets, UDP 50001, and `AbsolutePosition` | network |
+| `status` | status packets, UDP 50002, and `MixerStatus` | network |
 | `dbserver` | port reply and the message stream, TCP 1051/12523 | network |
 | `rpc` | ONC-RPC plus NFSv2, MOUNT and portmap calls and replies | network |
 | `pdb` | `export.pdb` pages and the `Library` built from them | USB stick |

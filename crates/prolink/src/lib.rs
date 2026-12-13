@@ -30,7 +30,9 @@
 //! because the protocol splits the answer in two. Whether a slot holds anything
 //! is published in status packets and nowhere else, so it costs nothing but
 //! having announced; the volume label and the track and playlist counts come
-//! only from a media query, which [`VirtualCdj::survey_media`] sends. A deck
+//! only from a media query. [`VirtualCdj::ask_due_media`] sends them the way a
+//! deck does — once when a player's slot turns loaded, then every 5 s until
+//! answered — and [`VirtualCdj::survey_loaded_media`] is its one-shot form. A deck
 //! answers for an empty slot too, with everything zeroed, so occupancy is read
 //! from the status byte rather than inferred from the counts.
 //!
@@ -85,13 +87,14 @@ pub use discovery::{Discovery, Undecodable};
 pub use error::{Error, Result};
 pub use interface::Interface;
 pub use media::{MediaDescription, MediaSource};
-pub use monitor::{Monitor, MonitorEvent, PlayerState};
+pub use monitor::{Monitor, MonitorEvent, PlayerState, PositionSource};
 pub use playback::{BeatPosition, Playback, PlaybackCell};
 /// The beat-packet types that appear in [`monitor`]'s signatures.
-pub use prolink_proto::beat::{Beat, BeatInBar, Pitch};
+pub use prolink_proto::beat::{AbsolutePosition, Beat, BeatInBar, Pitch};
 pub use serve::{MediaSet, Medium, VirtualPlayer, VirtualPlayerConfig};
 pub use virtual_cdj::{
-    Numbering, OBSERVER_NUMBER, PeerMedia, PeerSlot, VirtualCdj, VirtualCdjConfig,
+    MEDIA_RETRY, MediaQueryPolicy, Numbering, OBSERVER_NUMBER, PeerMedia, PeerSlot, VirtualCdj,
+    VirtualCdjConfig,
 };
 pub use volumes::{Volume, local_volumes, rekordbox_volumes};
 

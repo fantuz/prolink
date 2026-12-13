@@ -1464,7 +1464,7 @@ async fn list_media(
     // A moment for peers to notice us and start unicasting status, which is
     // where occupancy comes from. Without it every slot reads unknown.
     tokio::time::sleep(STATUS_SETTLE).await;
-    let slots = cdj.survey_media(&discovery, wait).await?;
+    let slots = cdj.survey_loaded_media(&discovery, wait).await?;
 
     let devices = discovery.online();
     let mut listed = 0usize;

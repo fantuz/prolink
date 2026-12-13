@@ -41,6 +41,17 @@
 //! from the same deck in the preceding second. A **mixer** sends them
 //! continuously as a backup metronome, so no such inference holds for one.
 //!
+//! # Mixers, on-air and the playhead — from the literature
+//!
+//! No DJM and no CDJ-3000 is in this project's captures, so three things are
+//! modelled from Deep Symmetry's analysis alone and are untested against
+//! hardware: a mixer's status (`0x29`, [`MixerStatus`]), which carries its
+//! master flag; a mixer's channels-on-air packet ([`ChannelsOnAir`]); and a
+//! CDJ-3000's absolute position packet ([`AbsolutePosition`]). They feed
+//! [`Monitor::tempo_master`] (a mixer can hold master, and its beats keep the
+//! claim fresh), [`Monitor::on_air`] and [`Monitor::position`]. None of them
+//! changes what this crate transmits.
+//!
 //! # One socket per port, and who else wants them
 //!
 //! [`Monitor::with_status`] binds UDP 50002, and a [`VirtualCdj`] built with
@@ -55,15 +66,15 @@
 //! leaves 50002 free for the monitor. Emitting status is needed only to be
 //! browsed. `prolink status --announce` does exactly that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use prolink_proto::beat::{self, Beat, BeatInBar, Pitch};
-use prolink_proto::status::{self, CdjStatus, StatusFlags};
+use prolink_proto::beat::{self, AbsolutePosition, Beat, BeatInBar, ChannelsOnAir, Pitch};
+use prolink_proto::status::{self, CdjStatus, MixerStatus, StatusFlags};
 use prolink_proto::{BEAT_PORT, DeviceName, DeviceNumber, STATUS_PORT, Slot};
 use tokio::net::UdpSocket;
 use tokio::sync::broadcast;
@@ -103,6 +114,17 @@ pub const STATUS_STALE_AFTER: Duration = Duration::from_secs(3);
 /// Long enough to outlast a nudged cable or a switch reconverging, which the
 /// device table treats the same way.
 pub const FORGET_AFTER: Duration = Duration::from_secs(30);
+
+/// A CDJ-3000's absolute position older than this is not reported.
+///
+/// The packet comes every 30 ms while a track is loaded, playing or not
+/// (literature only), so a second without one means the track was unloaded,
+/// the deck went away, or it is not a CDJ-3000 after all.
+pub const POSITION_STALE_AFTER: Duration = Duration::from_secs(1);
+
+/// The device number a DJM announces as, `0x21` (33): a master at or above it
+/// is treated as a mixer, whose beats keep its mastership fresh.
+const MIXER_NUMBER_MIN: u8 = 0x21;
 
 /// How often staleness is noticed.
 ///
@@ -535,6 +557,21 @@ impl PlayerState {
     }
 }
 
+/// Where a playhead position came from. See [`Monitor::position`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PositionSource {
+    /// A CDJ-3000's absolute position packet (UDP 50001, kind `0x0b`): the
+    /// deck's own playhead, to the millisecond, right through scratching,
+    /// loops and reverse play. **Literature-only decode** — see
+    /// [`AbsolutePosition`].
+    ///
+    /// The only source for now. Older decks send no such packet; deriving
+    /// their position from the beat number and the track's beat grid (ANLZ
+    /// `PQTZ`) is not done here yet, and would be a second variant.
+    PrecisePacket,
+}
+
 /// Something changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MonitorEvent {
@@ -544,6 +581,10 @@ pub enum MonitorEvent {
     /// A device's status changed, expired, or recovered. The state carries
     /// no status after expiry. Repeats of an unchanged, fresh status are not
     /// events.
+    ///
+    /// Also sent when only the device's on-air state changed — its own
+    /// on-air flag, or a mixer's channels-on-air packet — which the state does
+    /// not carry: read it with [`Monitor::on_air`].
     Status(Box<PlayerState>),
     /// Tempo master moved, or was lost.
     TempoMaster(Option<DeviceNumber>),
@@ -585,12 +626,29 @@ struct Entry {
     /// Set while the device is beating, so that stopping is reported once
     /// rather than at every tick of the reaper.
     beating: bool,
+    /// The on-air flag (bit `0x08` of byte `0x89`) of the status in
+    /// [`Self::status`], kept beside it because [`PlayerStatus`] has no field
+    /// for it. Meaningful only while that status is fresh.
+    status_on_air: Option<bool>,
+    /// The last CDJ-3000 absolute position packet.
+    position: Option<(AbsolutePosition, Instant)>,
 }
 
 impl Entry {
     fn fresh_status(&self, now: Instant) -> Option<(PlayerStatus, Instant)> {
         self.status
             .filter(|(_, at)| now.saturating_duration_since(*at) <= STATUS_STALE_AFTER)
+    }
+
+    /// The deck's own on-air flag, while its status is fresh.
+    fn fresh_on_air(&self, now: Instant) -> Option<bool> {
+        self.fresh_status(now).and(self.status_on_air)
+    }
+
+    fn fresh_position(&self, now: Instant) -> Option<(AbsolutePosition, Duration)> {
+        let (position, at) = self.position?;
+        let age = now.saturating_duration_since(at);
+        (age <= POSITION_STALE_AFTER).then_some((position, age))
     }
 
     fn snapshot(&self, device: DeviceNumber, now: Instant) -> PlayerState {
@@ -615,8 +673,13 @@ impl Entry {
 #[derive(Debug, Default)]
 struct PlayerTable {
     players: BTreeMap<DeviceNumber, Entry>,
-    /// Timestamp of the status that established the claim or handoff.
+    /// Timestamp of the status that established the claim or handoff — or,
+    /// while a mixer holds it, of that mixer's latest beat or status.
     master: Option<(DeviceNumber, Instant)>,
+    /// The last channels-on-air packet from a mixer.
+    channels_on_air: Option<(ChannelsOnAir, Instant)>,
+    /// Devices that have sent a mixer status or a channels-on-air packet.
+    mixers: BTreeSet<DeviceNumber>,
 }
 
 impl PlayerTable {
@@ -627,6 +690,8 @@ impl PlayerTable {
             status: None,
             last_heard: now,
             beating: false,
+            status_on_air: None,
+            position: None,
         });
         entry.name = name;
         entry.last_heard = entry.last_heard.max(now);
@@ -634,10 +699,76 @@ impl PlayerTable {
     }
 
     fn observe_beat(&mut self, beat: &Beat, now: Instant) -> MonitorEvent {
+        // A mixer publishes mastership in its own status (0x29), which a
+        // deck-only listener may never decode; its beats are continuous, so
+        // they are what keeps a mixer's mastership from going stale.
+        if self.master_number() == Some(beat.device) && self.is_mixer(beat.device) {
+            self.master = Some((beat.device, now));
+        }
         let entry = self.entry(beat.device, beat.name, now);
         entry.beat = Some((*beat, now));
         entry.beating = true;
         MonitorEvent::Beat(Box::new(entry.snapshot(beat.device, now)))
+    }
+
+    fn is_mixer(&self, device: DeviceNumber) -> bool {
+        device.get() >= MIXER_NUMBER_MIN || self.mixers.contains(&device)
+    }
+
+    /// Fold in a mixer status packet (literature-only decode): the mixer is
+    /// heard from, and its master flag and handoff byte settle the master as
+    /// a CDJ's do.
+    fn observe_mixer_status(&mut self, packet: &MixerStatus, now: Instant) -> Option<MonitorEvent> {
+        self.mixers.insert(packet.device);
+        self.entry(packet.device, packet.name, now);
+        self.settle_master(
+            packet.device,
+            packet.is_tempo_master(),
+            packet.yielding_to(),
+            now,
+        )
+    }
+
+    /// Fold in a mixer's channels-on-air packet (literature-only decode), and
+    /// report every known player whose on-air state it changed.
+    fn observe_on_air(&mut self, packet: &ChannelsOnAir, now: Instant) -> Vec<MonitorEvent> {
+        if let Some(sender) = packet.sender {
+            self.mixers.insert(sender);
+            self.entry(sender, packet.name, now);
+        }
+        let devices: Vec<DeviceNumber> = self.players.keys().copied().collect();
+        let before: Vec<Option<bool>> = devices
+            .iter()
+            .map(|device| self.on_air(*device, now))
+            .collect();
+        self.channels_on_air = Some((*packet, now));
+        devices
+            .iter()
+            .zip(before)
+            .filter(|(device, was)| self.on_air(**device, now) != *was)
+            .filter_map(|(device, _)| self.state(*device, now))
+            .map(|state| MonitorEvent::Status(Box::new(state)))
+            .collect()
+    }
+
+    fn observe_position(&mut self, packet: &AbsolutePosition, now: Instant) {
+        let entry = self.entry(packet.device, packet.name, now);
+        entry.position = Some((*packet, now));
+    }
+
+    /// Whether `device` is on air: the mixer's word while its packet is
+    /// fresh, otherwise the deck's own flag while its status is.
+    fn on_air(&self, device: DeviceNumber, now: Instant) -> Option<bool> {
+        let from_mixer = self
+            .channels_on_air
+            .as_ref()
+            .filter(|(_, at)| now.saturating_duration_since(*at) <= STATUS_STALE_AFTER)
+            .and_then(|(packet, _)| packet.is_on_air(usize::from(device.get())));
+        from_mixer.or_else(|| self.players.get(&device)?.fresh_on_air(now))
+    }
+
+    fn position(&self, device: DeviceNumber, now: Instant) -> Option<(AbsolutePosition, Duration)> {
+        self.players.get(&device)?.fresh_position(now)
     }
 
     /// Fold in a status packet. Returns nothing when it says the same as the
@@ -659,16 +790,19 @@ impl PlayerTable {
             beat: packet.beat_number(),
             beat_in_bar: packet.beat_in_bar(),
         };
+        let on_air_before = self.on_air(device, now);
         let entry = self.entry(device, packet.name(), now);
         let changed = entry
             .fresh_status(now)
             .map(|(previous, _)| previous.without_position())
             != Some(status.without_position());
         entry.status = Some((status, now));
+        entry.status_on_air = flags.map(StatusFlags::is_on_air);
+        let changed = changed || self.on_air(device, now) != on_air_before;
 
         let mut events = Vec::new();
-        if changed {
-            events.push(MonitorEvent::Status(Box::new(entry.snapshot(device, now))));
+        if changed && let Some(state) = self.state(device, now) {
+            events.push(MonitorEvent::Status(Box::new(state)));
         }
         if let Some(event) =
             self.settle_master(device, status.is_tempo_master, status.yielding_to, now)
@@ -924,8 +1058,53 @@ impl Monitor {
     /// Always `None` without [`Self::watches_status`], because mastership is
     /// published only on 50002. A claim that has not been refreshed for
     /// [`STATUS_STALE_AFTER`] is also treated as unknown.
+    ///
+    /// A mixer can hold master too: a deck hands it over by naming the mixer
+    /// (`0x21`) in byte `0x9f`, and the mixer then says so in its own status
+    /// (`0x29`, a literature-only decode). While a mixer holds it, the claim
+    /// is kept fresh by that mixer's beats, which it sends continuously, as
+    /// well as by its status.
     pub fn tempo_master(&self) -> Option<DeviceNumber> {
         self.with_table(|table| table.fresh_master(Instant::now()))
+    }
+
+    /// Whether a player's channel is audible in the mix, or `None` if
+    /// nothing says.
+    ///
+    /// Two sources, both **literature-only** decodes (no DJM is in this
+    /// project's captures): a mixer's channels-on-air packet on UDP 50001,
+    /// channel N being player N, which wins while it is no older than
+    /// [`STATUS_STALE_AFTER`]; otherwise the player's own on-air flag (bit
+    /// `0x08` of status byte `0x89`), which needs [`Self::watches_status`] and
+    /// which a CDJ sets only because a mixer told it so. Without a mixer that
+    /// does this, the flag is clear and the answer is `Some(false)` with
+    /// status and `None` without. Changes arrive as
+    /// [`MonitorEvent::Status`].
+    pub fn on_air(&self, device: DeviceNumber) -> Option<bool> {
+        self.with_table(|table| table.on_air(device, Instant::now()))
+    }
+
+    /// Where a player's playhead is in its track, and how that is known.
+    ///
+    /// Only from a CDJ-3000's absolute position packet for now
+    /// ([`PositionSource::PrecisePacket`], a **literature-only** decode), as
+    /// of its last packet — at most about 30 ms old while the deck is sending
+    /// them — and `None` once none has come for [`POSITION_STALE_AFTER`].
+    /// Older decks send no such packet, and estimating their position from the
+    /// beat grid is not done yet, so for them this is `None`. See
+    /// [`Self::absolute_position`] for the whole packet.
+    pub fn position(&self, device: DeviceNumber) -> Option<(Duration, PositionSource)> {
+        self.absolute_position(device)
+            .map(|(position, _)| (position.playhead, PositionSource::PrecisePacket))
+    }
+
+    /// A CDJ-3000's last absolute position packet — track length, playhead,
+    /// pitch and effective tempo — and how long ago it arrived.
+    ///
+    /// `None` without one in the last [`POSITION_STALE_AFTER`]. The age lets a
+    /// caller project the playhead forward between packets.
+    pub fn absolute_position(&self, device: DeviceNumber) -> Option<(AbsolutePosition, Duration)> {
+        self.with_table(|table| table.position(device, Instant::now()))
     }
 
     /// Whether the beat listener is still running.
@@ -1064,10 +1243,29 @@ fn observe_beat_datagram(
             let _ = events.send(MonitorEvent::MasterRequested(request.device));
             return;
         }
+        // Which channels a mixer says are audible (literature only).
+        beat::Packet::ChannelsOnAir(on_air) => {
+            let now = Instant::now();
+            for event in with_table_mut(players, |table| table.observe_on_air(&on_air, now)) {
+                debug!(?event, "on air changed");
+                let _ = events.send(event);
+            }
+            return;
+        }
         other => {
-            // On-air and fader-start from a mixer, or a CDJ-3000's absolute
-            // position. Nothing here models them yet, and saying so at trace
-            // level beats a warning per packet.
+            // A CDJ-3000's absolute position (literature only), every 30 ms:
+            // kept for `Monitor::position`, and not an event — at that rate
+            // it would bury every other one.
+            if let Some(position) = AbsolutePosition::from_packet(&other) {
+                if Some(position.device) != ours {
+                    let now = Instant::now();
+                    with_table_mut(players, |table| table.observe_position(&position, now));
+                }
+                return;
+            }
+            // Fader start from a mixer, and anything else. Nothing here
+            // models them, and saying so at trace level beats a warning per
+            // packet.
             trace!(kind = ?other.kind(), "unmodelled datagram on 50001");
             return;
         }
@@ -1090,8 +1288,24 @@ fn observe_status_datagram(
     datagram: &[u8],
     ours: DeviceNumber,
 ) {
-    let Ok(status::Packet::CdjStatus(packet)) = status::decode(datagram) else {
-        return;
+    let packet = match status::decode(datagram) {
+        Ok(status::Packet::CdjStatus(packet)) => packet,
+        // A mixer's status (literature only): mastership, when it holds it.
+        Ok(other) => {
+            if let Some(mixer) = MixerStatus::from_packet(&other)
+                && mixer.device != ours
+            {
+                let now = Instant::now();
+                if let Some(event) =
+                    with_table_mut(players, |table| table.observe_mixer_status(&mixer, now))
+                {
+                    debug!(?event, "mixer status moved the master");
+                    let _ = events.send(event);
+                }
+            }
+            return;
+        }
+        Err(_) => return,
     };
     // Our own status, echoed back by a switch or reflected by a peer, would
     // show up as a player claiming our number.
@@ -1800,5 +2014,237 @@ mod tests {
         assert_eq!(format!("{}", PlayState(0x7f)), "0x7f");
         assert!(!PlayState::PAUSED.is_playing());
         assert!(PlayState::LOOPING.is_playing());
+    }
+
+    // -- literature-only packets: mixers and the CDJ-3000 -----------------
+    //
+    // Built from Deep Symmetry's documented layouts, since no DJM and no
+    // CDJ-3000 is in the corpus.
+
+    /// The shared 50001/50002 header: magic, kind, name, `0x01`, subtype,
+    /// sender and the body length, in a buffer of `len` bytes.
+    fn literature_packet(kind: u8, name: &str, sender: u8, len: usize) -> Vec<u8> {
+        let mut raw = vec![0u8; len];
+        raw[..10].copy_from_slice(b"Qspt1WmJOL");
+        raw[0x0a] = kind;
+        raw[0x0b..0x0b + name.len()].copy_from_slice(name.as_bytes());
+        raw[0x1f] = 0x01;
+        raw[0x21] = sender;
+        let body = u16::try_from(len - 0x24).expect("a short packet");
+        raw[0x22..0x24].copy_from_slice(&body.to_be_bytes());
+        raw
+    }
+
+    /// A DJM's channels-on-air packet, four-channel form.
+    fn channels_on_air(on: [bool; 4]) -> ChannelsOnAir {
+        let mut raw = literature_packet(0x03, "DJM-2000nexus", 0x21, 0x2d);
+        for (index, flag) in on.iter().enumerate() {
+            raw[0x24 + index] = u8::from(*flag);
+        }
+        ChannelsOnAir::parse(&raw).expect("an on-air packet")
+    }
+
+    /// A DJM's status: master or not, and the handoff byte.
+    fn mixer_status(master: bool, handoff: u8) -> MixerStatus {
+        let mut raw = literature_packet(0x29, "DJM-2000nexus", 0x21, 0x38);
+        raw[0x24] = 0x21;
+        raw[0x27] = if master { 0xf0 } else { 0xd0 };
+        raw[0x28..0x2c].copy_from_slice(&Pitch::UNITY.0.to_be_bytes());
+        raw[0x36] = handoff;
+        MixerStatus::parse(&raw).expect("a mixer status")
+    }
+
+    /// A CDJ-3000's absolute position: playhead in ms, 245 s track.
+    fn absolute_position(number: u8, playhead_ms: u32) -> AbsolutePosition {
+        let mut raw = literature_packet(0x0b, "CDJ-3000", number, 0x3c);
+        raw[0x1f] = 0x02;
+        raw[0x24..0x28].copy_from_slice(&245u32.to_be_bytes());
+        raw[0x28..0x2c].copy_from_slice(&playhead_ms.to_be_bytes());
+        raw[0x38..0x3c].copy_from_slice(&1280u32.to_be_bytes());
+        AbsolutePosition::parse(&raw).expect("a position packet")
+    }
+
+    fn on_air_status(number: u8, on_air: bool) -> CdjStatus {
+        let mut raw = status_from(number, PlayState::PLAYING.0, false, 182).into_bytes();
+        if on_air {
+            raw[0x89] |= StatusFlags::ON_AIR;
+        } else {
+            raw[0x89] &= !StatusFlags::ON_AIR;
+        }
+        CdjStatus::parse(&raw).expect("a status packet")
+    }
+
+    #[test]
+    fn a_decks_on_air_flag_is_reported_and_its_change_is_an_event() {
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        assert_eq!(table.on_air(device(2), now), None, "nothing heard yet");
+        table.observe_status(&on_air_status(2, false), now);
+        assert_eq!(table.on_air(device(2), now), Some(false));
+        assert!(
+            table
+                .observe_status(&on_air_status(2, false), now)
+                .is_empty(),
+            "unchanged"
+        );
+        let events = table.observe_status(&on_air_status(2, true), now);
+        assert!(
+            matches!(events.as_slice(), [MonitorEvent::Status(state)] if state.device == device(2)),
+            "only the flag changed, and that is an event: {events:?}"
+        );
+        assert_eq!(table.on_air(device(2), now), Some(true));
+        let stale = now + STATUS_STALE_AFTER + Duration::from_millis(1);
+        assert_eq!(table.on_air(device(2), stale), None, "goes with its status");
+    }
+
+    #[test]
+    fn a_mixers_on_air_packet_wins_and_reports_the_players_it_changed() {
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        table.observe_status(&on_air_status(1, false), now);
+        table.observe_status(&on_air_status(2, false), now);
+        let events = table.observe_on_air(&channels_on_air([true, false, false, false]), now);
+        let changed: Vec<_> = events.iter().filter_map(MonitorEvent::device).collect();
+        assert_eq!(changed, vec![device(1)], "only player 1 changed");
+        assert_eq!(table.on_air(device(1), now), Some(true), "the mixer's word");
+        assert_eq!(table.on_air(device(2), now), Some(false));
+        assert_eq!(
+            table.on_air(device(3), now),
+            Some(false),
+            "channel 3 is described even with no deck heard on it"
+        );
+        assert_eq!(table.on_air(device(5), now), None, "a four-channel mixer");
+        assert!(
+            table.players.contains_key(&device(0x21)),
+            "the mixer is heard from"
+        );
+        let later = now + STATUS_STALE_AFTER + Duration::from_millis(1);
+        table.observe_status(&on_air_status(1, false), later);
+        assert_eq!(
+            table.on_air(device(1), later),
+            Some(false),
+            "a stale mixer packet gives way to the deck's own flag"
+        );
+    }
+
+    #[test]
+    fn a_mixer_holding_master_stays_master_while_it_beats() {
+        let mut table = PlayerTable::default();
+        let start = Instant::now();
+        let mixer = device(0x21);
+        table.observe_beat(&beat_at(0x21, 1), start);
+        table.observe_status(&status_from(2, PlayState::PLAYING.0, true, 182), start);
+        table.observe_status(&yielding_status(2, 0x21), start);
+        assert_eq!(table.master_number(), Some(mixer), "handed to the DJM");
+        table.observe_status(&status_from(2, PlayState::PLAYING.0, false, 182), start);
+        assert_eq!(table.master_number(), Some(mixer));
+
+        // Seven seconds on, with only the mixer's beats to go by.
+        let mut now = start;
+        for _ in 0..14 {
+            now += Duration::from_millis(500);
+            table.observe_beat(&beat_at(0x21, 1), now);
+            assert!(
+                table
+                    .reap(now)
+                    .iter()
+                    .all(|event| !matches!(event, MonitorEvent::TempoMaster(_))),
+                "never lost while it beats"
+            );
+        }
+        assert_eq!(table.fresh_master(now), Some(mixer));
+
+        let silent = now + STATUS_STALE_AFTER + Duration::from_millis(1);
+        assert!(
+            table
+                .reap(silent)
+                .contains(&MonitorEvent::TempoMaster(None)),
+            "a silent mixer loses it like anyone else"
+        );
+    }
+
+    #[test]
+    fn a_decks_beats_do_not_refresh_its_master_claim() {
+        // Only a mixer's: a deck refreshes its claim with status, and a deck
+        // whose status has stopped arriving is not known to be master.
+        let mut table = PlayerTable::default();
+        let start = Instant::now();
+        table.observe_status(&status_from(2, PlayState::PLAYING.0, true, 182), start);
+        let later = start + STATUS_STALE_AFTER + Duration::from_millis(1);
+        table.observe_beat(&beat_at(2, 1), later);
+        assert_eq!(table.fresh_master(later), None);
+    }
+
+    #[test]
+    fn a_mixer_status_names_a_master_no_deck_mentioned() {
+        // The mixer was master before we started: no deck will ever hand it
+        // over in front of us, so its own status is the only way to know.
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        let event = table.observe_mixer_status(&mixer_status(true, 0xff), now);
+        assert_eq!(event, Some(MonitorEvent::TempoMaster(Some(device(0x21)))));
+        assert_eq!(table.fresh_master(now), Some(device(0x21)));
+        assert!(
+            table
+                .observe_mixer_status(&mixer_status(true, 0xff), now)
+                .is_none(),
+            "repeated: no event"
+        );
+
+        table.observe_status(&status_from(3, PlayState::PLAYING.0, false, 7), now);
+        let event = table.observe_mixer_status(&mixer_status(true, 3), now);
+        assert_eq!(
+            event,
+            Some(MonitorEvent::TempoMaster(Some(device(3)))),
+            "handing over to a deck it has heard"
+        );
+        let event = table.observe_mixer_status(&mixer_status(false, 0xff), now);
+        assert_eq!(event, None, "the mixer letting go does not unseat deck 3");
+    }
+
+    #[test]
+    fn a_cdj_3000_position_is_reported_until_it_goes_stale() {
+        let mut table = PlayerTable::default();
+        let now = Instant::now();
+        assert_eq!(table.position(device(3), now), None);
+        table.observe_position(&absolute_position(3, 61_234), now);
+        let (position, age) = table.position(device(3), now).expect("a position");
+        assert_eq!(position.playhead, Duration::from_millis(61_234));
+        assert_eq!(position.track_length, Duration::from_secs(245));
+        assert_eq!(age, Duration::ZERO);
+        assert!(
+            table.players.contains_key(&device(3)),
+            "the deck is heard from"
+        );
+        let stale = now + POSITION_STALE_AFTER + Duration::from_millis(1);
+        assert_eq!(table.position(device(3), stale), None);
+    }
+
+    #[test]
+    fn literature_packets_arrive_through_the_datagram_paths() {
+        let players = Arc::new(Mutex::new(PlayerTable::default()));
+        let (events, mut heard) = broadcast::channel(16);
+        let ours = device(4);
+
+        let mut position = literature_packet(0x0b, "CDJ-3000", 3, 0x3c);
+        position[0x28..0x2c].copy_from_slice(&5_000u32.to_be_bytes());
+        observe_beat_datagram(&players, &events, &position, Some(ours));
+        let now = Instant::now();
+        let seen = with_table_mut(&players, |table| table.position(device(3), now));
+        assert_eq!(
+            seen.map(|(position, _)| position.playhead),
+            Some(Duration::from_secs(5))
+        );
+        assert!(heard.try_recv().is_err(), "a position is not an event");
+
+        let mut mixer = literature_packet(0x29, "DJM-2000nexus", 0x21, 0x38);
+        mixer[0x27] = 0xf0;
+        mixer[0x36] = 0xff;
+        observe_status_datagram(&players, &events, &mixer, ours);
+        assert_eq!(
+            heard.try_recv().ok(),
+            Some(MonitorEvent::TempoMaster(Some(device(0x21)))),
+            "a mixer status is decoded on the status path"
+        );
     }
 }

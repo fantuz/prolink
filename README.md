@@ -184,7 +184,7 @@ cannot collide with hardware.
 
 ```sh
 prolink osc --target 127.0.0.1:9000              # beats and tempo master, passively
-prolink osc --target 192.168.1.50:7000 --announce # ...plus play state and sync per player
+prolink osc --target 192.168.1.50:7000 --announce # ...plus play state, sync and on-air per player
 ```
 
 Every beat, tempo change, master handover and stop becomes an OSC 1.0

@@ -732,6 +732,19 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Whether a player is on air: `1`, `0`, or `-1` when nothing says. See
+    /// [`Monitor::on_air`].
+    #[must_use]
+    pub fn player_on_air(&self, device: u8) -> i8 {
+        let on_air = prolink::DeviceNumber::new(device)
+            .and_then(|device| self.with_live(|live| live.monitor.on_air(device)).flatten());
+        match on_air {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    }
+
     /// Tell the network what this host is playing.
     ///
     /// Call it from the same timer that drains events — several times a second
@@ -1885,12 +1898,6 @@ fn pitch_from_percent(percent: f64) -> Pitch {
 /// asks within half a second of hearing it.
 const MEDIA_CHECK: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// How long an unanswered media query waits before it is asked again.
-///
-/// What a real deck does: unanswered, it asked again every 5.03 s (S10, 22
-/// times), and once answered never again (S10b, at the fourth).
-const MEDIA_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// Ask the players what they have in their slots, the way a deck asks.
 ///
 /// **Nothing arrives unasked.** A player publishes its volume name and its
@@ -1899,15 +1906,17 @@ const MEDIA_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// what happened before anything here asked: everything else worked against
 /// real hardware, and the CDJ's own stick never appeared in our source list.
 ///
-/// So each slot a peer's status shows loaded is asked about, again every
-/// [`MEDIA_RETRY`] while unanswered, and never once answered. A swap passes
-/// through an empty slot, which forgets the answer, so the next medium is
-/// asked about too. This used to ask about both slots of every peer every 5 s,
-/// answered or not and loaded or not, where a deck asks once (Sam's problem
-/// 02).
+/// The policy is the library's, [`prolink::MediaQueryPolicy`] through
+/// [`VirtualCdj::ask_due_media`]: each slot a player's status shows loaded is
+/// asked about, again every [`prolink::MEDIA_RETRY`] while unanswered, and
+/// never once answered; mixers are not asked. This loop only supplies the
+/// timer and starts afresh for a rebuilt session. It used to keep its own copy
+/// of that policy, and before that asked about both slots of every peer every
+/// 5 s, answered or not and loaded or not, where a deck asks once (Sam's
+/// problem 02).
 fn spawn_media_asker(runtime: &Runtime, live: Arc<RwLock<Option<Live>>>) {
     runtime.spawn(async move {
-        let mut asker = MediaAsker::default();
+        let mut policy = prolink::MediaQueryPolicy::new();
         let mut asking_for = Weak::new();
         let mut check = tokio::time::interval(MEDIA_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1918,29 +1927,14 @@ fn spawn_media_asker(runtime: &Runtime, live: Arc<RwLock<Option<Live>>>) {
             };
             // A rebuilt session is a new table, with nothing asked yet.
             if is_new_table(&mut asking_for, &player) {
-                asker = MediaAsker::default();
+                policy = prolink::MediaQueryPolicy::new();
             }
-            let cdj = player.cdj();
-            let ours = cdj.number();
-            let online: std::collections::BTreeMap<u8, Ipv4Addr> = player
-                .discovery()
-                .online()
-                .iter()
-                .map(|device| (device.number.get(), device.ip))
-                .collect();
-            let slots: Vec<prolink::PeerSlot> = cdj
-                .peer_media()
-                .all()
-                .into_iter()
-                .filter(|slot| slot.device != ours && online.contains_key(&slot.device.get()))
-                .collect();
-            for (device, slot) in asker.due(&slots, std::time::Instant::now()) {
-                let Some(&address) = online.get(&device.get()) else {
-                    continue;
-                };
-                if let Err(error) = cdj.ask_media(address, device, slot).await {
-                    tracing::debug!(%error, %device, %slot, "could not ask about a slot");
-                }
+            if let Err(error) = player
+                .cdj()
+                .ask_due_media(player.discovery(), &mut policy)
+                .await
+            {
+                tracing::debug!(%error, "could not ask the players about their slots");
             }
         }
     });
@@ -1959,48 +1953,6 @@ fn is_new_table<T>(asking_for: &mut Weak<T>, player: &Arc<T>) -> bool {
     }
     *asking_for = Arc::downgrade(player);
     true
-}
-
-/// Which peer slots are due a media query, as a deck decides it.
-#[derive(Debug, Default)]
-struct MediaAsker {
-    /// When each `(device, slot)` was last asked about, while unanswered.
-    asked: std::collections::BTreeMap<(u8, prolink_proto::Slot), std::time::Instant>,
-}
-
-impl MediaAsker {
-    /// The slots to ask about now, and note them as asked.
-    ///
-    /// A slot is due when its status shows a medium and no answer has come,
-    /// and it has not been asked about in the last [`MEDIA_RETRY`]. A slot
-    /// without a medium is forgotten, so that the next one in it is asked
-    /// about at once.
-    fn due(
-        &mut self,
-        slots: &[prolink::PeerSlot],
-        now: std::time::Instant,
-    ) -> Vec<(prolink::DeviceNumber, prolink_proto::Slot)> {
-        let mut due = Vec::new();
-        for slot in slots {
-            let key = (slot.device.get(), slot.slot);
-            if !slot.has_media() {
-                self.asked.remove(&key);
-                continue;
-            }
-            if slot.description.is_some() {
-                continue;
-            }
-            let recently = self
-                .asked
-                .get(&key)
-                .is_some_and(|&asked| now.saturating_duration_since(asked) < MEDIA_RETRY);
-            if !recently {
-                self.asked.insert(key, now);
-                due.push((slot.device, slot.slot));
-            }
-        }
-        due
-    }
 }
 
 /// How often the local sticks are re-scanned.
@@ -2800,13 +2752,11 @@ mod take_tests {
 
 #[cfg(test)]
 mod media_asker_tests {
-    use std::time::{Duration, Instant};
-
     use prolink::{DeviceNumber, MediaDescription, PeerSlot};
     use prolink_proto::Slot;
     use prolink_proto::status::MediaState;
 
-    use super::{MediaAsker, is_new_table, media_changes};
+    use super::{is_new_table, media_changes};
 
     fn usb(state: MediaState, answered: bool) -> PeerSlot {
         PeerSlot {
@@ -2823,68 +2773,6 @@ mod media_asker_tests {
                 plain: false,
             }),
         }
-    }
-
-    fn asked(asker: &mut MediaAsker, slot: &PeerSlot, at: Instant) -> bool {
-        !asker.due(std::slice::from_ref(slot), at).is_empty()
-    }
-
-    /// S10b's deck asked at 4.29, 9.32 and 14.35 s, was answered after its
-    /// fourth (20.44), and never asked again; S10's, never answered, asked
-    /// every 5.03 s to the end.
-    #[test]
-    fn a_loaded_slot_is_asked_about_every_5_s_until_answered_then_never() {
-        let start = Instant::now();
-        let s = |secs: u64| start + Duration::from_secs(secs);
-        let mut asker = MediaAsker::default();
-        let loaded = usb(MediaState::LOADED, false);
-        assert!(
-            asked(&mut asker, &loaded, s(0)),
-            "asked as soon as it shows loaded"
-        );
-        assert!(!asked(&mut asker, &loaded, s(1)));
-        assert!(!asked(&mut asker, &loaded, s(4)));
-        assert!(asked(&mut asker, &loaded, s(5)), "unanswered: again at 5 s");
-        assert!(
-            asked(&mut asker, &loaded, s(10)),
-            "and its third try at 10 s"
-        );
-        let answered = usb(MediaState::LOADED, true);
-        assert!(
-            !asked(&mut asker, &answered, s(15)),
-            "answered: never again"
-        );
-        assert!(!asked(&mut asker, &answered, s(60)));
-    }
-
-    #[test]
-    fn an_empty_slot_is_never_asked_about() {
-        let mut asker = MediaAsker::default();
-        let empty = usb(MediaState::EMPTY, false);
-        let now = Instant::now();
-        assert!(!asked(&mut asker, &empty, now));
-        assert!(!asked(&mut asker, &empty, now + Duration::from_secs(30)));
-        let ejecting = usb(MediaState::UNMOUNTING, false);
-        assert!(!asked(&mut asker, &ejecting, now));
-    }
-
-    #[test]
-    fn a_swapped_medium_is_asked_about_afresh() {
-        let start = Instant::now();
-        let mut asker = MediaAsker::default();
-        assert!(asked(&mut asker, &usb(MediaState::LOADED, false), start));
-        // Answered, then pulled: an eject walks through empty, and an empty
-        // slot has no description (`PeerMedia` drops it).
-        assert!(!asked(&mut asker, &usb(MediaState::LOADED, true), start));
-        assert!(!asked(&mut asker, &usb(MediaState::EMPTY, false), start));
-        assert!(
-            asked(
-                &mut asker,
-                &usb(MediaState::LOADED, false),
-                start + Duration::from_secs(1)
-            ),
-            "the next stick is asked about at once, not 5 s after the last"
-        );
     }
 
     #[test]

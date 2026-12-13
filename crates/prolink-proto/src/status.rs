@@ -91,7 +91,8 @@ impl StatusKind {
     pub const MEDIA_RESPONSE: Self = Self(0x06);
     /// A player publishing what it is doing, every ~200 ms.
     pub const CDJ_STATUS: Self = Self(0x0a);
-    /// A mixer publishing the same.
+    /// A mixer publishing the same. *Literature only; never observed.* Read
+    /// with [`MixerStatus`].
     pub const MIXER_STATUS: Self = Self(0x29);
     /// "Give me the settings on your slot N."
     pub const SETTINGS_QUERY: Self = Self(0x35);
@@ -167,7 +168,7 @@ pub enum Packet {
     /// The settings from a medium, inline.
     SettingsResponse(SettingsResponse),
     /// A well-formed datagram of a kind this crate does not model, including
-    /// mixer status.
+    /// mixer status, which [`MixerStatus::from_packet`] reads (literature only).
     Other {
         /// The kind byte at `0x0a`.
         kind: StatusKind,
@@ -1119,6 +1120,120 @@ impl CdjStatusBuilder {
         put_u32(&mut raw, CdjStatus::OFF_PACKET_COUNTER, self.packet_counter);
         self.write_transport(&mut raw);
         CdjStatus { raw }
+    }
+}
+
+// -- mixer status (0x29) --------------------------------------------------
+
+/// A mixer's periodic status, the counterpart of [`CdjStatus`].
+///
+/// **Literature only: never observed.** No DJM took part in any capture in
+/// this project's corpus, so this layout is Deep Symmetry's ("Mixer Status
+/// Packets" in the DJ Link analysis,
+/// <https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html#mixer-status-packets>)
+/// and is untested against hardware. Decode-only, and deliberately **not** a
+/// [`Packet`] variant: [`decode`] still returns kind `0x29` as
+/// [`Packet::Other`], and [`Self::from_packet`] reads it from there.
+///
+/// ```text
+/// 0x20       subtype 0x00 (rekordbox sends 0x01, with a whole-packet length)
+/// 0x21       sender device number, 0x21 on a lone DJM-2000nexus
+/// 0x24       device number again
+/// 0x27       flags, as the CDJ's 0x89: only 0xf0 (master) and 0xd0 seen
+/// 0x28-0x2b  pitch, always +0%
+/// 0x2e-0x2f  BPM x 100, only for a rekordbox-analysed source
+/// 0x36       master handoff: 0x00 no master, 0xff a master, else the successor
+/// 0x37       beat in bar, not synchronised with the master
+/// ```
+///
+/// What it is useful for here is **mastership**: the mixer can hold tempo
+/// master, and this packet is where it says so, as a CDJ does at `0x9e`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct MixerStatus {
+    /// `0x0b`–`0x1e`, the mixer's name.
+    pub name: DeviceName,
+    /// Byte `0x21`. A packet from device 0 is refused.
+    pub device: DeviceNumber,
+    /// Byte `0x27`. The literature reports a mixer always playing and synced,
+    /// and never on air.
+    pub flags: StatusFlags,
+    /// `0x28`–`0x2b`. Always `+0%` in the literature.
+    pub pitch: Pitch,
+    /// `0x2e`–`0x2f`, tempo in hundredths of a BPM. `None` for `0xffff`.
+    pub bpm_centi: Option<u16>,
+    /// Byte `0x36`, raw. See [`Self::yielding_to`].
+    pub master_handoff: u8,
+    /// Byte `0x37`. Not synchronised with the master, so of little use.
+    pub beat_in_bar: Option<BeatInBar>,
+}
+
+impl MixerStatus {
+    /// Bytes on the wire, per the literature: `0x14` bytes after the length.
+    pub const LEN: usize = 0x38;
+
+    const OFF_FLAGS: usize = 0x27;
+    const OFF_PITCH: usize = 0x28;
+    const OFF_BPM: usize = 0x2e;
+    const OFF_MASTER_HANDOFF: usize = 0x36;
+    const OFF_BEAT_IN_BAR: usize = 0x37;
+    /// Byte `0x36` before any device has taken master.
+    const HANDOFF_NO_MASTER: u8 = 0x00;
+    /// Byte `0x36` once a master exists and no handoff is under way.
+    const HANDOFF_NONE: u8 = 0xff;
+
+    /// Parse a mixer status packet, or fail if it is not one.
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        check(data, StatusKind::MIXER_STATUS, Self::LEN)?;
+        let device = DeviceNumber::new(byte_at(data, OFF_SENDER).unwrap_or(0))
+            .ok_or_else(|| Error::malformed(OFF_SENDER, "mixer status from device 0"))?;
+        let mut name = [0u8; DeviceName::LEN];
+        if let Some(bytes) = data.get(OFF_NAME..OFF_NAME + DeviceName::LEN) {
+            name.copy_from_slice(bytes);
+        }
+        Ok(Self {
+            name: DeviceName(name),
+            device,
+            flags: StatusFlags(byte_at(data, Self::OFF_FLAGS).unwrap_or(0)),
+            pitch: Pitch(be_u32_at(data, Self::OFF_PITCH).unwrap_or(Pitch::UNITY.0)),
+            bpm_centi: be_u16_at(data, Self::OFF_BPM).filter(|&raw| raw != NO_TEMPO),
+            master_handoff: byte_at(data, Self::OFF_MASTER_HANDOFF).unwrap_or(0),
+            beat_in_bar: BeatInBar::new(byte_at(data, Self::OFF_BEAT_IN_BAR).unwrap_or(0)),
+        })
+    }
+
+    /// The mixer status inside a decoded datagram, if that is what it is.
+    ///
+    /// [`decode`] leaves kind `0x29` as [`Packet::Other`] — adding a variant
+    /// would break every exhaustive match on [`Packet`] — so this is how a
+    /// caller that already decoded reads it.
+    pub fn from_packet(packet: &Packet) -> Option<Self> {
+        match packet {
+            Packet::Other { kind, raw } if *kind == StatusKind::MIXER_STATUS => {
+                Self::parse(raw).ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the mixer holds tempo master: bit `0x20` of byte `0x27`.
+    pub fn is_tempo_master(&self) -> bool {
+        self.flags.is_tempo_master()
+    }
+
+    /// The device the mixer is handing master to, mid-handoff.
+    ///
+    /// `None` for `0x00` (nobody is master yet) and `0xff` (no handoff).
+    pub fn yielding_to(&self) -> Option<DeviceNumber> {
+        match self.master_handoff {
+            Self::HANDOFF_NO_MASTER | Self::HANDOFF_NONE => None,
+            successor => DeviceNumber::new(successor),
+        }
+    }
+
+    /// The tempo the mixer reports, in BPM, with its pitch applied.
+    pub fn effective_bpm(&self) -> Option<f64> {
+        Some(f64::from(self.bpm_centi?) / 100.0 * self.pitch.multiplier())
     }
 }
 
@@ -2134,5 +2249,83 @@ mod tests {
         .encode();
         assert!(matches!(decode(&keep_alive), Ok(Packet::Other { .. })));
         assert!(MediaResponse::parse(&keep_alive).is_err());
+    }
+
+    /// A mixer status packet built from the documented layout (Deep Symmetry,
+    /// "Mixer Status Packets"): a DJM-2000nexus as device `0x21`, holding
+    /// master (`0xf0`), at 128.00 BPM. No DJM is in the corpus.
+    fn mixer_status_fixture() -> Vec<u8> {
+        let mut raw = vec![0u8; MixerStatus::LEN];
+        write_header(
+            &mut raw,
+            StatusKind::MIXER_STATUS,
+            DeviceName::new("DJM-2000nexus"),
+            0x21,
+        );
+        raw[0x24] = 0x21;
+        raw[0x27] = 0xf0;
+        raw[0x28..0x2c].copy_from_slice(&Pitch::UNITY.0.to_be_bytes());
+        raw[0x2c] = 0x80;
+        raw[0x2e..0x30].copy_from_slice(&12_800u16.to_be_bytes());
+        raw[0x30..0x36].copy_from_slice(&[0x00, 0x10, 0x00, 0x00, 0x00, 0x09]);
+        raw[0x36] = 0xff;
+        raw[0x37] = 2;
+        raw
+    }
+
+    #[test]
+    fn a_mixer_status_decodes_from_the_documented_layout() {
+        let raw = mixer_status_fixture();
+        assert_eq!(
+            u16::from_be_bytes([raw[OFF_BODY_LEN], raw[OFF_BODY_LEN + 1]]),
+            0x14,
+            "the literature's 0x14 bytes after the length"
+        );
+        let decoded = decode(&raw).unwrap();
+        assert!(
+            matches!(decoded, Packet::Other { kind, .. } if kind == StatusKind::MIXER_STATUS),
+            "decode leaves it as Other, so no exhaustive match breaks"
+        );
+        let mixer = MixerStatus::from_packet(&decoded).expect("a mixer status");
+        assert_eq!(mixer, MixerStatus::parse(&raw).unwrap());
+        assert_eq!(mixer.device.get(), 0x21);
+        assert!(mixer.is_tempo_master());
+        assert!(mixer.flags.is_synced() && mixer.flags.is_playing());
+        assert!(!mixer.flags.is_on_air(), "a mixer is never on air");
+        assert_eq!(mixer.yielding_to(), None, "0xff: a master, no handoff");
+        assert!((mixer.effective_bpm().unwrap() - 128.0).abs() < 1e-9);
+        assert_eq!(mixer.beat_in_bar.map(BeatInBar::get), Some(2));
+    }
+
+    #[test]
+    fn a_mixer_handing_over_names_its_successor() {
+        let mut raw = mixer_status_fixture();
+        raw[0x36] = 0x02;
+        assert_eq!(
+            MixerStatus::parse(&raw)
+                .unwrap()
+                .yielding_to()
+                .map(DeviceNumber::get),
+            Some(2)
+        );
+        raw[0x36] = 0x00;
+        raw[0x27] = 0xd0;
+        let idle = MixerStatus::parse(&raw).unwrap();
+        assert_eq!(idle.yielding_to(), None, "0x00: nobody is master yet");
+        assert!(!idle.is_tempo_master());
+        raw[0x2e..0x30].fill(0xff);
+        assert_eq!(MixerStatus::parse(&raw).unwrap().effective_bpm(), None);
+    }
+
+    #[test]
+    fn a_short_or_anonymous_mixer_status_is_refused() {
+        let raw = mixer_status_fixture();
+        assert!(MixerStatus::parse(&raw[..MixerStatus::LEN - 1]).is_err());
+        let mut anonymous = raw.clone();
+        anonymous[OFF_SENDER] = 0;
+        assert!(MixerStatus::parse(&anonymous).is_err());
+        let mut cdj = raw;
+        cdj[MAGIC.len()] = StatusKind::CDJ_STATUS.0;
+        assert!(MixerStatus::parse(&cdj).is_err());
     }
 }

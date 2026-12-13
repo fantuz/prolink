@@ -12,8 +12,10 @@ prolink osc --interface eth0 --target 192.168.1.50:7000 --announce
 
 Without `--announce` Prolink listens passively and sends only the beat,
 master-beat, tempo-master, stopped and gone messages. Players only unicast
-their full status to a device that joins LINK, so the `status` address
-needs `--announce`, which claims a free player number like `watch` does.
+their full status to a device that joins LINK, so the `status` and `onair`
+addresses need `--announce`, which claims a free player number like `watch`
+does (a DJM's on-air packet is broadcast, so a change it reports is forwarded
+without `--announce` too, with the status fields unknown).
 Messages are sent as events arrive, with no polling. Each message is
 self-contained, so a receiver can bind any address without keeping state.
 
@@ -27,6 +29,7 @@ commands listed in [WINDOWS-LINK-EXPERIMENT.md](WINDOWS-LINK-EXPERIMENT.md).
 | `/prolink/player/<n>/beat` | `if` | beat in bar (1–4, 0 unknown), BPM | every beat packet |
 | `/prolink/master/beat` | `ifi` | beat in bar, BPM, player number | the beat came from the tempo master |
 | `/prolink/player/<n>/status` | `fsii` | BPM, play state, master, sync | a status packet (needs `--announce`) |
+| `/prolink/player/<n>/onair` | `i` | on air: `1`, `0`, or `-1` not known | right after each `status` message |
 | `/prolink/master` | `i` | player number (0 = none) | the tempo master changed |
 | `/prolink/player/<n>/stopped` | (none) | | beats from that player stopped |
 | `/prolink/player/<n>/gone` | (none) | | the device left LINK |
@@ -38,6 +41,14 @@ address never change. The master and sync flags are `1` (yes), `0` (no) or
 
 BPM is the **effective** tempo: track BPM adjusted by the pitch fader, as
 the deck shows it.
+
+**On air** says whether the player's channel is audible in the mix. It comes
+from a DJM's channels-on-air packet when one is on the network, otherwise
+from the deck's own on-air flag, which a CDJ sets only because a mixer told it
+so. Both are decoded from Deep Symmetry's protocol analysis alone, since no
+DJM appears in Prolink's captures, so treat the value as untested against
+hardware. Without a mixer that sends it, a deck reports `0`. The message also
+goes out when only the on-air state changed.
 
 ## Recipes
 

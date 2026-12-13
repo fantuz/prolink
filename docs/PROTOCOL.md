@@ -37,7 +37,7 @@ sending a plausible zero — has broken playback twice (F33, F35).
 | Port | Transport | Purpose |
 |---|---|---|
 | 50000 | UDP, broadcast | Discovery, device-number claiming, keep-alive |
-| 50001 | UDP | Beat / sync (not implemented here) |
+| 50001 | UDP | Beats and the tempo-master handoff; a mixer's on-air, a CDJ-3000's position (§3.6) |
 | 50002 | UDP, **unicast** | Status, media query, device settings |
 | 12523 | TCP | "Which port is your dbserver on?" |
 | 1051 | TCP | dbserver — the metadata protocol LINK drives |
@@ -193,6 +193,33 @@ that deck re-claim for ever. This library announces as MANUAL and never sends
 say `0x01` for good. The role, and whatever a deck does with it, stays with a
 real deck.
 
+### 2.6 Number assignment `0x01` / `0x03` *(literature, and emulated)*
+
+On a DJM's **channel-specific** LINK port the mixer, not the player, picks the
+number ([Startup in a Channel-Specific Port](https://djl-analysis.deepsymmetry.org/djl-analysis/startup.html#assignment-intention-packet)).
+No DJM took part in any capture here, so this is the literature's account:
+
+```
+mixer → player  0x01  47B unicast  0x24 mixer IP, 0x28 mixer MAC, 0x2e 01   (interrupts stage 1)
+player → mixer  0x02  50B unicast  byte 0x0b 01, proposed number 0
+mixer → player  0x03  39B unicast  byte 0x0b 01, 0x24 the number, 0x25 N, 0x26 00
+player          0x04  one stage-3 claim, broadcast, then keep-alives
+mixer → player  0x05  38B unicast  0x24 the mixer's own number (0x21)
+```
+
+The emulated CDJ-2000nexus sends type `0x03` too, in the same 39-byte layout
+with byte `0x0b` `00` and body `01 01 01`: 2 ms after a joiner's stage-2
+claim proposed 1, the number it holds, and the joiner then proposed 2
+(`emu-captures/E10`–`E20`; §2.5's "every `0x03`"). There the number is the
+sender's own.
+
+`prolink-proto` reads both kinds out of `Body::Unknown`
+(`Packet::mixer_assign_intent`, `Packet::mixer_assign`). The device table logs
+them and adds a `0x03`'s number to `numbers_seen`, so a claim steers around
+it, but nothing honours an assignment: a virtual CDJ on a channel port keeps
+its own claim until a DJM capture shows the real exchange
+([#42](https://github.com/fantuz/prolink/issues/42)).
+
 ---
 
 ## 3. Status, media and settings — UDP 50002
@@ -330,9 +357,22 @@ one (S26: 2.9 s), and not repeated once answered: all eight answered
 deck-to-deck queries in the corpus (S13, S15a, S15b, S16a, S25, S26, S4b twice).
 Never one for an empty slot. **Unanswered, it asks again every 5.03 s:** S10,
 22 times while nothing answered; S10b at 4.29, 9.32 and 14.35 s, answered at
-the fourth (20.44) and never asked again. This library asks the same way, on a
-slot turning loaded, every 5 s while unanswered (F37 is the "once"). It used to
-ask about both slots of every peer every 5 s, answered or not, loaded or not.
+the fourth (20.44) and never asked again.
+
+**How this library asks.** The same way, in `prolink` itself:
+`MediaQueryPolicy` makes a slot due when a player's status shows it loaded, no
+answer has described it and it was not asked about in the last 5 s
+(`MEDIA_RETRY`); an answered slot is never asked about again, and a slot that
+goes empty is forgotten, so the next medium is asked about at once (F37 is the
+"once"). `VirtualCdj::ask_due_media` applies it to online players only — not
+mixers, not itself — reading slot states from the status packets it already
+tracks, and is meant to be called from a timer: the C++ binding calls it twice
+a second, and `VirtualCdj::survey_loaded_media` (what `prolink media` uses) is
+its one-shot form. `VirtualCdj::survey_media` is kept with its old behaviour
+for existing callers — both slots of every online device, mixers and
+rekordbox included, loaded or not — and is superseded. Up to 0.7.0 the C++
+binding kept its own copy of the policy, and before that asked about both
+slots of every peer every 5 s, answered or not, loaded or not.
 
 Answer with the true counts: a deck told there are no tracks has no reason to
 offer the medium. **Except a stick with no rekordbox library**, which a CDJ
@@ -362,7 +402,9 @@ captured (F48) — without that tap the handoff is invisible.
 Only three bits of `0x89` ever move: across 46,012 captured status packets
 exactly eight values appear, so `0x80` and `0x04` are always set and `0x08`,
 `0x02`, `0x01` never are (F50). On-air is never set because no DJM took part in
-any capture — a CDJ believes it is on air only because a mixer said so.
+any capture — a CDJ believes it is on air only because a mixer said so. The
+monitor reports it anyway (`Monitor::on_air`), behind a mixer's own on-air
+packet when there is one (§3.6).
 
 **A synced follower does not hold its own tempo.** When `0x10` lights, the deck
 slews `0x8c` continuously so that `bpm × pitch` equals the master's `bpm ×
@@ -412,6 +454,64 @@ wanted, and never learns a request was made.
 ```
 
 The bytes come from `PIONEER/MYSETTING.DAT` — see §7.3.
+
+### 3.5 Mixer status `0x29` *(literature only)*
+
+No DJM took part in any capture here; this is Deep Symmetry's layout
+([Mixer Status Packets](https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html#mixer-status-packets)),
+decoded by `prolink-proto`'s `status::MixerStatus` and untested against
+hardware. `status::decode` still returns it as `Packet::Other`.
+
+| Offset | Field |
+|---|---|
+| `0x20` | subtype `0x00`; rekordbox sends `0x01` with a whole-packet length |
+| `0x21`, `0x24` | device number, `0x21` on a lone DJM-2000nexus |
+| `0x27` | flags as the CDJ's `0x89`: only `0xf0` (master) and `0xd0` reported |
+| `0x28`–`0x2b` | pitch, always +0% |
+| `0x2e`–`0x2f` | BPM ×100, only for a rekordbox-analysed source |
+| `0x36` | master handoff: `0x00` no master yet, `0xff` a master, else the successor |
+| `0x37` | beat in bar, not synchronised with the master |
+
+56 bytes (`0x38`). The monitor reads the master flag and the handoff byte
+exactly as it reads a CDJ's `0x9e`/`0x9f`, so a mixer that was master before
+we started is seen. While a mixer (device `0x21` or above, or one that sent
+this packet) holds master, its beats — which a mixer sends continuously —
+keep the claim fresh too; before, a deck handing master to the DJM made the
+monitor report "no master" three seconds later.
+
+### 3.6 On-air and the CDJ-3000's position on 50001 *(literature only)*
+
+Two packets on the beat port that no capture here contains. Neither is sent
+by this library; both are decoded for the monitor.
+
+**Channels on air, `0x03`** (`beat::ChannelsOnAir`): a mixer's word on which
+channels are audible, four flags at `0x24`–`0x27` (body length `0x0009`), or
+six with channels 5 and 6 at `0x2d`–`0x2e` (body `0x0011`), per
+[Mixer Integration](https://djl-analysis.deepsymmetry.org/djl-analysis/mixer_integration.html).
+Channel N is player N. `Monitor::on_air` prefers it while it is no older than
+3 s and otherwise falls back to the deck's own `0x89` bit `0x08`; the OSC
+bridge sends `/prolink/player/<n>/onair` and the C++ binding
+`player_on_air(n)`.
+
+**Absolute position, `0x0b`** (`beat::AbsolutePosition`), from a CDJ-3000
+every 30 ms while a track is loaded, playing or not
+([Absolute Position Packets](https://djl-analysis.deepsymmetry.org/djl-analysis/beats.html#absolute-position-packets)):
+
+| Offset | Field |
+|---|---|
+| `0x1f` | `0x02`, where every other kind on this port has `0x01` |
+| `0x21` | sending player |
+| `0x24`–`0x27` | track length, whole seconds, rounded down |
+| `0x28`–`0x2b` | playhead, milliseconds |
+| `0x2c`–`0x2f` | pitch, signed, percent ×100 (+3.26% is `0x0146`) |
+| `0x30`–`0x37` | zero |
+| `0x38`–`0x3b` | effective BPM ×10, `0xffffffff` when unknown |
+
+60 bytes (`0x3c`). `beat::decode` still returns it as `Packet::Other`;
+`Monitor::position` reports the playhead from it (`PositionSource::PrecisePacket`)
+for up to a second after the last one. Older decks send nothing like it, and
+deriving their position from the beat number and the ANLZ beat grid is not
+done yet.
 
 ---
 
@@ -965,6 +1065,7 @@ indistinguishable would mean being wrong.
 | `0x1400` argument 2 | Names a menu but the reply is the same regardless |
 | rekordbox's own LINK identity | rekordbox 7.3.0 ships `PSvLinkSysMgrINI.xml` beside `rekordbox.exe` with `Device Id="17"`, `Device Type="4"` and timers `Discovery`/`Id`/`RunWait` 100, `Random` 300, `ConfNotif` 2, `Aging` 10, `IdRetry` 5 (units not stated). We model `0x03` as rekordbox and `0x04` as seen only in a CDJ-3000 hello (`device.rs`), and 17 is outside 1–6. Whether these are wire values needs a capture of rekordbox 7 joining a link ([#22](https://github.com/fantuz/prolink/issues/22)). |
 | Encrypted PRO DJ LINK | CDJ-3000 3.64+ / CDJ-3000X 1.83+ firmware (2026-12-10). No public wire analysis; discovery counts undecodable datagrams per source ([`ENCRYPTED-LINK.md`](ENCRYPTED-LINK.md)). |
+| Mixer and CDJ-3000 packets | Number assignment `0x01`/`0x03` from a DJM (§2.6), mixer status `0x29` (§3.5), channels on air and the absolute position (§3.6) are decoded from Deep Symmetry's analysis only. Each needs a DJM or CDJ-3000 capture in `captures/` ([#40](https://github.com/fantuz/prolink/issues/40), [#42](https://github.com/fantuz/prolink/issues/42), [#34](https://github.com/fantuz/prolink/issues/34)). |
 
 ---
 

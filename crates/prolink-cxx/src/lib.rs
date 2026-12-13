@@ -969,6 +969,17 @@ pub mod ffi {
         /// What every player is doing, as of now.
         fn players(self: &Session) -> Vec<Player>;
 
+        /// Whether a player's channel is audible in the mix: `1` on air, `0`
+        /// off, `-1` when nothing says.
+        ///
+        /// From a DJM's channels-on-air packet while one is fresh, otherwise
+        /// from the player's own on-air flag (which a CDJ sets only because
+        /// a mixer told it so). Both are decoded from Deep Symmetry's
+        /// protocol analysis alone — no DJM is in this project's captures —
+        /// so the value is untested against hardware. A separate call rather
+        /// than a `Player` field, so that `Player` keeps its layout.
+        fn player_on_air(self: &Session, device: u8) -> i8;
+
         /// Tell the network what this host is playing.
         ///
         /// **Without this we are a device with no tempo.** Everything else
