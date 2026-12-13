@@ -933,8 +933,8 @@ impl Monitor {
     /// The beat socket is retried for as long as the monitor lives, so a
     /// socket that has stopped working would otherwise look like a quiet
     /// network: the player table simply stops changing. `false` means the beat
-    /// task has ended, or its socket has failed [`BEATS_DOWN_AFTER`] times in a
-    /// row with no datagram in between. It turns `true` again if a datagram
+    /// task has ended, or its socket has failed three times in a row
+    /// with no datagram in between. It turns `true` again if a datagram
     /// then arrives.
     pub fn beats_alive(&self) -> bool {
         self.tasks.first().is_some_and(|task| !task.is_finished())
