@@ -1272,7 +1272,7 @@ mod tests {
         assert_eq!(position.device.get(), 3);
         assert_eq!(position.name, DeviceName::new("CDJ-3000"));
         assert_eq!(position.track_length, Duration::from_secs(245));
-        assert_eq!(position.playhead, Duration::from_secs(120));
+        assert_eq!(position.playhead, Duration::from_mins(2));
         assert_eq!(position.pitch_centi_percent, 326);
         assert!((position.pitch_percent() - 3.26).abs() < 1e-9);
         assert!((position.pitch().percent() - 3.26).abs() < 0.001);
