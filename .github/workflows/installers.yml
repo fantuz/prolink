@@ -71,16 +71,15 @@ jobs:
         run: |
           set -eu
           dir="$RUNNER_TEMP/prolink-bin"
-          # Releases before 0.6.0 have no Linux Arm64 package; say so instead of failing.
-          if ! sh install.sh --dir "$dir"; then
-            if [ "$(uname -s)-$(uname -m)" = "Linux-aarch64" ]; then
-              echo "::notice::latest release has no Linux Arm64 package yet"; exit 0
-            fi
-            exit 1
-          fi
+          mkdir -p "$dir"
+          printf 'keep\n' > "$dir/user.txt"
+          if sh install.sh --version v0.7.1/other --dir "$dir" 2> invalid.txt; then exit 1; fi
+          grep -q 'version must look like' invalid.txt
+          sh install.sh --dir "$dir"
           "$dir/prolink" --version
           sh install.sh --dir "$dir" --uninstall
           test ! -e "$dir/prolink"
+          test "$(cat "$dir/user.txt")" = keep
       - name: A corrupted checksum list must abort
         run: |
           set -eu
@@ -97,7 +96,7 @@ jobs:
           if PATH="$RUNNER_TEMP/fake:$PATH" sh install.sh --dir "$RUNNER_TEMP/bad" 2> err.txt; then
             echo "install.sh accepted a bad checksum"; exit 1
           fi
-          grep -Eq "checksum mismatch|no package" err.txt
+          grep -q "checksum mismatch" err.txt
           test ! -e "$RUNNER_TEMP/bad/prolink"
 
   windows:
@@ -116,8 +115,48 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'prolink-bin'
-          ./install.ps1 -InstallDir $dir -NoModifyPath
-          & (Join-Path $dir 'prolink.exe') --version
-          & (Join-Path $dir 'prolink-offline.exe') --version
-          ./install.ps1 -InstallDir $dir -Uninstall -NoModifyPath
-          if (Test-Path (Join-Path $dir 'prolink.exe')) { throw 'uninstall left prolink.exe' }
+          $before = $env:Path
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          # Exercise an existing user PATH entry in this ephemeral profile.
+          $seed = "$userPath;$dir"
+          [Environment]::SetEnvironmentVariable('Path', $seed, 'User')
+          try {
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            Set-Content -LiteralPath "$dir/user.txt" -Value 'keep'
+            ./install.ps1 -InstallDir $dir -NoModifyPath
+            foreach ($name in 'prolink.exe', 'prolink-offline.exe') {
+              & (Join-Path $dir $name) --version
+              if ($LASTEXITCODE -ne 0) { throw "$name failed to run" }
+            }
+            if ($env:Path -cne $before) { throw 'install changed process PATH' }
+            ./install.ps1 -InstallDir $dir -Uninstall -NoModifyPath
+            if ($env:Path -cne $before -or [Environment]::GetEnvironmentVariable('Path', 'User') -cne $seed) {
+              throw 'NoModifyPath did not preserve PATH'
+            }
+            if (@(Get-ChildItem -LiteralPath $dir -Force).Count -ne 1 -or (Get-Content -LiteralPath "$dir/user.txt") -ne 'keep') {
+              throw 'uninstall left a helper or modified unrelated data'
+            }
+          } finally {
+            [Environment]::SetEnvironmentVariable('Path', $userPath, 'User')
+          }
+      - name: Reject a corrupted download before installing either helper
+        shell: pwsh
+        run: |
+          function Invoke-WebRequest {
+            param([switch] $UseBasicParsing, [string] $Uri, [string] $OutFile)
+            if ($Uri.EndsWith('/SHA256SUMS')) {
+              @('x86_64', 'aarch64') | ForEach-Object {
+                ('0' * 64) + "  prolink-$_-pc-windows-msvc.zip"
+              } | Set-Content -LiteralPath $OutFile
+            } else {
+              Set-Content -LiteralPath $OutFile -Value 'damaged'
+            }
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'bad'
+          try {
+            ./install.ps1 -InstallDir $dir -NoModifyPath
+            throw 'invalid download accepted'
+          } catch {
+            if ($_.Exception.Message -notlike 'Checksum mismatch for *') { throw }
+          }
+          if (Test-Path -LiteralPath $dir) { throw 'invalid download created the install directory' }

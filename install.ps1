@@ -24,7 +24,7 @@
     Remove the executables and the PATH entry this script added.
 
 .PARAMETER NoModifyPath
-    Leave the user PATH unchanged.
+    Leave the process and user PATH unchanged during install and uninstall.
 #>
 [CmdletBinding()]
 param(
@@ -64,10 +64,12 @@ if ($Uninstall) {
     if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) {
         Remove-Item -LiteralPath $InstallDir -Force
     }
-    $entries = Get-UserPathList
-    if ($entries -contains $InstallDir) {
-        Write-UserPathList @($entries | Where-Object { $_ -ne $InstallDir })
-        Write-Step "removed $InstallDir from the user PATH"
+    if (-not $NoModifyPath) {
+        $entries = @(Get-UserPathList)
+        if ($entries -contains $InstallDir) {
+            Write-UserPathList @($entries | Where-Object { $_ -ne $InstallDir })
+            Write-Step "removed $InstallDir from the user PATH"
+        }
     }
     return
 }
@@ -115,22 +117,36 @@ try {
     Write-Step "checksum verified ($actual)"
 
     $extract = Join-Path $work 'x'
-    Expand-Archive -LiteralPath $zip -DestinationPath $extract
+    # The portable ZIP includes a vendored source tree. Only stage the two
+    # helpers, and check both before touching an existing installation.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    New-Item -ItemType Directory -Path $extract | Out-Null
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($name in $Executables) {
+            $entry = $archive.GetEntry("bin/$name")
+            if ($null -eq $entry -or $entry.Length -eq 0) { throw "Archive has no usable bin/$name" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $extract $name))
+        }
+    } finally {
+        $archive.Dispose()
+    }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     foreach ($name in $Executables) {
-        $source = Join-Path $extract "bin\$name"
-        if (-not (Test-Path -LiteralPath $source)) { throw "Archive has no bin\$name" }
+        $source = Join-Path $extract $name
         Copy-Item -LiteralPath $source -Destination (Join-Path $InstallDir $name) -Force
     }
     $installed = & (Join-Path $InstallDir 'prolink-offline.exe') --version
     Write-Step "installed $installed to $InstallDir"
 
-    $entries = Get-UserPathList
-    if (-not $NoModifyPath -and $entries -notcontains $InstallDir) {
-        Write-UserPathList ($entries + $InstallDir)
-        Write-Step "added $InstallDir to the user PATH (open a new terminal to use it)"
+    if (-not $NoModifyPath) {
+        $entries = @(Get-UserPathList)
+        if ($entries -notcontains $InstallDir) {
+            Write-UserPathList ($entries + $InstallDir)
+            Write-Step "added $InstallDir to the user PATH (open a new terminal to use it)"
+        }
+        if (($env:Path -split ';') -notcontains $InstallDir) { $env:Path = "$env:Path;$InstallDir" }
     }
-    if (($env:Path -split ';') -notcontains $InstallDir) { $env:Path = "$env:Path;$InstallDir" }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
