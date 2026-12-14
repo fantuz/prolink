@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Test Deck role: browse an export with the simulated client of
+//! The Test Deck role: browse a demo or an export with the simulated client of
 //! `prolink_cli::test_deck`. The probe talks to a dbserver and an NFS server
 //! that it starts on 127.0.0.1 only, and opens no Pro DJ Link socket, so
 //! nothing is announced to a deck. This module holds the state of the screen
 //! and the pure code that turns the probe's JSON into rows and report text.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use prolink_cli::test_deck::{Request, probe};
+use prolink_cli::test_deck::{Request, Source, probe};
 use serde_json::Value;
 
 use crate::text::{LABEL_LIMIT, clean};
@@ -22,11 +22,11 @@ pub(crate) const QUERY_LIMIT: usize = 256;
 /// The audio range the probe reads three times.
 const SAMPLE: u64 = 4096;
 
-/// The status line before an export is chosen.
-pub(crate) const START_NOTE: &str = "Choose a classic USB export folder to begin.";
+/// The status line before a source is chosen.
+pub(crate) const START_NOTE: &str = "Try the synthetic demo or choose a classic USB export folder.";
 
-/// The status line once an export is chosen.
-pub(crate) const CHOSEN_NOTE: &str = "Choose Tracks or Playlists to open this export.";
+/// The status line once a source is chosen.
+pub(crate) const CHOSEN_NOTE: &str = "Choose Tracks or Playlists to open this library.";
 
 /// The status line while a probe runs.
 pub(crate) const RUNNING_NOTE: &str = "Running a private loopback request\u{2026}";
@@ -38,7 +38,7 @@ pub(crate) const LOADED_NOTE: &str =
 /// Run the probe. Everything it opens is on this computer; it fails after
 /// 25 seconds at the latest. A panic inside it is reported, never lost, so
 /// the screen cannot stay busy.
-pub(crate) async fn run(request: Request) -> Result<Value, String> {
+pub(crate) async fn run(request: Request<Source>) -> Result<Value, String> {
     match tokio::spawn(probe(request)).await {
         Ok(Ok(report)) => Ok(report),
         Ok(Err(error)) => Err(clean(&error.to_string(), LABEL_LIMIT)),
@@ -283,10 +283,10 @@ pub(crate) enum Query {
     Open(Row),
 }
 
-/// The probe request for `query` on `export`; none when there is nothing to ask.
-pub(crate) fn build_request(export: &Path, query: &Query) -> Option<Request> {
+/// Every request uses the current source, including drill-downs and searches.
+fn build_request(source: &Source, query: &Query) -> Option<Request<Source>> {
     let mut request = Request {
-        export: export.to_path_buf(),
+        export: source.clone(),
         search: None,
         playlist: None,
         folder: None,
@@ -327,8 +327,8 @@ pub(crate) enum Phase {
 /// Everything the Test Deck screen remembers.
 #[derive(Debug)]
 pub(crate) struct TestDeckState {
-    /// The chosen export folder.
-    pub(crate) export: Option<PathBuf>,
+    /// The demo or the chosen export folder.
+    pub(crate) source: Option<Source>,
     /// The listing shown, at most [`MAX_ROWS`]; it stays while a track opens.
     pub(crate) rows: Vec<Row>,
     /// The last report, for the report panel.
@@ -346,7 +346,7 @@ pub(crate) struct TestDeckState {
 impl Default for TestDeckState {
     fn default() -> Self {
         Self {
-            export: None,
+            source: None,
             rows: Vec::new(),
             report: None,
             selected: None,
@@ -380,20 +380,25 @@ impl TestDeckState {
         let Some(folder) = folder else {
             return false;
         };
-        self.export = Some(folder);
+        self.choose(Source::Export(folder));
+        true
+    }
+
+    /// Reset the listing before the caller requests tracks from a new source.
+    pub(crate) fn choose(&mut self, source: Source) {
+        self.source = Some(source);
         self.rows.clear();
         self.report = None;
         self.selected = None;
         CHOSEN_NOTE.clone_into(&mut self.note);
-        true
     }
 
     /// Start a query: the request to send, or none when busy or nothing to ask.
-    pub(crate) fn begin(&mut self, query: &Query) -> Option<Request> {
+    pub(crate) fn begin(&mut self, query: &Query) -> Option<Request<Source>> {
         if self.phase != Phase::Idle {
             return None;
         }
-        let request = build_request(self.export.as_deref()?, query)?;
+        let request = build_request(self.source.as_ref()?, query)?;
         self.loading = request.track.is_some();
         self.phase = Phase::Running;
         RUNNING_NOTE.clone_into(&mut self.note);
@@ -441,6 +446,7 @@ mod tests {
     use prolink_rekordbox::Library;
     use serde_json::json;
     use std::fs;
+    use std::path::Path;
 
     fn row(id: u32, kind: &str, title: &str) -> Value {
         json!({"id": id, "kind": kind, "title": title})
@@ -549,7 +555,7 @@ mod tests {
 
     #[test]
     fn queries_become_requests() {
-        let export = Path::new("deck");
+        let export = &Source::Export(PathBuf::from("deck"));
         let request = |query: &Query| build_request(export, query).unwrap();
         assert_eq!(request(&Query::Playlists).folder, Some(0));
         assert!(request(&Query::Tracks).search.is_none());
@@ -643,8 +649,8 @@ mod tests {
             Some((Self(root), bytes))
         }
 
-        fn request(&self) -> Request {
-            build_request(&self.0, &Query::Tracks).unwrap()
+        fn request(&self) -> Request<Source> {
+            build_request(&Source::Export(self.0.clone()), &Query::Tracks).unwrap()
         }
     }
 
@@ -652,6 +658,30 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn demo_playlist_and_track_open_on_loopback_without_an_export() {
+        let mut state = TestDeckState::default();
+        state.choose(Source::Demo);
+        let request = state.begin(&Query::Playlists).unwrap();
+        let listing = run(request).await.unwrap();
+        assert_eq!(listing.get("demo"), Some(&Value::Bool(true)));
+        state.finished(&Ok(listing));
+        let playlist = state.rows.first().unwrap().clone();
+        assert_eq!(playlist.kind, Kind::Playlist);
+        let request = state.begin(&Query::Open(playlist)).unwrap();
+        assert_eq!(request.playlist, Some(1));
+        state.finished(&run(request).await);
+        let track = state.rows.first().unwrap().clone();
+        assert_eq!(track.kind, Kind::Track);
+        let request = state.begin(&Query::Open(track.clone())).unwrap();
+        assert_eq!(request.track, Some(track.id));
+        state.finished(&run(request).await);
+        assert_eq!(state.note, LOADED_NOTE);
+        let load = state.report.unwrap().load.unwrap();
+        assert_eq!(load.title, track.title);
+        assert_eq!(load.reads.len(), 3);
     }
 
     #[tokio::test]
@@ -714,7 +744,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("prolink desktop deck none {}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let request = build_request(&dir, &Query::Tracks).unwrap();
+        let request = build_request(&Source::Export(dir.clone()), &Query::Tracks).unwrap();
         let error = run(request).await.unwrap_err();
         fs::remove_dir_all(&dir).unwrap();
         assert!(error.contains("export.pdb is missing"), "{error}");

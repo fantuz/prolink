@@ -10,8 +10,12 @@ evidence safely. Progress is tracked in
 
 ## What you will see
 
-A deck on encrypted firmware is on the cable but never appears in
-`prolink devices`. Since 0.6.0 discovery counts datagrams on UDP 50000 that
+A deck with updated firmware may be visible even if media sharing fails.
+[AlphaTheta's December update](https://alphatheta.com/en/information/important-notice-second-update-on-our-response-to-the-pro-dj-link-vulnerability/)
+describes a warning when an updated player detects a legacy peer. Discovery
+alone does not establish compatibility. Keep connection protections enabled.
+
+Since 0.6.0 discovery counts datagrams on UDP 50000 that
 it cannot decode, per sending address, and `devices` reports them:
 
 ```text
@@ -24,16 +28,15 @@ array (`address`, `datagrams`, `last_bytes`, `has_magic`). The library API
 exposes it as `Discovery::undecodable()`. At most 64 sources are remembered; past that
 the one heard from least recently is forgotten, and a warning says so once.
 
-- `has_magic: false` with a steady count is what a fully encrypted
-  datagram would look like.
+- `has_magic: false` means the expected header was absent. An unrecognised
+  packet alone cannot establish whether traffic is encrypted.
 - `has_magic: true` more likely means a legacy packet kind this version does
   not model. Please open an issue with a capture.
 
 ## What to do today
 
-- Check each deck's firmware on its UTILITY screen. Decks on older firmware,
-  or with encryption turned off (if the firmware allows it), keep working
-  as before.
+- Check each deck's firmware on its UTILITY screen and record the exact
+  model and version when reporting compatibility.
 - Do not mix encrypted and unencrypted decks on one link if you need
   Prolink to see all of them.
 

@@ -61,6 +61,18 @@ class ProcessTests(unittest.TestCase):
 
 
 class TestDeckTests(unittest.TestCase):
+    def test_demo_is_explicit_and_rejects_an_unmarked_report(self):
+        report = dict(schema_version=1, mode="loopback", demo=True, rows=[], menus=[],
+                      entries_returned_by_server=0, load=None)
+        helper = SimpleNamespace(live="helper")
+        with patch.object(desktop, "capture", return_value=json.dumps(report)) as capture:
+            self.assertEqual(desktop.test_deck(helper, None, ("--folder", "0")), report)
+            capture.assert_called_once_with(("helper", "test-deck", "--folder", "0", "--demo"), 32)
+            del report["demo"]
+            capture.return_value = json.dumps(report)
+            with self.assertRaisesRegex(ValueError, "different source"):
+                desktop.test_deck(helper, None)
+
     def test_test_deck_preserves_path_and_does_not_select_a_lan_adapter(self):
         with tempfile.TemporaryDirectory(prefix="Unicode café ") as tmp:
             root = Path(tmp)

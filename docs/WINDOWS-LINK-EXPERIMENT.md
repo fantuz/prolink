@@ -4,7 +4,7 @@
 
 Windows x64 and Arm64 downloads include `prolink.exe` for wired sharing and
 `prolink-offline.exe` for local files. Run `prolink.exe interfaces`, then use
-an exact listed name with `--interface` for `devices`, `browse`, `pull-db` or `serve --usb`.
+an exact listed name with `--interface` for `devices`, `status`, `browse`, `pull-db` or `serve --usb`.
 Use an isolated Ethernet switch with no uplink and a disposable export.
 Do not connect the share to a normal office, venue or home LAN. The adapter
 must use 169.254.x.x/16. No Wi-Fi fallback or automatic adapter selection.
@@ -26,6 +26,30 @@ must use 169.254.x.x/16. No Wi-Fi fallback or automatic adapter selection.
   (a real second adapter is not required for this test). A localhost pass
   alone is not evidence that another network interface cannot reach the
   source on a real laptop.
+
+## Watch beats without announcing a player
+
+On a dedicated wired link, replace `Ethernet` with the exact name from
+`prolink.exe interfaces`. For a single snapshot or a continuous view, run
+one of these commands.
+
+```powershell
+prolink.exe --interface Ethernet status --seconds 5
+prolink.exe --interface Ethernet status --watch
+```
+
+Press Ctrl+C to stop watching. Windows `status` listens for broadcast beats
+on UDP 50001 without claiming a player number or transmitting. Play a
+rekordbox-analyzed track to check the tempo and beat within the bar.
+The track, play state, sync and tempo master remain unknown (`?`) because
+those details require a player announcement. Windows rejects `--announce`.
+
+Without hardware, run
+`cargo test --locked -p prolink passive_monitor_hears_a_simulated_deck_over_loopback`
+from a source checkout. This sends a 145 BPM beat from a simulated player 2
+to the monitor on a temporary localhost port. The test checks beat 3 in
+the bar and verifies that the passive listener leaves player status unknown.
+Physical adapter selection and deck interoperability require a separate wired test.
 
 ## Read from a connected player
 

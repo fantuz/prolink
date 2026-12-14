@@ -811,9 +811,10 @@ class Desktop:
 
 
 def test_deck(helpers, path, selection=()):
-    if not (path / "PIONEER" / "rekordbox" / "export.pdb").is_file():
+    if path is not None and not (path / "PIONEER" / "rekordbox" / "export.pdb").is_file():
         raise ValueError("Choose the folder containing PIONEER/rekordbox/export.pdb.")
-    raw = capture((helpers.live, "test-deck", *selection, "--", path), 32)
+    source = ("--demo",) if path is None else ("--", path)
+    raw = capture((helpers.live, "test-deck", *selection, *source), 32)
     report = json.loads(raw)
     for key in ("menus", "rows"):
         rows = envelope(raw, key)
@@ -825,6 +826,8 @@ def test_deck(helpers, path, selection=()):
         ):
             raise ValueError("Unexpected test deck menu.")
     total = report.get("entries_returned_by_server")
+    if report.get("demo", False) is not (path is None):
+        raise ValueError("The test deck reported a different source.")
     if report.get("mode") != "loopback" or type(total) is not int or total < len(report["rows"]):
         raise ValueError("Unexpected test deck report.")
     loaded = report.get("load")
@@ -850,7 +853,8 @@ class TestDeck:
         self.root, self.helpers = root, helpers
         self.path = tk.StringVar(root)
         self.search = tk.StringVar(root)
-        self.status = tk.StringVar(root, "Choose a classic USB export folder to begin.")
+        self.demo = False
+        self.status = tk.StringVar(root, "Choose a classic USB export folder or try the built-in demo.")
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prolink-test-deck")
         self.future = None
         self.rows = []
@@ -873,6 +877,8 @@ class TestDeck:
         self.path_entry.pack(side="left", fill="x", expand=True)
         self.choose_button = ttk.Button(picker, text="Choose export…", command=self.choose)
         self.choose_button.pack(side="left", padx=(8, 0))
+        self.demo_button = ttk.Button(picker, text="Try demo", command=self.try_demo)
+        self.demo_button.pack(side="left", padx=(8, 0))
         actions = ttk.Frame(panel)
         actions.pack(fill="x", pady=8)
         self.tracks_button = ttk.Button(actions, text="Tracks", command=self.submit)
@@ -908,12 +914,21 @@ class TestDeck:
         root.after(80, self.poll)
 
     def path_changed(self, *_):
+        self.demo = False
         self.rows = []
         self.listing.delete(*self.listing.get_children())
         Desktop.display(self.output, "")
         self.status.set("Choose Tracks or Playlists to open this export." if self.path.get().strip()
-                        else "Choose a classic USB export folder to begin.")
+                        else "Choose a classic USB export folder or try the built-in demo.")
         self.sync()
+
+    def try_demo(self):
+        if self.closing or self.future is not None:
+            return
+        self.path.set("")
+        self.search.set("")
+        self.demo = True
+        self.submit()
 
     def choose(self):
         path = filedialog.askdirectory(parent=self.root, title="Choose the folder containing PIONEER")
@@ -940,8 +955,8 @@ class TestDeck:
 
     def sync(self):
         idle = not self.closing and self.future is None
-        loaded = idle and bool(self.path.get().strip())
-        for control in (self.path_entry, self.choose_button):
+        loaded = idle and (self.demo or bool(self.path.get().strip()))
+        for control in (self.path_entry, self.choose_button, self.demo_button):
             control.configure(state="normal" if idle else "disabled")
         for control in (self.tracks_button, self.playlists_button, self.search_entry, self.find_button):
             control.configure(state="normal" if loaded else "disabled")
@@ -949,25 +964,26 @@ class TestDeck:
 
     def submit(self, *args):
         path = self.path.get().strip()
-        if not path or self.future is not None or self.closing:
+        if (not self.demo and not path) or self.future is not None or self.closing:
             return
         self.status.set("Running a private loopback request…")
         Desktop.display(self.output, "")
-        self.future = self.pool.submit(test_deck, self.helpers, Path(path), args)
+        self.future = self.pool.submit(test_deck, self.helpers, None if self.demo else Path(path), args)
         self.sync()
 
     def show_report(self, report):
         loaded = report["load"]
+        prefix = "Demo · synthetic tracks · " if self.demo else ""
         if loaded is None:
             self.listing.delete(*self.listing.get_children())
             self.rows = report["rows"]
             for i, row in enumerate(self.rows):
                 self.listing.insert("", "end", iid=str(i), values=(row["kind"].title(), clean(row["title"]), row["id"]))
             total = report["entries_returned_by_server"]
-            self.status.set(f"Server returned {total:,} entries; showing {len(self.rows):,}.")
+            self.status.set(f"{prefix}Server returned {total:,} entries; showing {len(self.rows):,}.")
             Desktop.display(self.output, "Deck menus: " + ", ".join(clean(row["title"]) for row in report["menus"]))
         else:
-            self.status.set("Audio ranges received from the server. This is not a playback or hardware test.")
+            self.status.set(prefix + "Audio ranges received. Playback and hardware still need testing.")
             samples = ", ".join(f'{row["bytes"]:,} bytes at {row["offset"]:,}' for row in loaded["reads"])
             Desktop.display(
                 self.output, f'{clean(loaded["title"])} · {clean(loaded["artist"])}\n'
@@ -1049,6 +1065,25 @@ def main():
             test_role = TestDeck(preview, helpers)
             if test_role.future is not None or test_role.rows or not test_role.open_button.instate(["disabled"]):
                 raise ValueError("Test Deck did not launch in its idle state.")
+
+            def wait_for_probe():
+                deadline = time.monotonic() + 12
+                while test_role.future is not None and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.02)
+                if test_role.future is not None:
+                    raise ValueError("Test Deck did not finish its loopback request.")
+
+            test_role.demo_button.invoke()
+            wait_for_probe()
+            if not test_role.demo or len(test_role.rows) != 3:
+                raise ValueError("The built-in demo did not load: " + test_role.status.get())
+            test_role.listing.selection_set("0")
+            root.update()
+            test_role.open_button.invoke()
+            wait_for_probe()
+            if "NFS reads" not in test_role.output.get("1.0", "end"):
+                raise ValueError("The demo track did not load: " + test_role.status.get())
             with tempfile.TemporaryDirectory(prefix="prolink test deck ") as fixture:
                 fixture_root = Path(fixture)
                 catalog = fixture_root / "PIONEER" / "rekordbox"
@@ -1057,11 +1092,10 @@ def main():
                 (catalog / "export.pdb").write_bytes(bytes.fromhex("00 00 00 00 00 10 00 00 01 00 00 00")
                                                      + bytes(4096 - 12))
                 test_role.path.set(str(fixture_root))
+                if test_role.demo or test_role.rows or test_role.selected():
+                    raise ValueError("The export retained demo data.")
                 test_role.tracks_button.invoke()
-                deadline = time.monotonic() + 12
-                while test_role.future is not None and time.monotonic() < deadline:
-                    root.update()
-                    time.sleep(0.02)
+                wait_for_probe()
                 if test_role.status.get() != "Server returned 0 entries; showing 0.":
                     raise ValueError("Test Deck could not browse the synthetic export: " + test_role.status.get())
             test_role.close()
