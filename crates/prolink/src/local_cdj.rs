@@ -225,7 +225,7 @@ mod tests {
         let (ports, discovery, status, query) = peers().await;
         let mut events = Vec::new();
         let trial = session(ports, Duration::from_millis(1300), false, |e| {
-            events.push(e)
+            events.push(e);
         });
         tokio::select! {
             incoming = query.accept() => panic!("unexpected database connection {incoming:?}"),
