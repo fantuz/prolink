@@ -294,6 +294,13 @@ go, and only then do the servers close. Two to three seconds when a deck is
 actually reading, about half of one when none is. A second Ctrl-C skips the wait
 and leaves whoever was reading holding a stale mount.
 
+### Experimental XDJ-RX3 USB Link Export
+
+The [computer-source guide](docs/RX3-USB-LINK-EXPORT.md) describes
+`link-export` for a dedicated RX3 USB network adapter. Recordbox supervises
+MIDI activation and a read-only classic export. The RX3 plays the music.
+This mode is separate from `serve --usb` and awaits a hardware test.
+
 ### Offline
 
 ```sh

@@ -276,6 +276,12 @@ fn analysis_size(analysis: &Analysis) -> usize {
 // DeviceSQL references use paths relative to the selected medium. Resolve
 // them within the root even when a desktop export is incomplete.
 fn read_local_asset(root: &Path, path: &str) -> Option<Vec<u8>> {
+    std::fs::read(local_asset(&root.canonicalize().ok()?, path)?).ok()
+}
+
+/// Resolve one DeviceSQL path under a previously canonicalised volume root.
+/// A Link Export file is subject to the same restrictions as artwork and ANLZ.
+pub(super) fn local_asset(root: &Path, path: &str) -> Option<PathBuf> {
     let path = path.strip_prefix('/').unwrap_or(path);
     if path.is_empty() || path.contains(['\\', ':']) {
         return None;
@@ -287,12 +293,11 @@ fn read_local_asset(root: &Path, path: &str) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let root = root.canonicalize().ok()?;
     let candidate = root.join(path).canonicalize().ok()?;
     if !candidate.starts_with(root) || !candidate.is_file() {
         return None;
     }
-    std::fs::read(candidate).ok()
+    Some(candidate)
 }
 
 impl Medium {
