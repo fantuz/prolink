@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f6f5ed">
+<title>Prolink Studio · fantuz</title>
+<meta name="description" content="Try two simulated DJ players, follow the tempo master and inspect OSC events. Replay local Prolink packet captures or Studio sessions in your browser.">
+<style>
+:root{--paper:#f6f5ed;--ink:#151f21;--faint:#526062;--line:#c5cac2;--a:#b4f29e;--b:#b5b2ff;--mono:Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.45 'Helvetica Neue',Arial,sans-serif}
+header,main,footer{width:min(92%,1136px);margin:auto}
+header,footer,.brand,.row,.actions,.meter,.timing,.buttons,.osc-head,.walk{display:flex;align-items:center;gap:12px}
+header,footer,.row,.osc-head,.walk{justify-content:space-between}
+header{height:72px;border-bottom:1px solid;font-size:15px;font-weight:bold;letter-spacing:-.4px}
+.brand b{font-size:25px;letter-spacing:-1.5px}.brand span{font-weight:400;color:var(--faint)}
+a{color:inherit;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline;text-underline-offset:4px}
+h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(54px,6.4vw,86px);line-height:1.04;letter-spacing:-.072em;margin:9px 0 14px}
+h1 span{color:#7960f0}h2{letter-spacing:-.05em;font-size:clamp(24px,3vw,34px)}
+.hero{display:grid;grid-template-columns:1.25fr 1fr;align-items:center;gap:4%;padding:34px 0}
+.hero p{font-size:clamp(16px,1.4vw,19px);max-width:540px;color:var(--faint);line-height:1.45}
+.tag,.label,.small{font:600 12px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.tag:before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:#7960f0;margin-right:8px}
+.hero svg{width:100%;display:block}
+button,select,input{font:inherit;color:inherit;max-width:100%}
+button,select{padding:9px 14px;background:transparent;border:1px solid var(--line);border-radius:7px;cursor:pointer;font-size:14px;font-weight:bold;min-height:42px}
+button:hover,select:hover{border-color:currentColor}button:active{transform:translateY(1px)}button:disabled,select:disabled,input:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid #886bff;outline-offset:3px}button.primary{background:var(--ink);color:white;border-color:var(--ink)}button.primary:hover{background:#314145}
+[hidden]{display:none!important}
+.actions{flex-wrap:wrap;gap:8px}.toolbar{border-top:1px solid var(--line);padding:15px 0;flex-wrap:wrap;gap:12px}
+.toolbar strong{font-size:18px;letter-spacing:-.55px}
+.toolbar span{color:var(--faint);font-size:14px}
+#error{padding:10px 0;color:#972820;font-weight:bold}
+.deck-rack{background:#111a1c;color:#f6f8f4;border-radius:16px;overflow:hidden;--line:#495556;color-scheme:dark}
+.decks{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:#465255}
+.deck{--accent:var(--a);min-width:0;padding:24px 28px;background:linear-gradient(155deg,#233233,#162124)}
+.deck+.deck{--accent:var(--b);background:linear-gradient(155deg,#282b39,#1b202a)}
+.label{color:var(--accent);font-size:14px}.led,.lamp{display:inline-block;background:#596466;border-radius:50%;width:8px;height:8px;margin-right:7px}
+.playing .led,.lamp.on{background:var(--accent);box-shadow:0 0 9px var(--accent)}
+.deck .small{color:#bdc8c9;font-size:11px}.deck select{font-size:14px;max-width:66%;min-width:0;text-overflow:ellipsis}
+select option{background:#192528;color:white}
+.display{display:grid;grid-template-columns:36% 1fr;gap:7%;align-items:center;margin:16px 0}
+.disc{display:block;width:100%;color:var(--accent)}
+.bpm{font:600 clamp(38px,4.8vw,64px)/1 var(--mono);letter-spacing:-.08em;color:var(--accent)}
+.bpm sup{font:600 12px var(--mono);letter-spacing:0;margin-left:9px;vertical-align:baseline}
+.timing{justify-content:space-between;gap:6px;margin:12px 0 6px;font:13px var(--mono);font-variant-numeric:tabular-nums}
+.meter{gap:5px}.meter i{height:8px;border-radius:2px;flex:1;background:#485353}
+.meter i.hot{background:var(--accent)}.meter i.hot:first-child{box-shadow:0 0 9px color-mix(in srgb,var(--accent) 60%,transparent)}
+.fader{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;font:12px var(--mono);color:#c4cecb}
+input[type=range]{width:100%;display:block;margin:0;cursor:pointer;height:32px;accent-color:var(--accent,#7259da)}
+.buttons{margin-top:12px;gap:8px}.buttons button{flex:1;padding:8px 5px;border-color:#637072}
+.buttons button:hover{border-color:var(--accent)}.buttons .go{background:var(--accent);color:var(--ink);border-color:var(--accent);flex:1.25}
+.buttons [aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#0e1a1a}
+.buttons [aria-pressed=true]:disabled{opacity:1}
+.osc{padding:20px 28px}.osc-head{gap:10px;flex-wrap:wrap}
+.osc-head h2{font-size:20px;letter-spacing:-.03em}.osc-head button,.osc-head select{min-height:34px;font-size:13px;padding:6px 10px}
+.osc-head .actions{gap:7px}.osc p{font-size:13px;color:#b9c5c3;margin:3px 0 13px}
+.event{font:13px/1.35 var(--mono);display:grid;grid-template-columns:95px minmax(205px,1.2fr) 65px 1fr;gap:10px;align-items:center;padding:7px 0;border-top:1px solid #273436;overflow-wrap:anywhere}
+.event span:first-child,.event span:nth-child(3){color:#9dadab}.event strong{color:var(--accent,#fff)}
+#feed{min-height:163px}
+.scope{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;margin:14px 0 17px}
+.lanes{font:12px/18px var(--mono);color:#d5dedc}.lanes div:first-child{color:var(--a)}.lanes div:nth-child(2){color:var(--b)}
+.ribbon{position:relative;height:54px;overflow:hidden;border-radius:4px}.ribbon canvas{display:block;width:100%;height:100%}
+.ribbon b{position:absolute;top:0;bottom:0;width:2px;background:#fff;pointer-events:none}
+.replay{border-top:1px solid var(--line);padding:12px 0 16px}
+.replay .row{flex-wrap:wrap}.replay strong{overflow-wrap:anywhere}.scrub{display:flex;align-items:center;gap:10px}
+.scrub input{min-width:90px}.scrub span{font:13px var(--mono);white-space:nowrap}
+.walk{margin:14px 0 28px;align-items:flex-start;flex-wrap:wrap;font-size:14px;color:var(--faint)}
+.walk p{max-width:740px}.walk a{color:var(--ink)}
+.more{display:grid;grid-template-columns:1.18fr 1fr;gap:6%;padding:30px 0;border-top:1px solid var(--ink)}
+.more h2{font-size:26px}.more p{margin:10px 0 14px;color:var(--faint)}.more a{font-size:15px;margin-right:14px}
+details{border-top:1px solid var(--line);margin-bottom:40px}summary{padding:18px 0;font-weight:bold;cursor:pointer}
+details p{margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#e8e9df;border-radius:8px;padding:16px;font:13px/1.6 var(--mono)}code{overflow-wrap:anywhere}
+footer{border-top:1px solid var(--ink);padding:20px 0 36px;color:var(--faint);font-size:14px;flex-wrap:wrap}
+@media(max-width:900px){.deck{padding:19px 16px}.display{gap:5%}.buttons{gap:5px}.buttons button{font-size:13px}.bpm{font-size:39px}.hero{grid-template-columns:1.4fr 1fr}.osc{padding:18px}.event{grid-template-columns:75px minmax(175px,1fr) 42px 1fr}}
+@media(max-width:740px){
+header{height:61px}.brand b{font-size:22px}.brand{gap:8px}.brand span{font-size:13px}
+.hero{display:block;padding:24px 0 16px}.hero svg{margin:20px auto 0;max-width:440px}.hero h1{font-size:clamp(38px,11vw,64px)}
+.toolbar{padding:12px 0}.toolbar .actions{width:100%;gap:6px}.toolbar button{flex:auto;padding:8px 7px;font-size:13px}
+.decks,.more{grid-template-columns:1fr}.deck{padding:18px}.display{grid-template-columns:min(33%,145px) 1fr;gap:7%;margin:12px 0}.bpm{font-size:clamp(36px,9vw,50px)}
+.more{gap:22px}.event{font-size:12px;grid-template-columns:62px 1fr 36px;gap:3px}
+.event span:last-child{grid-column:2/-1}.osc-head{align-items:flex-start}.osc-head .actions{width:100%}
+.osc-head button,.osc-head select{flex:auto}.osc{padding:17px 14px}.timing{font-size:12px}.bpm sup{margin-left:5px}
+.scrub{flex-wrap:wrap;gap:4px}.scrub input{order:1}.scrub span{flex:1}.scrub span:last-child{text-align:right}
+}
+@media(max-width:375px){.brand span{display:none}.deck{padding:14px 12px}.bpm{font-size:32px}.label{font-size:12px}.buttons button{font-size:12px}.event{font-size:11px}.deck select{font-size:13px}.osc-head button,.osc-head select{padding:6px}}
+@media(prefers-reduced-motion:reduce){.rotor{transform:none!important}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="https://fantuz.github.io/" aria-label="Home · fantuz"><b>← fantuz</b><span>/ &nbsp; Browser Studio</span></a><a href="https://github.com/fantuz/prolink">GitHub ↗</a></header>
+<main>
+<section class="hero">
+<div><div class="tag">Pro DJ Link simulator</div><h1>Prolink Studio<span>.</span></h1>
+<p>Run two silent virtual decks. Hand the tempo from one player to the other and see which signals reach a lighting desk.</p></div>
+<svg viewBox="0 0 480 200" role="img" aria-label="Two linked players exchanging beat signals through a switch">
+<defs>
+<g id="player">
+<rect x="-67" y="-76" width="134" height="152" rx="11" fill="#121f22"/>
+<rect x="-54" y="-63" width="108" height="23" rx="3" fill="#354149"/>
+<path d="M-47 -51h90" stroke="currentColor" stroke-width="12" stroke-dasharray="2 3 3 2 2 9 2 4 5 2 2 3 2 6"/>
+<path d="M-46 -50h90" stroke="currentColor" stroke-width="5" stroke-dasharray="2 1"/>
+<circle cx="-7" cy="10" r="41" fill="#3a454a"/><circle cx="-7" cy="10" r="36" fill="#121f22" stroke="currentColor" stroke-width="5" stroke-dasharray="2 3"/>
+<circle cx="-7" cy="10" r="28" stroke="#67706c" fill="none"/><circle cx="-7" cy="10" r="13" fill="currentColor"/><circle cx="-7" cy="10" r="4" fill="#121f22"/>
+<path d="M4 -16l-4 10" stroke="currentColor" stroke-width="4"/>
+<path d="M46 -26v66" stroke="#65706d" stroke-width="4"/><path d="M39 0h14" stroke="currentColor" stroke-width="8"/>
+<circle cx="-47" cy="55" r="9" fill="currentColor"/><path d="M-49 50l6 5-6 5z" fill="#121f22"/>
+<path d="M-23 60h76" stroke="currentColor" stroke-dasharray="14 6" stroke-width="8"/>
+</g>
+</defs>
+<rect width="480" height="200" rx="14" fill="#caf0b6"/>
+<path d="M0 100H480M240 0V200" stroke="#5b8052" stroke-dasharray="1 5"/>
+<path d="M100 108V65Q100 45 120 45H216Q240 45 240 69v62q0 24 24 24h96q20 0 20-20V92" fill="none" stroke="#192523" stroke-width="5"/>
+<path d="M179 38l10 7-10 7zM299 148l10 7-10 7z" stroke="#192523" stroke-width="3" fill="#192523"/>
+<rect x="205" y="79" width="70" height="42" rx="7" fill="#192523"/>
+<path d="M213 100h56" stroke="#bcadfc" stroke-width="18" stroke-dasharray="11 4"/>
+<path d="M213 100h11" stroke="#b4f29e" stroke-width="18"/>
+<use href="#player" transform="translate(95 101) rotate(-8)" color="#b4f29e"/>
+<use href="#player" transform="translate(385 99) rotate(8)" color="#b5b2ff"/>
+</svg>
+</section>
+<div class="toolbar row">
+<div><strong id="mode">Two decks</strong> &nbsp; <span id="clock">00:00.0</span></div>
+<div class="actions"><button id="demo">▶ Demo set</button><button id="open" class="primary">Open session ↑</button><button id="reset">Reset</button><input hidden type="file" id="file" accept=".json,.pcap,.pcapng,.cap"></div>
+</div>
+<div id="error" role="alert" hidden></div>
+<section class="replay" id="replay" hidden aria-label="Replay controls">
+<div class="row"><strong id="source"></strong><div class="actions"><button id="run">▶ Replay</button><select id="rate" aria-label="Playback speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button id="first">First beat</button><button id="exit">Back to decks</button></div></div>
+<div class="scrub"><span id="at"></span><input type="range" id="seek" min="0" value="0" step="1" aria-label="Replay position"><span id="duration"></span></div>
+</section>
+<section class="deck-rack" aria-label="Studio">
+<div class="decks" id="decks"></div>
+<template id="deck">
+<section class="deck">
+<div class="row"><h2 class="label"><span class="led"></span>Deck <span class="id"></span></h2><select class="load"></select><span class="captured" hidden></span></div>
+<div class="display">
+<svg class="disc" viewBox="-84 -84 168 168" aria-hidden="true">
+<circle r="81" fill="#10181c" stroke="#434e52" stroke-width="2"/>
+<circle r="73" fill="none" stroke="currentColor" stroke-width="6" pathLength="80" stroke-dasharray="0.4 0.6"/>
+<circle r="62" fill="#1f292e" stroke="#414a51" stroke-width="3"/><circle r="54" fill="none" stroke="#3d474a"/>
+<circle r="46" fill="#10181c" stroke="#38404a"/>
+<g class="rotor"><path d="M0 -65v22" stroke="currentColor" stroke-width="6"/><circle r="31" fill="none" stroke="currentColor" stroke-width="3" pathLength="4" stroke-dasharray="0.9 0.1"/></g>
+<text class="number" text-anchor="middle" y="10" fill="currentColor" font-family="monospace" font-size="30" font-weight="bold">1</text>
+</svg>
+<div><div class="small state"></div><div class="bpm"><span></span><sup>BPM</sup></div>
+<div class="timing"><span class="bar"></span><span class="beat"></span></div>
+<div class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div>
+</div>
+<label class="fader"><span>Tempo</span><input type="range" min="80" max="180" step=".1"><output></output></label>
+<div class="buttons"><button class="go"></button><button class="cue">Cue</button><button class="sync">Sync</button><button class="master">Master</button></div>
+</section>
+</template>
+<section class="osc" aria-labelledby="osc-title">
+<div class="osc-head"><h2 id="osc-title">OSC monitor</h2><div class="actions"><select id="filter" aria-label="Filter OSC messages"><option value="all">All events</option><option value="master">Master</option><option value="beat">Beat</option><option value="status">Status</option></select><button id="hold">Hold log</button><button id="save">Save JSON ↓</button></div></div>
+<p id="count"></p>
+<div class="scope">
+<div class="lanes"><div id="lane1">Deck 01</div><div id="lane2">Deck 02</div><div>Master</div></div>
+<div class="ribbon"><canvas id="timeline" role="img" aria-label="Player beats and tempo master"></canvas><b id="cursor"></b></div>
+</div>
+<div id="feed" aria-label="Latest OSC messages"></div>
+</section>
+</section>
+<div class="walk"><p id="hint" role="status">Press Play on both decks, then Sync the second. Move the master tempo and watch the two clocks lock. This is a silent timing simulation.</p><a href="#format">Replay guide ↓</a></div>
+<section class="more">
+<div><h2>Follow the downbeat</h2><p>Each tick is a beat. Tall ticks mark beat 1. The bottom stripe follows the master’s colour. A lighting cue listening for beat 1 on <code>/prolink/master/beat</code> follows the lead even when the master changes.</p>
+<a href="https://github.com/fantuz/prolink/blob/main/docs/OSC.md">OSC address guide ↗</a></div>
+<div><h2>Connect real players</h2><p>The browser stays offline. Use Prolink Desktop to discover players and share media over wired LINK. The native CLI on macOS and Linux can forward OSC over UDP.</p><a href="https://github.com/fantuz/prolink/releases/latest">Get Prolink ↗</a><a href="https://github.com/fantuz/prolink#download-and-run">Setup guide ↗</a></div>
+</section>
+<details id="format"><summary>Local replay, file format and limits</summary>
+<p>Open a local Studio JSON session or a classic PCAP or PCAPNG capture. Files stay in this tab. Seeking reconstructs the event history. Exit replay to resume your previous decks. Save JSON exports the session, including events hidden by the filter.</p>
+<p><button id="example">Download demo JSON ↓</button> &nbsp; <a href="https://github.com/fantuz/prolink/blob/main/captures/S06-load-and-play/run.pcap">Prolink S06 sample capture ↗</a></p>
+<p>Studio JSON uses elapsed milliseconds and ordered OSC messages. Player IDs run from 1 to 6. Each beat carries the beat within the bar and effective BPM. A status message carries BPM, playback state, master and sync flags. The simulated tracks are tempo presets. Cue resets the local beat clock. The OSC timeline contains messages only.</p>
+<pre>{
+  "format": "prolink-studio/1",
+  "durationMs": 1000,
+  "events": [
+    {"ms":0,"address":"/prolink/master","args":[1]},
+    {"ms":0,"address":"/prolink/player/1/beat","args":[1,120]},
+    {"ms":0,"address":"/prolink/master/beat","args":[1,120,1]},
+    {"ms":500,"address":"/prolink/player/1/beat","args":[2,120]}
+  ]
+}</pre>
+<p>Capture replay decodes unencrypted CDJ beat and status messages on Ethernet / IPv4 / UDP, including VLAN frames. It skips unrelated traffic, starts at the first recognized packet and derives master events from player status. Beat-only recordings can lack a master. Bars count observed downbeats since the start of replay. Missing values appear as dashes.</p>
+<p>Up to 32 MiB per file, 50,000 messages and 24 hours. Two players are shown. The monitor includes all supported players. Use the native <code>prolink pcap</code> command for wider protocol inspection.</p>
+</details>
+</main>
+<footer><span>Built for <a href="https://github.com/fantuz/prolink">fantuz/prolink</a> · Based on <a href="https://github.com/usr-ein/prolink">usr-ein/prolink</a></span><a href="https://fantuz.github.io/">All projects ↗</a></footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const tracks = [["Night Ferry",124],["Pulse Garden",132],["Low Orbit",108],["Transit",140],["Silver Line",128]];
+const tag = {"beat":"if","status":"fsii","onair":"i","stopped":"","gone":""};
+const FORMAT = "prolink-studio/1", MAX = 50000, DAY = 86400000;
+const masterBeat = "/prolink/master/beat", masterPath = "/prolink/master";
+const address = (id,event) => "/prolink/player/"+id+"/"+event;
+const period = deck => 60000 / deck.bpm;
+const stamp = t => String(Math.floor(t/60000)).padStart(2,"0")+":"+String(Math.floor(t/1000)%60).padStart(2,"0")+"."+Math.floor(t%1000/100);
+const deck = (id,bpm=0) => ({id,bpm,beat:0,bar:0,playing:false,sync:false,next:0,time:0,known:false});
+let live, replay = null, held = false, frameAt, fileKey = 0;
+const state = () => replay || live;
+const ui = [0,1].map(i=>{
+    const node = $("deck").content.firstElementChild.cloneNode(true);
+    $("decks").append(node);
+    const find = cls => node.querySelector("."+cls);
+    const refs={node,rotor:find("rotor"),lights:Array.from(node.querySelectorAll("i")),value:find("bpm span"),tempo:node.querySelector("input")};
+    for(const key of ["id","state","number","bar","beat","load","go","cue","sync","master","captured"]) refs[key]=find(key);
+    tracks.forEach(([name,bpm],j)=>refs.load.add(new Option(name+" · "+bpm,j)));
+    refs.load.setAttribute("aria-label","Load deck "+(i+1));
+    refs.tempo.setAttribute("aria-label","Deck "+(i+1)+" BPM");
+    refs.load.onchange=()=>control(i,"load",+refs.load.value);
+    refs.tempo.oninput=()=>control(i,"tempo",+refs.tempo.value);
+    for(const action of ["go","cue","sync","master"]) refs[action].onclick=()=>control(i,action);
+    return refs;
+});
+function drawDecks(){
+    const s=state();
+    s.decks.forEach((d,i)=>{
+        const u=ui[i], master=d.id===s.master;
+        u.node.classList.toggle("playing",d.playing);
+        u.node.setAttribute("aria-label","Deck "+d.id);
+        u.id.textContent=String(d.id).padStart(2,"0");
+        u.load.hidden=!!replay;
+        u.captured.hidden=!replay;
+        u.captured.textContent=d.known?"Recorded events":"No events";
+        if(!replay) u.load.value=d.track;
+        u.state.textContent=(d.playing?"Playing":replay?"Idle":"Ready")+(master?" · Master":d.sync?" · Sync":"");
+        u.value.textContent=d.bpm?d.bpm.toFixed(1):"—";
+        u.number.textContent=d.beat||"–";
+        u.beat.textContent="Beat "+(d.beat||"–")+"/4";
+        u.bar.textContent="Bar "+(d.bar||"–");
+        u.lights.forEach((el,k)=>el.classList.toggle("hot",d.beat===k+1));
+        u.tempo.value=d.bpm;
+        u.node.querySelector("output").textContent=d.bpm?d.bpm.toFixed(1):"–";
+        u.node.querySelector(".fader").hidden=!!replay;
+        u.node.querySelector(".buttons").hidden=!!replay;
+        u.tempo.disabled=d.sync;
+        u.go.textContent=d.playing?"Ⅱ Pause":"▶ Play";
+        u.master.disabled=master;
+        u.master.setAttribute("aria-pressed",master);
+        u.sync.disabled=master;
+        u.sync.setAttribute("aria-pressed",d.sync);
+    });
+}
+function drawLog(){
+    if(held) return;
+    const s=state(),n=replay?s.cursor:s.events.length, filter=$("filter").value;
+    $("count").textContent=n.toLocaleString()+" messages · "+(replay?"click timeline to seek":"8 s window")+" · preview only";
+    const rows=[];
+    for(let j=n-1;j>=0&&rows.length<5;j--){
+        const {ms,address:path,args}=s.events[j], kind=path.split("/").pop();
+        if(filter==="master"?!path.startsWith(masterPath):filter!=="all"&&kind!==filter)continue;
+        const types=path===masterPath?"i":path===masterBeat?"ifi":tag[kind];
+        const row=document.createElement("div");
+        row.className="event";
+        const i=s.decks.findIndex(d=>path.startsWith(address(d.id,"")));
+        if(i>=0) row.style.setProperty("--accent",i?"var(--b)":"var(--a)");
+        [stamp(ms),path,types?","+types:"—",args.map((v,k)=>types[k]==="f"?v.toFixed(2):v).join("  ")||"—"].forEach((str,k)=>{
+            const el=document.createElement(k===1?"strong":"span");
+            el.textContent=str;
+            row.append(el);
+        });
+        rows.push(row);
+    }
+    $("feed").replaceChildren(...rows);
+    if(!rows.length) $("feed").textContent="Waiting for matching events…";
+}
+// Static replay timeline, rolling eight-second live view, independent playhead.
+let previousView,previousEnd=0,previousCount=0;
+function timeline(){
+    const s=state(),canvas=$("timeline"),width=canvas.clientWidth;
+    const ratio=Math.min(2,devicePixelRatio||1);
+    const from=replay?0:Math.max(0,s.ms-8000),span=replay?s.durationMs:8000;
+    const x=time=>width*(time-from)/span;
+    $("cursor").style.left=Math.min(width-2,x(s.ms))+"px";
+    if(previousView===s&&canvas.width===Math.round(width*ratio)&&
+        (replay||previousCount===s.events.length&&(s.ms<8000||s.ms-previousEnd<40)))return;
+    const ids=s.decks.map(d=>d.id),colors=["#b4f29e","#b5b2ff"];
+    if(previousView!==s){
+        $("lane1").textContent="Deck "+String(ids[0]).padStart(2,"0");
+        $("lane2").textContent="Deck "+String(ids[1]).padStart(2,"0");
+        canvas.style.cursor=replay?"pointer":"default";
+    }
+    previousView=s;previousEnd=s.ms;previousCount=s.events.length;
+    if(canvas.width!==Math.round(width*ratio)||canvas.height!==Math.round(54*ratio)){
+        canvas.width=Math.round(width*ratio);canvas.height=Math.round(54*ratio);
+    }
+    const ctx=canvas.getContext("2d");
+    ctx.setTransform(ratio,0,0,ratio,0,0);
+    ctx.fillStyle="#243235";ctx.fillRect(0,0,width,54);
+    ctx.fillStyle="#39484a";
+    for(let i=1;i<16;i++)ctx.fillRect(i*width/16,0,1,54);
+    for(let i=0;i<3;i++)ctx.fillRect(0,9+i*18,width,1);
+    let right=width;
+    for(let i=s.events.length-1;i>=0;i--){
+        const {ms,address:path,args}=s.events[i];
+        if(path===masterPath){
+            const left=Math.max(0,x(ms));
+            ctx.fillStyle=colors[ids.indexOf(args[0])]||"#526065";
+            if(args[0])ctx.fillRect(left,42,right-left,6);
+            right=left;
+        }
+        if(ms<from&&right===0)break;
+        if(ms<from||path===masterBeat||!path.endsWith("/beat"))continue;
+        const lane=ids.indexOf(+path.split("/")[3]);
+        if(lane<0)continue;
+        const down=args[0]===1;
+        ctx.fillStyle=colors[lane];
+        ctx.fillRect(x(ms),lane*18+(down?2:5),down?3:2,down?14:8);
+    }
+}
+$("timeline").onclick=event=>{
+    if(!replay)return;
+    const area=event.target.getBoundingClientRect();
+    seek(Math.round((event.clientX-area.left)/area.width*replay.durationMs));
+    render();
+};
+function render(){
+    drawDecks();drawLog();
+    $("mode").textContent=replay?"Session replay":"Two decks";
+    $("replay").hidden=!replay;
+    $("reset").hidden=!!replay;
+    if(replay){
+        $("run").textContent=replay.running?"Ⅱ Pause":replay.ms>=replay.durationMs?"↺ Replay":"▶ Play";
+        $("seek").value=replay.ms;
+        $("at").textContent=stamp(replay.ms);
+    }
+}
+function unhold(){
+    held=false;
+    $("hold").textContent="Hold log";
+    $("hold").setAttribute("aria-pressed","false");
+}
+function report(message=""){
+    $("error").textContent=message;$("error").hidden=!message;
+}
+function emit(path,...args){
+    if(live.events.length>=MAX)return;
+    live.events.push({ms:Math.round(live.ms),address:path,args});
+}
+function status(d){
+    emit(address(d.id,"status"),d.bpm,d.playing?"playing":"paused",+(live.master===d.id),+d.sync);
+}
+function pulse(d){
+    d.beat=d.beat%4+1;
+    if(d.beat===1)d.bar++;
+    d.time=live.ms;
+    d.next=live.ms+period(d);
+    emit(address(d.id,"beat"),d.beat,d.bpm);
+    if(d.id===live.master)emit(masterBeat,d.beat,d.bpm,d.id);
+}
+function align(d,m){
+    d.bpm=m.bpm;
+    if(m.playing&&d.playing){
+        d.beat=m.beat;d.bar=m.bar;d.next=m.next;d.time=m.time;
+    }
+}
+function handover(d){
+    const old=live.decks[live.master-1];
+    if(old===d)return;
+    old.sync=d.sync;d.sync=false;live.master=d.id;
+    emit(masterPath,d.id);
+    live.decks.forEach(status);
+}
+function control(i,action,value){
+    if(replay)return;
+    const d=live.decks[i],other=live.decks[1-i];
+    if(action==="go"&&!d.playing){
+        if(!other.playing&&live.master!==d.id)handover(d);
+        d.playing=true;
+        status(d);
+        if(d.sync&&other.playing)align(d,other);
+        else pulse(d);
+        if(other.sync&&other.playing)align(other,d);
+    }else if(["go","cue","load"].includes(action)){
+        if(d.playing)emit(address(d.id,"stopped"));
+        d.playing=false;
+        if(d.id===live.master&&other.playing)handover(other);
+        if(action!=="go"){d.beat=d.bar=0;d.time=0;}
+        if(action==="load"){
+            d.track=value;d.bpm=tracks[value][1];d.sync=false;
+            if(other.sync){align(other,d);status(other);}
+        }
+        status(d);
+    }else if(action==="master"){
+        handover(d);
+    }else if(action==="sync"){
+        d.sync=!d.sync;
+        if(d.sync)align(d,other);
+        status(d);
+    }else if(action==="tempo"){
+        const fraction=d.playing?(d.next-live.ms)/period(d):1;
+        d.bpm=value;
+        d.next=live.ms+fraction*period(d);d.time=d.next-period(d);
+        status(d);
+        if(other.sync){align(other,d);status(other);}
+    }
+    render();
+}
+const intro=$("hint").textContent;
+function reset(){
+    live={decks:[deck(1,tracks[0][1]),deck(2,tracks[1][1])],ms:0,master:1,events:[]};
+    live.decks.forEach((d,i)=>d.track=i);
+    emit(masterPath,1);live.decks.forEach(status);
+    leave();
+}
+function leave(){
+    replay=null;fileKey++;report();unhold();$("filter").value="all";
+    $("hint").textContent=intro;
+    render();
+}
+function demo(){
+    const events=[];
+    function add(ms,path,...args){events.push({ms,address:path,args});}
+    add(0,masterPath,1);
+    add(0,address(1,"status"),120,"playing",1,0);
+    add(0,address(2,"status"),130,"paused",0,0);
+    let ms=0;
+    for(let k=0;k<40;k++){
+        const beat=k%4+1,bpm=k<24?120:132;
+        if(k===8)add(ms,address(2,"status"),120,"playing",0,1);
+        if(k===16){
+            add(ms,masterPath,2);add(ms,address(1,"status"),120,"playing",0,1);add(ms,address(2,"status"),120,"playing",1,0);
+        }
+        if(k===24){add(ms,address(1,"status"),132,"playing",0,1);add(ms,address(2,"status"),132,"playing",1,0);}
+        if(k===32){add(ms,address(1,"stopped"));add(ms,address(1,"status"),132,"paused",0,0);}
+        if(k<32)add(ms,address(1,"beat"),beat,bpm);
+        if(k>=8)add(ms,address(2,"beat"),beat,bpm);
+        add(ms,masterBeat,beat,bpm,k<16?1:2);
+        ms=Math.round(ms+60000/bpm);
+    }
+    add(ms,address(2,"stopped"));add(ms,masterPath,0);
+    return {format:FORMAT,durationMs:ms,events};
+}
+function apply(e){
+    const {address:path,args,ms}=e,s=replay;
+    if(path===masterPath){s.master=args[0];return;}
+    if(path===masterBeat){s.master=args[2];return;}
+    const [, , ,id,kind]=path.split("/");
+    const d=s.decks.find(d=>d.id===+id);
+    if(!d)return;
+    d.known=true;
+    if(kind==="beat"){
+        [d.beat,d.bpm]=args;
+        if(d.beat===1)d.bar++;
+        d.playing=true;d.time=ms;
+    }else if(kind==="status"){
+        d.bpm=args[0];d.playing=args[1]==="playing";d.sync=args[3]===1;
+        if(args[2]===1)s.master=d.id;
+        else if(args[2]===0&&s.master===d.id)s.master=0;
+    }else if(kind==="stopped"||kind==="gone"){
+        d.playing=false;
+        if(kind==="gone"&&s.master===d.id)s.master=0;
+    }
+}
+function seek(ms){
+    const s=replay;
+    if(ms<s.ms){
+        s.cursor=0;s.master=0;
+        s.decks=s.ids.map(id=>deck(id));
+    }
+    s.ms=Math.min(ms,s.durationMs);
+    const before=s.cursor;
+    while(s.cursor<s.events.length&&s.events[s.cursor].ms<=s.ms)apply(s.events[s.cursor++]);
+    if(before!==s.cursor)render();
+    if(s.ms>=s.durationMs){s.running=false;render();}
+}
+function openSession(data,name,run=false){
+    const players=new Set();
+    for(const e of data.events){
+        const digit=e.address.split("/")[3];
+        if(Number(digit)>0)players.add(+digit);
+    }
+    for(const id of [1,2])if(players.size<2)players.add(id);
+    const ids=Array.from(players).slice(0,2).sort((a,b)=>a-b);
+    report();unhold();fileKey++;
+    $("filter").value="all";$("rate").value="1";
+    $("hint").textContent=run?"Deck 2 joins at 0:04 and takes the lead at 0:08. Both players speed up at 0:12.":"Replay uses recorded timestamps. Drag the position slider or change the speed. Your files stay in this tab.";
+    $("source").textContent=name+" · "+data.events.length.toLocaleString()+" messages"+(players.size>2?" · first two players shown":"");
+    $("duration").textContent=stamp(data.durationMs);
+    $("seek").max=data.durationMs;
+    const first=data.events.find(e=>e.address.endsWith("/beat"));
+    $("first").disabled=!first;
+    $("first").onclick=()=>{if(first){seek(first.ms);render();}};
+    replay={events:data.events,durationMs:data.durationMs,ms:0,master:0,cursor:0,ids,decks:ids.map(id=>deck(id)),running:run};
+    seek(0);render();
+}
+function tick(now){
+    const dt=Math.min(500,now-(frameAt??now));
+    frameAt=now;
+    const s=state();
+    if(replay&&s.running){
+        seek(s.ms+dt*Number($("rate").value));
+        $("seek").value=s.ms;$("at").textContent=stamp(s.ms);
+    }else if(!replay&&live.decks.some(d=>d.playing)){
+        const target=s.ms+dt,previous=s.events.length;
+        for(;;){
+            const next=s.decks.filter(d=>d.playing&&d.next<=target).sort((a,b)=>a.next-b.next)[0];
+            if(!next)break;
+            s.ms=next.next;pulse(next);
+        }
+        s.ms=target;
+        if(s.events.length>=MAX){
+            s.decks.forEach(d=>d.playing=false);
+            report("Recording full. Save JSON, then reset to start a new session.");
+            render();
+        }else if(previous!==s.events.length)render();
+    }
+    timeline();
+    const nowText=stamp(s.ms);
+    if($("clock").textContent!==nowText)$("clock").textContent=nowText;
+    s.decks.forEach((d,i)=>{
+        const phase=d.beat&&d.playing&&d.bpm?Math.min(1,(s.ms-d.time)/period(d)):0;
+        const angle="rotate("+(Math.max(0,d.beat-1)+phase)*90+")";
+        if(ui[i].rotor.getAttribute("transform")!==angle)ui[i].rotor.setAttribute("transform",angle);
+    });
+    requestAnimationFrame(tick);
+}
+function download(data,name){
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));
+    link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+}
+$("example").onclick=()=>download(demo(),"prolink-demo.json");
+$("save").onclick=()=>download({format:FORMAT,durationMs:replay?replay.durationMs:Math.max(1000,Math.ceil(live.ms)),events:state().events},"prolink-session.json");
+$("demo").onclick=()=>openSession(demo(),"Master handover",true);
+$("exit").onclick=leave;$("reset").onclick=reset;
+$("filter").onchange=()=>{unhold();drawLog();};
+$("hold").onclick=()=>{
+    if(held){unhold();drawLog();}
+    else{held=true;$("hold").textContent="Resume log";$("hold").setAttribute("aria-pressed","true");}
+};
+$("run").onclick=()=>{
+    if(replay.ms>=replay.durationMs)seek(0);
+    replay.running=!replay.running;render();
+};
+$("seek").oninput=()=>{seek(+$("seek").value);render();};
+document.querySelector('a[href="#format"]').onclick=()=>$("format").open=true;
+
+function check(valid,message="Invalid or incomplete capture. Try a Studio JSON, PCAP or PCAPNG file."){
+    if(!valid)throw new Error(message);
+}
+function parseSession(data){
+    check(data?.format===FORMAT&&Array.isArray(data.events)&&data.events.length&&data.events.length<=MAX&&
+        Number.isInteger(data.durationMs)&&data.durationMs>0&&data.durationMs<=DAY,
+        "Expected prolink-studio/1 with a duration and 1–50,000 events. See the replay guide.");
+    let previous=0;
+    const integer=(n,lo,hi)=>Number.isInteger(n)&&n>=lo&&n<=hi;
+    const bpm=n=>Number.isFinite(n)&&n>=0&&n<=1500;
+    const events=data.events.map((event,i)=>{
+        const {ms,address:path,args}=event||{};
+        const error="Invalid Studio event "+(i+1)+". Check the time, address and arguments.";
+        check(integer(ms,previous,data.durationMs)&&typeof path==="string"&&Array.isArray(args),error);
+        previous=ms;
+        const [a,b,c,d]=args;
+        if(path===masterPath)check(args.length===1&&integer(a,0,6),error);
+        else if(path===masterBeat)check(args.length===3&&integer(a,0,4)&&bpm(b)&&integer(c,1,6),error);
+        else{
+            const match=path.match(/^\/prolink\/player\/[1-6]\/(beat|status|stopped|gone|onair)$/);
+            check(match&&tag[match[1]].length===args.length,error);
+            if(match[1]==="beat")check(integer(a,0,4)&&bpm(b),error);
+            if(match[1]==="status")check(bpm(a)&&typeof b==="string"&&/^[\w -]{1,32}$/.test(b)&&integer(c,-1,1)&&integer(d,-1,1),error);
+            if(match[1]==="onair")check(integer(a,-1,1),error);
+        }
+        return {ms,address:path,args};
+    });
+    return {events,durationMs:data.durationMs};
+}
+// Only read Ethernet / IPv4 UDP datagrams. Ignore all other payloads and
+// addresses. Field layout follows prolink-proto's beat.rs and status.rs.
+function parseCapture(buffer){
+    const view=new DataView(buffer),len=buffer.byteLength,events=[];
+    const u=i=>view.getUint8(i),be=i=>view.getUint16(i);
+    const signature=[81,115,112,116,49,87,109,74,79,76];
+    let origin=null,ms=0,master=0,blocks=0;
+    function add(path,...args){
+        check(events.length<MAX&&ms<=DAY,"Capture exceeds 50,000 messages or 24 hours. Open a shorter excerpt.");
+        events.push({ms,address:path,args});
+    }
+    function packet(p,cap,time){
+        const end=p+cap;
+        if(cap<14)return;
+        let type=be(p+12);p+=14;
+        while((type===0x8100||type===0x88a8)&&p+4<=end){type=be(p+2);p+=4;}
+        if(type!==0x800||p+20>end||u(p)>>4!==4||u(p+9)!==17||(be(p+6)&0x3fff))return;
+        const ihl=(u(p)&15)*4,ipEnd=p+be(p+2);
+        p+=ihl;
+        if(ihl<20||p+8>end)return;
+        const port=be(p+2),size=be(p+4)-8;
+        p+=8;
+        if(size<0x24||p+size>Math.min(end,ipEnd)||(port!==50001&&port!==50002))return;
+        if(!signature.every((b,i)=>u(p+i)===b)||u(p+31)!==1)return;
+        const id=u(p+0x21),kind=u(p+10);
+        if(id<1||id>6)return;
+        const beat=port===50001&&kind===0x28&&size>=0x60;
+        const status=port===50002&&kind===0x0a&&size>=0x94;
+        if(!beat&&!status)return;
+        const raw=be(p+(beat?0x5a:0x92)),pitch=view.getUint32(p+(beat?0x54:0x8c));
+        const bpm=raw===65535||pitch>0x200000?0:Math.round(raw*pitch/1048576)/100;
+        if(origin===null)origin=time;
+        ms=Math.max(ms,Math.round(time-origin));
+        if(beat){
+            const n=u(p+0x5c),position=n<=4?n:0;
+            add(address(id,"beat"),position,bpm);
+            if(id===master)add(masterBeat,position,bpm,id);
+        }else{
+            const flags=u(p+0x89),lead=!!(flags&32);
+            const next=lead?id:master===id?0:master;
+            if(next!==master){master=next;add(masterPath,master);}
+            const mode=(flags&64)?"playing":u(p+0x7b)===0?"empty":"paused";
+            add(address(id,"status"),bpm,mode,+lead,+!!(flags&16));
+        }
+    }
+    check(len>=24);
+    let le=false;
+    const short=i=>view.getUint16(i,le),word=i=>view.getUint32(i,le);
+    const magic=word(0);
+    if(magic===0x0a0d0d0a){
+        let interfaces=[];
+        for(let p=0;p<len;){
+            check(p+12<=len&&++blocks<=500000);
+            const type=word(p);
+            if(type===0x0a0d0d0a){
+                le=view.getUint32(p+8)===0x4d3c2b1a;
+                check(word(p+8)===0x1a2b3c4d);
+                interfaces=[];
+            }
+            const length=word(p+4),stop=p+length-4;
+            check(length>=12&&length%4===0&&p+length<=len&&word(stop)===length);
+            if(type===1){
+                check(length>=20&&interfaces.length<1024);
+                let unit=.001;
+                for(let i=p+16;i+4<=stop;){
+                    const key=short(i),size=short(i+2);
+                    if(!key)break;
+                    check(i+4+size<=stop);
+                    if(key===9&&size===1){
+                        const exp=u(i+4);
+                        unit=1000/(exp&128?2**(exp&127):10**exp);
+                    }
+                    i+=4+4*Math.ceil(size/4);
+                }
+                interfaces.push({ethernet:short(p+8)===1,unit});
+            }else if(type===6){
+                check(length>=32);
+                const iface=interfaces[word(p+8)],cap=word(p+20);
+                check(p+28+cap<=stop);
+                if(iface?.ethernet)packet(p+28,cap,(word(p+12)*4294967296+word(p+16))*iface.unit);
+            }
+            p+=length;
+        }
+    }else{
+        le=magic===0xd4c3b2a1||magic===0x4d3cb2a1;
+        check([0xa1b2c3d4,0xa1b23c4d].includes(word(0)));
+        check((word(20)&65535)===1,"Only Ethernet captures are supported.");
+        const unit=word(0)===0xa1b23c4d?.000001:.001;
+        for(let p=24;p<len;){
+            check(p+16<=len&&++blocks<=500000);
+            const cap=word(p+8);
+            check(p+16+cap<=len);
+            packet(p+16,cap,word(p)*1000+word(p+4)*unit);
+            p+=16+cap;
+        }
+    }
+    check(events.length,"No supported CDJ beat or status packets found. Try the S06 sample linked in the replay guide.");
+    return {events,durationMs:Math.min(DAY,ms+1000)};
+}
+$("open").onclick=()=>$("file").click();
+$("file").onchange=async event=>{
+    const file=event.target.files[0];event.target.value="";
+    if(!file)return;
+    const key=++fileKey;
+    try{
+        check(file.size>0&&file.size<=32*1024*1024,"Choose a nonempty file up to 32 MiB.");
+        const buffer=await file.arrayBuffer();
+        if(key!==fileKey)return;
+        const data=/\.json$/i.test(file.name)?parseSession(JSON.parse(new TextDecoder().decode(buffer))):parseCapture(buffer);
+        openSession(data,file.name);
+    }catch(err){
+        if(key===fileKey)report(err instanceof SyntaxError?"Invalid JSON. Download the example in the replay guide.":err.message);
+    }
+};
+reset();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
