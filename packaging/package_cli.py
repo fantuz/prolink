@@ -32,7 +32,7 @@ SOURCE_PATHS = (
     "crates", "desktop", "packaging", ".github/workflows/package-cli.yml",
     "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md", "docs/DESKTOP.md",
     "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md",
-    "docs/images", "docs/ENCRYPTED-LINK.md",
+    "docs/images", "docs/ENCRYPTED-LINK.md", "docs/RX3-USB-LINK-EXPORT.md",
     "tools/deck_qualification.py", "tools/test_deck_qualification.py", "tools/virtual_cdj_check.py",
 )
 
@@ -81,16 +81,24 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
         raise ValueError("Missing offline CLI commands")
     if offline and commands & {
         "interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo",
-        "browse", "pull-db", "test-deck", "virtual-cdj",
+        "browse", "pull-db", "test-deck", "virtual-cdj", "link-export",
     }:
         raise ValueError("Windows offline artifact exposes live network operations")
     if not offline:
-        if not {"devices", "serve", "test-deck", "virtual-cdj"} <= commands:
+        if not {"devices", "serve", "test-deck", "virtual-cdj", "link-export"} <= commands:
             raise ValueError("Live artifact lacks discovery, serving or a local deck command")
         # Opening help must work without sending packets or running rekordbox.
         local_help = run([exe, "virtual-cdj", "--help"], stage, capture=True, timeout=10)
         if b"--seconds" not in local_help or b"--root-count" not in local_help:
             raise ValueError("Missing Virtual CDJ duration or root count option")
+        link_help = run([exe, "link-export", "--help"], stage, capture=True, timeout=10)
+        if any(flag not in link_help for flag in (b"--interface", b"--usb", b"--stop-on-stdin-eof")):
+            raise ValueError("Missing supervised RX3 USB Link Export options")
+        # No real interface, MIDI output or library is needed for this check.
+        missing = subprocess.run([exe, "link-export", "--usb", "unused"], cwd=stage,
+                                 capture_output=True, timeout=10)
+        if missing.returncode != 1 or b"--interface" not in missing.stderr or b"LINK_EXPORT_READY" in missing.stdout:
+            raise ValueError("Link Export must reject a missing USB adapter before startup")
     if wired:
         if not {"interfaces", "devices", "status", "serve", "browse", "pull-db"} <= commands or commands & {
             "announce", "media", "rpcinfo", "osc",
@@ -179,7 +187,8 @@ def check_archive(path: Path, stage: Path, binaries: list[tuple[Path, bool]], *,
         entries = {"bin/" + exe.name for exe, _ in binaries}
         expected = entries | {"LICENSE", "BUILD.json", "source/Cargo.lock", "source/VERSION",
                               "source/.cargo/config.toml", "source/packaging/package_cli.py",
-                              "source/tools/virtual_cdj_check.py", "source/docs/images/virtual-cdj.png"}
+                              "source/tools/virtual_cdj_check.py", "source/docs/images/virtual-cdj.png",
+                              "source/docs/RX3-USB-LINK-EXPORT.md"}
         names = package.namelist()
         if (not expected.issubset(names) or {name for name in names if name.startswith("bin/")} != entries
                 or len(names) != len(set(names)) or package.testzip() is not None):
