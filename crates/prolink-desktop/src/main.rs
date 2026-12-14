@@ -147,11 +147,13 @@ mod tests {
     }
 
     #[test]
-    fn role_flag_parses_both_roles() {
+    fn role_flag_parses_all_roles() {
         let share = Args::try_parse_from(["prolink-desktop", "--role", "share"]).unwrap();
         assert_eq!(share.role, Some(Role::Share));
         let deck = Args::try_parse_from(["prolink-desktop", "--role", "test-deck"]).unwrap();
         assert_eq!(deck.role, Some(Role::TestDeck));
+        let cdj = Args::try_parse_from(["prolink-desktop", "--role", "virtual-cdj"]).unwrap();
+        assert_eq!(cdj.role, Some(Role::VirtualCdj));
     }
 
     #[test]

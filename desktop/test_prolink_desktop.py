@@ -7,7 +7,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import prolink_desktop as desktop
 
@@ -103,6 +103,102 @@ class TestDeckTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "export.pdb"):
                 desktop.test_deck(SimpleNamespace(live="helper"), Path(tmp))
             capture.assert_not_called()
+
+
+class VirtualCdjTests(unittest.TestCase):
+    started = json.dumps({"schema_version": 1, "event": "started"})
+    linked = json.dumps({"schema_version": 1, "event": "linked", "server": 17, "categories": 8})
+
+    def fake_session(self, code, root_count=False):
+        real_spawn = desktop.spawn
+        with patch.object(desktop, "spawn", side_effect=lambda argv, **opts: real_spawn(
+                (sys.executable, "-u", "-c", "import sys; " + code), **opts)) as spawn:
+            session = desktop.VirtualCdjSession(SimpleNamespace(live="live"), root_count)
+        self.addCleanup(self.finalize, session)
+        expected = ("live", "virtual-cdj", "--seconds", "45", "--stop-on-stdin-eof")
+        spawn.assert_called_once_with(expected + (("--root-count",) if root_count else ()), owner=True)
+        return session
+
+    @staticmethod
+    def finalize(session):
+        session.stop()
+        if session.proc.poll() is None:
+            session.proc.kill()
+        session.proc.wait()
+        for thread in session.readers:
+            thread.join(timeout=1)
+
+    def wait(self, predicate):
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.fail("Virtual CDJ helper did not reach the expected state")
+
+    def test_idle_announcement_ignores_results_on_stderr_and_stops_on_eof(self):
+        session = self.fake_session(f"print({self.started!r}); print({self.linked!r}, file=sys.stderr); "
+                                    "sys.stdin.read()")
+        self.wait(lambda: session.started)
+        self.assertIn("No library requests", session.status(False))
+        session.stop()
+        self.wait(session.tick)
+        self.assertEqual(session.proc.returncode, 0)
+        self.assertIsNone(session.result)
+        self.assertFalse(session.invalid)
+
+    def test_only_the_requested_result_is_shown_and_close_waits_for_exit(self):
+        session = self.fake_session(f"print({self.started!r}); print({self.linked!r}); sys.stdin.read()", True)
+        self.wait(lambda: session.result is not None)
+        self.assertIn("Server 17 returned 8", session.status(False))
+        role = desktop.VirtualCdj.__new__(desktop.VirtualCdj)
+        role.session, role.root, role.stop_button, role.status = session, Mock(), Mock(), Mock()
+        role.close()
+        role.root.destroy.assert_not_called()
+        self.wait(session.tick)
+        role.poll()
+        role.root.destroy.assert_called_once()
+        self.assertEqual(session.proc.returncode, 0)
+        self.assertIsNone(role.session)
+
+    def test_invalid_unrequested_or_out_of_order_events_stop_the_helper(self):
+        for rows, request in [
+            ([self.linked], True), ([self.started, self.linked], False),
+            ([self.started, self.linked, self.linked], True),
+            ([self.started, self.linked.replace("17", "false")], True),
+            ([self.started, self.linked.replace("8", "-1")], True),
+            ([self.started, self.linked.replace("1,", "2,")], True),
+            ([self.started, self.linked[:-1] + ', "label": "untrusted"}'], True),
+            (["x" * 512], True),
+        ]:
+            with self.subTest(rows=rows, request=request):
+                stdout = "\n".join(rows)
+                session = self.fake_session(f"print({stdout!r}); sys.stdin.read()", request)
+                self.wait(session.tick)
+                self.assertTrue(session.invalid)
+                self.assertIn("Unexpected", session.status(True))
+
+    def test_exit_without_linked_event_does_not_claim_a_count(self):
+        session = self.fake_session(f"print({self.started!r})", True)
+        self.wait(session.tick)
+        self.assertIn("without a category count", session.status(True))
+
+    def test_failed_exit_overrides_an_earlier_result(self):
+        session = self.fake_session(f"print({self.started!r}); print({self.linked!r}); sys.exit(1)", True)
+        self.wait(session.tick)
+        self.assertIn("failed", session.status(True))
+
+    def test_unresponsive_helper_is_reaped_after_the_grace_period(self):
+        session = self.fake_session(f"import time; print({self.started!r}); time.sleep(30)")
+        self.wait(lambda: session.started)
+        session.deadline = 0
+        self.assertFalse(session.tick())
+        self.assertTrue(session.stopping)
+        self.assertTrue(session.proc.stdin.closed)
+        session.deadline = 0
+        self.wait(session.tick)
+        self.assertIsNotNone(session.proc.returncode)
+        self.assertIn("did not stop", session.status(True))
 
 
 class AdapterTests(unittest.TestCase):

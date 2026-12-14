@@ -117,6 +117,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           env -u WAYLAND_DISPLAY xvfb-run -a timeout 60 "target/$TARGET/release/prolink-desktop" --role test-deck --smoke-exit
+          env -u WAYLAND_DISPLAY xvfb-run -a timeout 60 "target/$TARGET/release/prolink-desktop" --role virtual-cdj --smoke-exit
       - name: Build the .deb and .tar.gz and check their contents
         if: runner.os == 'Linux'
         env:

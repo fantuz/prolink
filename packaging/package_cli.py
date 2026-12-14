@@ -32,7 +32,8 @@ SOURCE_PATHS = (
     "crates", "desktop", "packaging", ".github/workflows/package-cli.yml",
     "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md", "docs/DESKTOP.md",
     "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md",
-    "tools/deck_qualification.py", "tools/test_deck_qualification.py",
+    "docs/images", "docs/ENCRYPTED-LINK.md",
+    "tools/deck_qualification.py", "tools/test_deck_qualification.py", "tools/virtual_cdj_check.py",
 )
 
 
@@ -78,10 +79,18 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     commands = {line.split()[0] for line in help_text.splitlines() if line.startswith("  ") and line.split()}
     if not {"tracks", "pcap", "doctor"} <= commands:
         raise ValueError("Missing offline CLI commands")
-    if offline and commands & {"interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo", "browse", "pull-db", "test-deck"}:
+    if offline and commands & {
+        "interfaces", "devices", "status", "announce", "serve", "media", "rpcinfo",
+        "browse", "pull-db", "test-deck", "virtual-cdj",
+    }:
         raise ValueError("Windows offline artifact exposes live network operations")
-    if not offline and not {"devices", "serve", "test-deck"} <= commands:
-        raise ValueError("Live artifact lacks device discovery or serving help")
+    if not offline:
+        if not {"devices", "serve", "test-deck", "virtual-cdj"} <= commands:
+            raise ValueError("Live artifact lacks discovery, serving or a local deck command")
+        # Opening help must work without sending packets or running rekordbox.
+        local_help = run([exe, "virtual-cdj", "--help"], stage, capture=True, timeout=10)
+        if b"--seconds" not in local_help or b"--root-count" not in local_help:
+            raise ValueError("Missing Virtual CDJ duration or root count option")
     if wired:
         if not {"interfaces", "devices", "status", "serve", "browse", "pull-db"} <= commands or commands & {
             "announce", "media", "rpcinfo", "osc",
@@ -169,7 +178,8 @@ def check_archive(path: Path, stage: Path, binaries: list[tuple[Path, bool]], *,
     with zipfile.ZipFile(path) as package:
         entries = {"bin/" + exe.name for exe, _ in binaries}
         expected = entries | {"LICENSE", "BUILD.json", "source/Cargo.lock", "source/VERSION",
-                              "source/.cargo/config.toml", "source/packaging/package_cli.py"}
+                              "source/.cargo/config.toml", "source/packaging/package_cli.py",
+                              "source/tools/virtual_cdj_check.py", "source/docs/images/virtual-cdj.png"}
         names = package.namelist()
         if (not expected.issubset(names) or {name for name in names if name.startswith("bin/")} != entries
                 or len(names) != len(set(names)) or package.testzip() is not None):

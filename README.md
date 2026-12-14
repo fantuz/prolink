@@ -49,13 +49,16 @@ Choose **Prolink Desktop** for a graphical app. These links download the latest 
 For terminal use, choose a **portable CLI ZIP** under [Releases → Assets](https://github.com/fantuz/prolink/releases). Check the download against `SHA256SUMS`. GitHub's **Source code** archives are for developers.
 
 <p align="center">
-  <a href="docs/DESKTOP.md"><img src="docs/images/choose-role.png" alt="Choose Share / Monitor or Test Deck when starting Prolink Desktop" width="38%"></a>
-  <a href="docs/DESKTOP.md#test-deck-try-an-export-without-a-cdj"><img src="docs/images/test-deck.png" alt="Test Deck showing a three-track demo playlist and three successful local file reads" width="59%"></a>
+  <a href="docs/DESKTOP.md"><img src="docs/images/choose-role.png" alt="Choose Share / Monitor, Test Deck or Virtual CDJ at startup" width="30%"></a>
+  <a href="docs/DESKTOP.md#test-deck-try-an-export-without-a-cdj"><img src="docs/images/test-deck.png" alt="Test Deck showing a three-track demo playlist and three successful local file reads" width="39%"></a>
+  <a href="docs/DESKTOP.md#virtual-cdj"><img src="docs/images/virtual-cdj.png" alt="Virtual CDJ in its idle state with category counting off" width="28%"></a>
   <br>
-  <a href="docs/DESKTOP.md">Desktop guide</a> · <a href="#try-a-simulated-deck">Try a simulated deck</a>
+  <a href="docs/DESKTOP.md">Desktop guide</a> · <a href="#try-a-simulated-deck">Try a simulated deck</a> · <a href="docs/DESKTOP.md#compatibility-and-test-coverage">Compatibility</a>
 </p>
 
-The screenshots show the current Windows source build. The **Try demo** button requires a build that includes [#52](https://github.com/fantuz/prolink/pull/52).
+Choose **Test Deck** for a self-contained demo or **Virtual CDJ** for an
+experimental connection to rekordbox on the same computer. Both are
+available in Prolink Desktop 0.8.0.
 
 This is [Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink) of
 [usr-ein/prolink](https://github.com/usr-ein/prolink). The crates.io package and
@@ -151,7 +154,7 @@ to test the database and file servers on this computer. The three synthetic
 tracks live in memory. You can also choose a classic rekordbox USB export.
 Neither option needs a CDJ or an Ethernet adapter.
 
-With the main CLI from this checkout, try the same loopback session.
+The full CLI offers the same loopback session.
 
 ```sh
 prolink test-deck --demo
@@ -163,6 +166,18 @@ The last command reads three regions of a generated WAV file. See
 [the Desktop guide](docs/DESKTOP.md#test-deck-try-an-export-without-a-cdj)
 for what this checks and how to try your own export.
 
+### Try Virtual CDJ with rekordbox
+
+Choose **Virtual CDJ** in Prolink Desktop or the native preview
+or run `prolink virtual-cdj --seconds 45`. This experimental role sends
+idle player 2 to rekordbox on this computer. Open EXPORT mode and look for
+LINK. No database request is made unless you select the root count option.
+
+**Use a disposable collection and an isolated network.** Prolink sends to
+loopback only, but rekordbox can share its collection over Wi-Fi or Ethernet.
+Disconnect LINK in rekordbox when finished. See the
+[Virtual CDJ guide](docs/DESKTOP.md#virtual-cdj) for the optional one-time check.
+
 ### Portable command-line tools
 
 Extract the ZIP into a local folder you control. Use the executables in
@@ -170,14 +185,13 @@ Extract the ZIP into a local folder you control. Use the executables in
 
 | Platform | What to run after extraction |
 | --- | --- |
-| Windows x64 or Arm64 | `bin/prolink-offline.exe` for USB export checks and saved captures; `bin/prolink.exe` for live discovery and sharing on a selected wired adapter. |
+| Windows x64 or Arm64 | Use `bin/prolink-offline.exe` for USB export checks and saved captures. Use `bin/prolink.exe` for Test Deck, Virtual CDJ and wired LINK. |
 | macOS Intel or Apple Silicon | `bin/prolink` for offline checks and live LINK. |
 | Linux x64 or Arm64 | `bin/prolink` for offline checks and live LINK. |
 
 From the extracted folder, check `./bin/prolink --version` (PowerShell:
-`.\bin\prolink.exe --version`). On Windows, use `.\bin\prolink-offline.exe`
-for local work without a live LINK interface. These are portable tools,
-not installers or background services.
+`.\bin\prolink.exe --version`). Both local deck modes work without a
+wired adapter. The portable tools run on demand and install no service.
 
 **Recordbox users:** Use the helper included in compatible Recordbox binary
 packages. **Library Workbench users:** Follow the

@@ -60,8 +60,8 @@ not configure the firewall or start background services.
 
 ## Test Deck: try an export without a CDJ
 
-Choose **Test Deck** at launch (or pass `--role test-deck`). From a build
-of this checkout, click **Try demo** to load a synthetic three-track library.
+Choose **Test Deck** at launch (or pass `--role test-deck`).
+Click **Try demo** to load a synthetic three-track library.
 Open **Playlists → Demo set** and select **Night Bus**. **Open / test load**
 reads 4 KiB each at the start, middle and end of a generated WAV, through
 the same dbserver and NFS clients used for a real export. Demo tracks have
@@ -112,6 +112,70 @@ follow the [deck checklist](DECK-QUALIFICATION.md) on a dedicated network.
 Running both programs on the same host can put them in contention for LINK
 ports. Leave the [connection protections](ENCRYPTED-LINK.md) in place.
 
+## Virtual CDJ
+
+Prolink Desktop 0.8.0 and the native preview include this experimental
+role. Choose **Virtual CDJ** or pass `--role virtual-cdj` to open the
+screen. It stays idle until you click **Start Virtual CDJ**. It needs no
+Ethernet adapter. For a self-contained test with no other application,
+use **Test Deck** instead.
+
+| Before starting | After a simulated root check |
+| --- | --- |
+| ![Virtual CDJ idle with the database option off](images/virtual-cdj.png) | ![Stopped player with eight synthetic categories reported by server 17](images/virtual-cdj-result.png) |
+
+These Windows screenshots show a local simulation. The category count
+depends on the service answering on your computer.
+
+1. Use a disposable library on an isolated network. Open rekordbox in
+   EXPORT mode on the same computer.
+2. Start Virtual CDJ. Prolink sends idle player 2 announcements and status
+   to 127.0.0.1 only. Check for LINK in rekordbox. Sending these packets
+   alone does not confirm that a peer received them.
+3. For a database check, select **Count top-level categories** before
+   starting and press LINK in rekordbox. Prolink waits for the local
+   service, asks for the root menu once and closes its database connection.
+   Only the server number and category count appear in the report.
+   No playlist, track or file is opened.
+4. **Disconnect LINK in rekordbox** when finished. The application can
+   expose its library on Wi-Fi or Ethernet, even when Prolink uses only
+   loopback. **Stop**, window close and timeout end the simulated player.
+   They do not control the LINK switch in rekordbox.
+
+The default is 45 seconds. The native app and full CLI accept 5–120
+seconds. In the terminal, use Ctrl+C to stop early. The second command
+below opts into the database check and fails if it receives no root menu.
+
+```sh
+prolink virtual-cdj --seconds 45
+prolink virtual-cdj --seconds 60 --root-count
+```
+
+An experimental client reached the root menu of rekordbox 7.3.0 on
+Windows. This is a discovery and browsing check only. It does not establish
+that a hardware deck can play audio or that deeper menus are compatible.
+The wired network rules for Share and Monitor still apply.
+
+For a local developer test, close rekordbox first and run
+`python tools/virtual_cdj_check.py target/debug/prolink` from the checkout
+(add `.exe` on Windows). This Python 3.10+ check needs exclusive use of
+loopback UDP 50000 and 50002 and TCP 12523. It provides its own synthetic
+service, verifies both padded and compact eight-row replies, and checks
+that timeouts and closing the desktop helper pipe stop the player.
+
+## Compatibility and test coverage
+
+| Setup | Verified for 0.8.0 | Limits |
+| --- | --- | --- |
+| **Test Deck** with the built-in demo | Browse three tracks and a playlist. Read the start, middle and end of a generated WAV through the local file server. | The demo has no cue or grid data. |
+| **Test Deck** and the local database and NFS clients with a disposable classic export | Playlist, metadata, all 16 beat positions at 120 BPM, hot cue A at 2.1 seconds, preview and scrolling waveforms, full WAV transfer and reconnect. | The full transfer and analysis comparisons used a separate test client. The desktop shows sample reads and analysis sizes. |
+| **Virtual CDJ** with a simulated local service | The final client handled padded and compact replies. The count was off by default. Stop, timeout and closing the helper ended the player. | A count confirms a compatible response. It does not identify the program that answered. |
+| **rekordbox 7.3.0 on Windows** in EXPORT mode | An instrumented client made LINK appear, completed the introduction as player 2 and received eight root categories from server 17. | The final stricter decoder was tested offline. No playlist, track or audio was requested from that installation. |
+| **Physical DJ hardware** | Existing recordings exercise protocol parsing. | Live playback and device compatibility with this build still need a [wired test](DECK-QUALIFICATION.md). |
+
+Use `prolink.exe` on Windows or `prolink` on Linux and macOS for either
+local deck mode. The Windows `prolink-offline.exe` provides file checks only.
+
 ## Native Prolink Desktop (preview)
 
 A native rewrite of this application, `crates/prolink-desktop` (Rust, eframe/egui
@@ -121,9 +185,9 @@ guide. The native preview is published only as **CI artifacts** of the
 `Desktop native` workflow (`.github/workflows/desktop-native.yml`), never as a
 release asset, and replacing the Tk app is a separate, later change.
 
-It has the same two roles, chosen at launch (`--role share` or `--role test-deck`
-skips the chooser): **Share / Monitor** (tabs **Find decks**, **Check USB export** and
-**Share export**) and **Test Deck**.
+Choose **Share / Monitor** (tabs **Find decks**, **Check USB export** and
+**Share export**), **Test Deck** or **Virtual CDJ** at launch. To skip the
+chooser, use `--role share`, `--role test-deck` or `--role virtual-cdj`.
 `--version` prints the version. `--helper-dir` points a source checkout at a
 development build of `prolink`; it is refused beside a bundled `prolink`.
 

@@ -6,3 +6,4 @@ pub(crate) mod check;
 pub(crate) mod find;
 pub(crate) mod share;
 pub(crate) mod test_deck;
+pub(crate) mod virtual_cdj;

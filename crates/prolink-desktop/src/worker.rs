@@ -49,6 +49,12 @@ pub(crate) enum Command {
     StopShare,
     /// Ask the simulated deck on this computer (loopback only; no LINK socket).
     TestDeck(Request<Source>),
+    /// Announce idle player 2 to a local copy of rekordbox for a limited time.
+    VirtualCdj {
+        seconds: u16,
+        root_count: bool,
+        stop: CancellationToken,
+    },
     /// Ask the user for the export folder, in a native dialog.
     PickFolder,
     /// Ask the user where to save the report, in a native dialog.
@@ -85,6 +91,10 @@ pub(crate) enum Event {
     Share(ShareEvent),
     /// The Test Deck probe's report, or why it failed.
     TestDeck(Result<serde_json::Value, String>),
+    /// Progress contains no category labels or collection records.
+    VirtualCdj(prolink::local_cdj::Event),
+    /// Sent after dropping the player's sockets, including on cancellation.
+    VirtualCdjDone(Result<(), &'static str>),
 }
 
 /// The adapters the desktop may use, always under the strict wired policy.
@@ -332,6 +342,33 @@ fn open_dialog(
     });
 }
 
+/// Reading a catalog and its files is blocking work.
+async fn check_export(root: PathBuf, analysis: bool, emit: Emit) {
+    let result = tokio::task::spawn_blocking(move || check::run_check(&root, analysis))
+        .await
+        .map_err(|error| clean(&format!("the check stopped: {error}"), LABEL_LIMIT));
+    emit(Event::Checked(result));
+}
+
+/// Prefer Stop even if the window closed before the first poll. Dropping
+/// the run future stops the player. Join the task so a panic also releases
+/// the UI, just as for Test Deck.
+async fn virtual_cdj(seconds: u16, root_count: bool, stop: CancellationToken, emit: Emit) {
+    let progress = Arc::clone(&emit);
+    let result = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Ok(()),
+            result = prolink::local_cdj::run(seconds, root_count, |event| {
+                progress(Event::VirtualCdj(event));
+            }) => result,
+        }
+    })
+    .await
+    .unwrap_or(Err("Virtual CDJ stopped unexpectedly."));
+    emit(Event::VirtualCdjDone(result));
+}
+
 /// The worker's main loop, on its own thread.
 fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>) {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -386,17 +423,14 @@ fn run(ctx: &egui::Context, commands: &Receiver<Command>, events: &Sender<Event>
                 listener = Some(Listener { stop, task });
             }
             Command::Check { root, analysis } => {
-                let (ctx, events) = (ctx.clone(), events.clone());
-                // Reading a catalog and its files is blocking work.
-                runtime.spawn(async move {
-                    let result =
-                        tokio::task::spawn_blocking(move || check::run_check(&root, analysis))
-                            .await
-                            .map_err(|error| {
-                                clean(&format!("the check stopped: {error}"), LABEL_LIMIT)
-                            });
-                    emit(&ctx, &events, Event::Checked(result));
-                });
+                runtime.spawn(check_export(root, analysis, emitter(ctx, events)));
+            }
+            Command::VirtualCdj {
+                seconds,
+                root_count,
+                stop,
+            } => {
+                runtime.spawn(virtual_cdj(seconds, root_count, stop, emitter(ctx, events)));
             }
             Command::TestDeck(request) => {
                 let (ctx, events) = (ctx.clone(), events.clone());
@@ -521,6 +555,22 @@ mod tests {
             let _ = share::lock(&sender).send(event);
         });
         (emit, receiver)
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_virtual_cdj_skips_the_first_announcement() {
+        let (emit, events) = collector();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        virtual_cdj(45, true, stop, emit).await;
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::VirtualCdjDone(Ok(())))
+        ));
+        assert!(
+            events.try_recv().is_err(),
+            "no progress for a cancelled player"
+        );
     }
 
     /// Wait until the session's checks and launch are over.

@@ -7,6 +7,75 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## 0.8.0 (fantuz fork)
+
+### On the wire
+
+- **Compact rekordbox replies** ([#54](https://github.com/fantuz/prolink/pull/54)).
+  The database client previously rejected the introduction from rekordbox
+  7.3.0 on Windows. `Message::decode_reply` now accepts two argument tags
+  for an introduction, root acknowledgement or menu header and zero for
+  a menu footer in the matching request context. The client still checks
+  transaction IDs. Server decoding and outgoing messages retain the
+  twelve-byte tag list. Tests cover fragmented, adjacent and malformed
+  frames and replay the existing capture corpus.
+- **Experimental Virtual CDJ** ([#55](https://github.com/fantuz/prolink/pull/55)).
+  Starting the player sends keepalives and idle status for player 2 to
+  `127.0.0.1` on UDP 50000 and 50002. Opting into `--root-count` adds a
+  local service lookup on TCP 12523, an introduction and one root menu
+  check. The client closes the database connection after the check.
+  **Disconnect LINK in rekordbox separately.** Its own service can share
+  the collection on other interfaces.
+- **Passive Windows beat monitoring** ([#52](https://github.com/fantuz/prolink/pull/52)).
+  `prolink.exe --interface Ethernet status --watch` listens on UDP 50001
+  without claiming a player number. Use the adapter name from `interfaces`.
+  Track, play state and tempo master remain unknown in passive mode.
+  Windows rejects `status --announce`.
+
+### Desktop and CLI
+
+- **Test Deck → Try demo** and `prolink test-deck --demo` browse a
+  synthetic three-track playlist in memory. A test load reads the start,
+  middle and end of a generated WAV through loopback NFS. The demo has
+  no analysis files. Classic exports keep their existing JSON report
+  format ([#52](https://github.com/fantuz/prolink/pull/52)).
+- **Virtual CDJ** opens idle in both desktop apps. Start it explicitly or
+  run `prolink virtual-cdj`. The default is 45 seconds. The full CLI and
+  native preview accept 5–120 seconds. The optional count reports only
+  the server number and number of categories. `prolink-offline` stays
+  file-only ([#55](https://github.com/fantuz/prolink/pull/55)).
+- **CLI installers** extract only the executables. PowerShell checks
+  both helpers before replacing an installation and respects
+  `-NoModifyPath` on install and uninstall. The shell installer checks
+  explicit version strings more strictly ([#47](https://github.com/fantuz/prolink/pull/47)).
+  The [README](README.md#download-and-run) now links directly to desktop
+  downloads by platform ([#53](https://github.com/fantuz/prolink/pull/53)).
+
+### Rust API
+
+- `prolink::local_cdj::run` reports `Started` and `Linked` events.
+  Dropping the future stops the simulated player.
+- In `prolink_cli::test_deck`, callers converting parsed arguments should
+  use `Request::<Source>::try_from(args)?` in place of `Request::from(args)`.
+  A request built with a `PathBuf` still works. `Source::Demo` selects
+  the in-memory library.
+
+### Validation
+
+- New regression tests cover populated `GET_BEAT_GRID` replies after
+  positive and negative shifts, fractional edits and a cleared `PQT2`
+  mirror. The current server preserves the raw `PQTZ` beat records.
+  Test Deck also checks missing and edited analysis through a disposable
+  export ([#51](https://github.com/fantuz/prolink/pull/51),
+  [#53](https://github.com/fantuz/prolink/pull/53)). Matching hardware
+  captures are still needed for [#49](https://github.com/fantuz/prolink/issues/49).
+- An instrumented client reached eight top-level categories in rekordbox
+  7.3.0 on Windows. The final client passed simulated compact and padded
+  reply tests. A separate local export test verified 16 beat positions,
+  a hot cue, both waveforms and the full WAV over NFS. See
+  [compatibility and test coverage](docs/DESKTOP.md#compatibility-and-test-coverage)
+  for the limits of these checks.
+
 ## 0.7.1 (fantuz fork)
 
 Stability fixes from the runtime audit ([#37](https://github.com/fantuz/prolink/issues/37),

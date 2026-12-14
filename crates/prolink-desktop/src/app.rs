@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use prolink::Interface;
+use prolink::local_cdj;
 use prolink_cli::doctor::Report;
 use prolink_cli::test_deck::Source;
+use tokio_util::sync::CancellationToken;
 
 use crate::check;
 use crate::listen::{DeckRow, DeckTile, ListenStatus};
@@ -22,6 +24,7 @@ use crate::views::check as check_view;
 use crate::views::find::{self, Action, Adapters, Phase};
 use crate::views::share::{self as share_view, LOG_LINES};
 use crate::views::test_deck as deck_view;
+use crate::views::virtual_cdj as cdj_view;
 use crate::worker::{self, Command, Event};
 
 /// The version shown in the title and by `--version`.
@@ -34,6 +37,8 @@ pub(crate) enum Role {
     Share,
     /// A simulated client on this computer only.
     TestDeck,
+    /// Experimental local player for rekordbox. Opens idle.
+    VirtualCdj,
 }
 
 /// The window title, `Prolink Desktop <VERSION>`.
@@ -42,7 +47,7 @@ pub(crate) fn title() -> String {
 }
 
 /// The role cards: button label, description, role.
-const CARDS: [(&str, &str, Role); 2] = [
+const CARDS: [(&str, &str, Role); 3] = [
     (
         "Share / Monitor",
         "Find decks, check an export, or share to a dedicated wired DJ network.",
@@ -53,7 +58,83 @@ const CARDS: [(&str, &str, Role); 2] = [
         "Try a synthetic demo or test a USB export on this computer only.",
         Role::TestDeck,
     ),
+    (
+        "Virtual CDJ",
+        "Experimental. Simulate player 2 for rekordbox on this computer.",
+        Role::VirtualCdj,
+    ),
 ];
+
+/// The UI holds a stop token until the worker confirms all sockets have
+/// closed. This prevents a late event from reaching a subsequent run.
+#[derive(Debug)]
+struct VirtualCdj {
+    seconds: u16,
+    root_count: bool,
+    session: Option<(Instant, CancellationToken)>,
+    note: String,
+    result: Option<local_cdj::Event>,
+}
+
+impl Default for VirtualCdj {
+    fn default() -> Self {
+        Self {
+            seconds: 45,
+            root_count: false,
+            session: None,
+            note: "Player 2 is off.".to_owned(),
+            result: None,
+        }
+    }
+}
+
+impl VirtualCdj {
+    fn model(&self) -> cdj_view::Model<'_> {
+        use cdj_view::Phase;
+        let phase = match &self.session {
+            None => Phase::Idle,
+            Some((_, stop)) if stop.is_cancelled() => Phase::Stopping,
+            Some((started, _)) => {
+                Phase::Running(u64::from(self.seconds).saturating_sub(started.elapsed().as_secs()))
+            }
+        };
+        cdj_view::Model {
+            phase,
+            seconds: self.seconds,
+            root_count: self.root_count,
+            note: &self.note,
+            result: self.result,
+        }
+    }
+
+    fn stop(&self) {
+        if let Some((_, stop)) = &self.session {
+            stop.cancel();
+        }
+    }
+
+    fn progress(&mut self, event: local_cdj::Event) {
+        match event {
+            local_cdj::Event::Started => self.note = event.to_string(),
+            local_cdj::Event::Linked { .. } => {
+                "Root check complete. You can disconnect LINK in rekordbox."
+                    .clone_into(&mut self.note);
+                self.result = Some(event);
+            }
+        }
+    }
+
+    fn finished(&mut self, result: Result<(), &'static str>) {
+        self.session = None;
+        self.root_count = false;
+        self.note = match result {
+            Ok(()) => {
+                "Player 2 stopped. Disconnect LINK in rekordbox if you enabled it.".to_owned()
+            }
+            Err(why) => format!("Player 2 stopped. {why}"),
+        };
+    }
+}
 
 /// The tabs of the Share / Monitor role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +187,7 @@ pub(crate) struct App {
     deck: TestDeckState,
     /// The Test Deck search box.
     deck_search: String,
+    cdj: VirtualCdj,
     commands: Sender<Command>,
     events: Receiver<Event>,
     worker: Option<JoinHandle<()>>,
@@ -148,6 +230,7 @@ impl App {
             report: None,
             deck: TestDeckState::default(),
             deck_search: String::new(),
+            cdj: VirtualCdj::default(),
             commands,
             events,
             worker: Some(worker),
@@ -216,6 +299,8 @@ impl App {
         WORKER_GONE.clone_into(&mut self.check_note);
         self.deck.phase = test_deck::Phase::Idle;
         WORKER_GONE.clone_into(&mut self.deck.note);
+        self.cdj.stop();
+        self.cdj.finished(Err(WORKER_GONE));
         if matches!(self.adapters, Adapters::Pending) {
             self.adapters = Adapters::Unavailable(WORKER_GONE.to_owned());
         }
@@ -282,6 +367,8 @@ impl App {
             }
             Event::Share(event) => self.share_event(event),
             Event::TestDeck(result) => self.deck.finished(&result),
+            Event::VirtualCdj(event) => self.cdj.progress(event),
+            Event::VirtualCdjDone(result) => self.cdj.finished(result),
         }
     }
 
@@ -454,6 +541,7 @@ impl App {
     /// and close once the helper has reported its eject (or its timeout).
     /// Returns whether the window may close now.
     fn close_requested(&mut self) -> bool {
+        self.cdj.stop();
         if !self.share_phase.active() {
             return true;
         }
@@ -540,6 +628,41 @@ impl App {
                 self.deck.selected = Some(index);
                 self.deck_open();
             }
+        }
+    }
+
+    /// Only Start queues traffic. Keep the role and options locked until the
+    /// worker confirms the last player stopped, even if Stop was clicked.
+    fn act_virtual_cdj(&mut self, action: cdj_view::Action) {
+        use cdj_view::Action;
+        if self.cdj.session.is_some() {
+            if action == Action::Stop {
+                self.cdj.stop();
+            }
+            return;
+        }
+        match action {
+            Action::Duration(seconds) => self.cdj.seconds = seconds.clamp(5, 120),
+            Action::CountRoot(count) => self.cdj.root_count = count,
+            Action::Start => {
+                let stop = CancellationToken::new();
+                self.cdj.session = Some((Instant::now(), stop.clone()));
+                self.cdj.result = None;
+                "Starting player 2…".clone_into(&mut self.cdj.note);
+                let request = Command::VirtualCdj {
+                    seconds: self.cdj.seconds,
+                    root_count: self.cdj.root_count,
+                    stop,
+                };
+                if self.commands.send(request).is_err() {
+                    self.worker_lost();
+                }
+            }
+            Action::Back => {
+                self.cdj = VirtualCdj::default();
+                self.role = None;
+            }
+            Action::Stop => {}
         }
     }
 
@@ -740,7 +863,7 @@ impl eframe::App for App {
         }
         // A worker that dies sends nothing more: keep looking while a share
         // or a close is pending, so the window never waits on it for ever.
-        if self.share_phase.active() || self.closing {
+        if self.share_phase.active() || self.closing || self.cdj.session.is_some() {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         egui::CentralPanel::default().show(ui, |ui| match self.role {
@@ -750,6 +873,11 @@ impl eframe::App for App {
             None => self.chooser(ui),
             Some(Role::Share) => self.share_screen(ui),
             Some(Role::TestDeck) => self.test_deck_screen(ui),
+            Some(Role::VirtualCdj) => {
+                if let Some(action) = cdj_view::show(ui, &self.cdj.model()) {
+                    self.act_virtual_cdj(action);
+                }
+            }
         });
     }
 }
@@ -759,6 +887,7 @@ impl Drop for App {
     /// still running, that includes the helper's eject (up to
     /// [`crate::share::STOP_GRACE`]): the helper is never killed first.
     fn drop(&mut self) {
+        self.cdj.stop();
         let _ = self.commands.send(Command::Shutdown);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -940,6 +1069,91 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         app.commands = sender;
         (app, receiver)
+    }
+
+    #[test]
+    fn virtual_cdj_opens_idle_and_requires_explicit_start_and_root_opt_in() {
+        use cdj_view::Action;
+        let (mut app, commands) = app_with_commands();
+        app.select(Role::VirtualCdj);
+        assert!(
+            commands.try_recv().is_err(),
+            "opening the role sends nothing"
+        );
+        assert_eq!(app.cdj.model().phase, cdj_view::Phase::Idle);
+        app.act_virtual_cdj(Action::Start);
+        let Command::VirtualCdj {
+            seconds,
+            root_count,
+            stop,
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("expected the local player");
+        };
+        assert_eq!(seconds, 45);
+        assert!(!root_count, "database access must default to off");
+        app.apply(Event::VirtualCdj(local_cdj::Event::Started));
+        assert_eq!(app.cdj.note, local_cdj::Event::Started.to_string());
+        app.act_virtual_cdj(Action::Stop);
+        assert!(stop.is_cancelled());
+        assert_eq!(app.cdj.model().phase, cdj_view::Phase::Stopping);
+        app.act_virtual_cdj(Action::Back);
+        app.act_virtual_cdj(Action::Start);
+        assert_eq!(app.role, Some(Role::VirtualCdj));
+        assert!(commands.try_recv().is_err(), "wait until the sockets close");
+        app.apply(Event::VirtualCdjDone(Ok(())));
+        app.act_virtual_cdj(Action::CountRoot(true));
+        app.act_virtual_cdj(Action::Duration(15));
+        app.act_virtual_cdj(Action::Start);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::VirtualCdj {
+                seconds: 15,
+                root_count: true,
+                ..
+            })
+        ));
+        let linked = local_cdj::Event::Linked {
+            server: 17,
+            categories: 8,
+        };
+        app.apply(Event::VirtualCdj(linked));
+        app.apply(Event::VirtualCdjDone(Ok(())));
+        assert_eq!(app.cdj.model().result, Some(linked));
+        assert!(!app.cdj.root_count, "consent lasts for one session");
+        app.act_virtual_cdj(Action::Back);
+        assert_eq!(app.role, None);
+    }
+
+    #[test]
+    fn closing_or_dropping_the_window_cancels_the_virtual_cdj() {
+        for close_request in [true, false] {
+            let (mut app, commands) = app_with_commands();
+            app.select(Role::VirtualCdj);
+            app.act_virtual_cdj(cdj_view::Action::Start);
+            let Command::VirtualCdj { stop, .. } = commands.try_recv().unwrap() else {
+                panic!("expected the local player");
+            };
+            assert!(!stop.is_cancelled());
+            if close_request {
+                assert!(app.close_requested(), "the local player needs no eject");
+                assert!(stop.is_cancelled());
+            }
+            drop(app);
+            assert!(stop.is_cancelled());
+        }
+    }
+
+    #[test]
+    fn a_virtual_cdj_error_unblocks_the_controls_and_resets_consent() {
+        let (mut app, _commands) = app_with_commands();
+        app.select(Role::VirtualCdj);
+        app.act_virtual_cdj(cdj_view::Action::CountRoot(true));
+        app.act_virtual_cdj(cdj_view::Action::Start);
+        app.apply(Event::VirtualCdjDone(Err("No local service.")));
+        assert_eq!(app.cdj.model().phase, cdj_view::Phase::Idle);
+        assert!(!app.cdj.root_count);
+        assert!(app.cdj.note.contains("No local service."));
     }
 
     fn deck_row(kind: test_deck::Kind) -> test_deck::Row {
