@@ -11,6 +11,10 @@ by [`work_log/`](work_log/README.md).
 
 ### On the wire
 
+- Identify the XDJ-700, XDJ-1000 and XDJ-1000MK2 in passive discovery.
+  Expose the BPM-only sync flag and a separate XDJ-700 jog pitch reading.
+  The sustained tempo and outgoing packets are unchanged. See the
+  [four-player simulation](docs/TESTING.md#xdj-family-checks-without-a-deck).
 - Distinguish the CDJ-3000X from a rekordbox computer in the passive
   device list. Estimate playback on an original CDJ-2000 from transport
   and motion when the newer playback flags are unavailable. See

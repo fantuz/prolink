@@ -113,6 +113,7 @@ pub(crate) fn deck_label(raw: &str) -> String {
 fn kind_label(device: &Device) -> &'static str {
     match device.kind {
         DeviceKind::MIXER => "Mixer",
+        DeviceKind::CDJ if device.xdj_player_model().is_some() => "XDJ",
         DeviceKind::CDJ => "CDJ",
         DeviceKind::REKORDBOX_OR_CDJ3000 => device.cdj_3000_model().unwrap_or("rekordbox"),
         DeviceKind::CDJ3000_HELLO => "CDJ-3000",
@@ -383,22 +384,46 @@ pub(crate) mod tests {
         assert_eq!(tile_from_state(&stale), DeckTile::quiet(2));
     }
 
-    #[test]
-    fn cdj_3000x_and_rekordbox_share_a_kind_but_get_different_labels() {
+    fn peer_named(name: &str, kind: DeviceKind, generation: u8) -> Device {
         let now = std::time::Instant::now();
-        let mut peer = Device {
+        Device {
             mac: MacAddress([0; 6]),
             ip: Ipv4Addr::LOCALHOST,
-            name: DeviceName::new("CDJ-3000X"),
+            name: DeviceName::new(name),
             number: number(1),
-            kind: DeviceKind::REKORDBOX_OR_CDJ3000,
+            kind,
             peer_count: 3,
-            generation: 0xe4,
+            generation,
             first_seen: now,
             last_seen: now,
             keep_alives: 1,
             offline: false,
-        };
+        }
+    }
+
+    #[test]
+    fn xdj_player_labels_require_a_known_model_and_player_identity() {
+        for model in ["XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+            let mut peer = peer_named(model, DeviceKind::CDJ, 0);
+            assert_eq!(row_from(&peer).name, model);
+            assert_eq!(row_from(&peer).kind, "XDJ");
+            for id in [5, 6, 17] {
+                peer.number = number(id);
+                assert_eq!(row_from(&peer).kind, "CDJ");
+            }
+            assert_eq!(
+                row_from(&peer_named(model, DeviceKind::MIXER, 0)).kind,
+                "Mixer"
+            );
+        }
+        for name in ["XDJ-1000MK2X", "CDJ-2000nexus"] {
+            assert_eq!(row_from(&peer_named(name, DeviceKind::CDJ, 0)).kind, "CDJ");
+        }
+    }
+
+    #[test]
+    fn cdj_3000x_and_rekordbox_share_a_kind_but_get_different_labels() {
+        let mut peer = peer_named("CDJ-3000X", DeviceKind::REKORDBOX_OR_CDJ3000, 0xe4);
         assert_eq!(row_from(&peer).kind, "CDJ-3000X");
         peer.name = DeviceName::new("rekordbox");
         assert_eq!(row_from(&peer).kind, "rekordbox");

@@ -199,6 +199,11 @@ mod tests {
             "CDJ-2000NXS2",
             "CDJ-3000",
             "CDJ-3000X",
+            "XDJ-700",
+            "XDJ-1000",
+            "XDJ-1000MK2",
+            "XDJ-XZ",
+            "XDJ-AZ",
         ] {
             assert_eq!(join.hear(now, DECK.ip, &announcement(model)).unwrap(), None);
             assert!(matches!(join.tick(now).unwrap(), Action::Wait), "{model}");

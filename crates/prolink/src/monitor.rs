@@ -2170,6 +2170,106 @@ mod tests {
         });
     }
 
+    /// Synthetic four-player session. The 700 timings come from cap07, the
+    /// original 1000's length from Deep Symmetry and the MK2's 0x05/256
+    /// header from AudioDestrukt. See docs/TESTING.md for the sources.
+    #[test]
+    fn xdj_players_share_usb_without_sharing_transport_or_beat_state() {
+        let players = Arc::new(Mutex::new(PlayerTable::default()));
+        let (events, mut heard) = broadcast::channel(16);
+        let follower_pitch = Pitch(1_107_296); // +5.6%, 125 BPM -> 132 BPM
+        for (number, model, size, subtype) in [
+            (1, "XDJ-700", 0x11c, 4),
+            (2, "XDJ-700", 0x11c, 4),
+            (3, "XDJ-1000", 0x11b, 3),
+            (4, "XDJ-1000MK2", 0x124, 5),
+        ] {
+            let mut raw = literature_packet(0x0a, model, number, size);
+            raw[0x20] = subtype;
+            if number == 3 {
+                // Beat Link reports an XDJ-1000 subtracting the 0x24-byte
+                // header twice. Keep accepting the complete UDP datagram.
+                raw[0x22..0x24].copy_from_slice(&0xd3u16.to_be_bytes());
+            }
+            raw[0x24] = number;
+            raw[0x28] = 1;
+            raw[0x29] = Slot::USB.0;
+            raw[0x2a] = TrackKind::REKORDBOX.0;
+            raw[0x2f] = number;
+            raw[0x7b] = PlayState::PLAYING.0;
+            raw[0x89] = if number == 1 { 0xe4 } else { 0xd4 };
+            let (bpm, pitch) = if number == 2 {
+                (12500u16, follower_pitch)
+            } else {
+                (13200, Pitch::UNITY)
+            };
+            raw[0x92..0x94].copy_from_slice(&bpm.to_be_bytes());
+            for offset in [0x8c, 0x98, 0xc0, 0xc4] {
+                raw[offset..offset + 4].copy_from_slice(&pitch.0.to_be_bytes());
+            }
+            raw[0x9e] = u8::from(number == 1);
+            raw[0x9f] = 0xff;
+            raw[0xa3] = number;
+            raw[0xa6] = number;
+            observe_status_datagram(&players, &events, &raw, device(17));
+            let MonitorEvent::Status(state) = heard.try_recv().unwrap() else {
+                panic!("missing {model} status");
+            };
+            assert_eq!(state.name.as_str(), model);
+            assert_eq!(state.device, device(number));
+            assert_eq!(state.is_synced(), Some(number != 1));
+            let status = state.status.unwrap().status;
+            assert!(status.is_playing);
+            assert_eq!(status.beat, Some(u32::from(number)));
+            assert!((status.effective_bpm().unwrap() - 132.0).abs() < 0.001);
+            let track = state.track().unwrap();
+            assert_eq!(track.source_player, device(1));
+            assert_eq!(track.slot, Slot::USB);
+            assert_eq!(track.id, u32::from(number));
+            if number == 1 {
+                assert!(
+                    matches!(heard.try_recv().unwrap(), MonitorEvent::TempoMaster(Some(master)) if master == device(1))
+                );
+            }
+        }
+
+        // The 700 reports the nominal interval even with pitch applied.
+        let mut beat = literature_packet(0x28, "XDJ-700", 2, 0x60);
+        for (field, ms) in beat[0x24..0x3c]
+            .chunks_exact_mut(4)
+            .zip([480u32, 960, 1440, 1920, 3360, 3840])
+        {
+            field.copy_from_slice(&ms.to_be_bytes());
+        }
+        beat[0x3c..0x54].fill(0xff);
+        beat[0x54..0x58].copy_from_slice(&follower_pitch.0.to_be_bytes());
+        beat[0x5a..0x5c].copy_from_slice(&12500u16.to_be_bytes());
+        beat[0x5c] = 2;
+        beat[0x5f] = 2;
+        observe_beat_datagram(&players, &events, &beat, Some(device(17)));
+        let MonitorEvent::Beat(state) = heard.try_recv().unwrap() else {
+            panic!("missing XDJ-700 beat");
+        };
+        assert_eq!(state.device, device(2));
+        assert_eq!(state.track().unwrap().id, 2);
+        assert_eq!(state.beat_in_bar().map(BeatInBar::get), Some(2));
+        assert!((state.effective_bpm().unwrap() - 132.0).abs() < 0.001);
+        let packet = state.beat.unwrap().beat;
+        assert_eq!(packet.timings.next_beat, Some(Duration::from_millis(480)));
+        assert_eq!(packet.beat_interval().unwrap().as_millis(), 454);
+        with_table_mut(&players, |table| {
+            assert_eq!(table.players.len(), 4);
+            assert_eq!(table.master_number(), Some(device(1)));
+            assert!(
+                table
+                    .state(device(4), Instant::now())
+                    .unwrap()
+                    .beat
+                    .is_none()
+            );
+        });
+    }
+
     /// The shared 50001/50002 header: magic, kind, name, `0x01`, subtype,
     /// sender and the body length, in a buffer of `len` bytes.
     fn literature_packet(kind: u8, name: &str, sender: u8, len: usize) -> Vec<u8> {

@@ -73,6 +73,18 @@ pub struct Device {
 }
 
 impl Device {
+    /// Standalone XDJ player identity for display. These players can use
+    /// the same kind and generation as a CDJ-2000nexus. Only the complete
+    /// announced name distinguishes the original 1000 from the MK2.
+    pub fn xdj_player_model(&self) -> Option<&'static str> {
+        if self.kind != DeviceKind::CDJ || !(1..=4).contains(&self.number.get()) {
+            return None;
+        }
+        ["XDJ-700", "XDJ-1000", "XDJ-1000MK2"]
+            .into_iter()
+            .find(|model| self.name == DeviceName::new(model))
+    }
+
     /// CDJ identity for display on kind 0x03, which computers also use.
     ///
     /// Two CDJ-3000X players on firmware 1.31 announced 0xe4 in byte 0x35
@@ -98,7 +110,7 @@ impl Device {
     /// `0x01` has never been observed on hardware at all.
     pub fn generation_name(&self) -> &'static str {
         match self.generation {
-            0x00 => "nexus or earlier",
+            0x00 => self.xdj_player_model().unwrap_or("nexus or earlier"),
             0x01 => "0x01 (documented, never observed)",
             0x20 => "Stagehand",
             0x64 => "CDJ-3000",
@@ -509,6 +521,34 @@ mod tests {
             assert!(table.observe(&packet, Instant::now()).is_none());
         }
         assert_eq!(table.len(), 2);
+    }
+
+    /// XDJ-700 discovery layout with synthetic addresses, then two synthetic
+    /// peers using the same layout. See §1.2 of
+    /// <https://alekappa75.github.io/aggeggino/docs/protocol-notes.html>.
+    #[test]
+    fn xdj_player_keep_alives_share_the_cdj_kind_and_retain_each_model() {
+        let mut table = DeviceTable::new();
+        for (number, model) in [(1, "XDJ-700"), (2, "XDJ-1000"), (3, "XDJ-1000MK2")] {
+            let mut bytes = [0u8; 54];
+            bytes[..12].copy_from_slice(b"Qspt1WmJOL\x06\x00");
+            bytes[12..12 + model.len()].copy_from_slice(model.as_bytes());
+            bytes[32..].copy_from_slice(&[
+                1, 2, 0, 54, number, 1, 2, 0, 0, 0, 0, number, 192, 0, 2, number, 2, 0, 0, 0, 1, 0,
+            ]);
+            let packet = djl::Packet::decode(&bytes).unwrap();
+            assert_eq!(packet.encode(), bytes);
+            let Some(DeviceEvent::Found(peer)) = table.observe(&packet, Instant::now()) else {
+                panic!("missing {model}");
+            };
+            assert_eq!(peer.number.get(), number);
+            assert_eq!(peer.kind, DeviceKind::CDJ);
+            assert_eq!(peer.generation, 0);
+            assert_eq!(peer.xdj_player_model(), Some(model));
+            assert_eq!(peer.generation_name(), model);
+            assert!(table.observe(&packet, Instant::now()).is_none());
+        }
+        assert_eq!(table.len(), 3);
     }
 
     #[test]

@@ -30,6 +30,40 @@ For hardware tests, keep protections enabled on an isolated booth network.
 Record the model, firmware and player number, then compare play, pause,
 held jog, track end, the source deck and the displayed tempo against the deck.
 
+## XDJ family checks without a deck
+
+Run the synthetic LINK session and the desktop discovery tests offline.
+
+```sh
+cargo test --locked --offline -p prolink-proto -p prolink --lib -- xdj_ nothing_is_sent_without_the_matching_usb_peer
+cargo test --locked --offline -p prolink-desktop --bin prolink-desktop -- xdj_ cdj_3000x_and_rekordbox
+```
+
+The session puts two XDJ-700s, an XDJ-1000 and an XDJ-1000MK2 on one
+network. All four load different tracks from player 1's USB stick. The
+monitor must retain the source, player number, track ID, tempo master and
+beat position for each player. Only the second player sends a beat
+datagram in this test. No packets leave the test process.
+
+| Player | Evidence used to construct the datagrams |
+| --- | --- |
+| XDJ-700 | [Aggeggino's two-player measurements, §§1.2–1.5](https://alekappa75.github.io/aggeggino/docs/protocol-notes.html) give the 54-byte announcement layout, 96-byte beats and 284-byte statuses. A 125 BPM track at +5.6% reports a nominal 480 ms to the next beat. Playback is at 132 BPM, about 455 ms per beat. |
+| XDJ-1000 | The test combines the [283-byte status](https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html) with the [payload length discrepancy reported by Beat Link 0.6.1](https://github.com/Deep-Symmetry/beat-link/blob/main/CHANGELOG.md#061---2020-02-09). The receiver uses the available datagram even when the deck subtracts the header twice. |
+| XDJ-1000MK2 | [AudioDestrukt's comparison with a physical MK2](https://audiodestrukt.com/blog/posts/cloning-an-xdj-1000.html) gives header bytes `01 05` and a 256-byte payload. The test adds the 36-byte header and uses player 4. |
+
+The discovery test uses synthetic addresses and substitutes the two 1000
+model names into the 700 layout. The desktop identifies these three players
+by their full announcements. An RX3-shaped USB announcement carrying any
+of those names, XDJ-XZ or XDJ-AZ must leave computer sharing silent.
+
+For a hardware check, record each firmware version and player number.
+Load one local track and one from another player's USB drive. Confirm the
+source and track ID on each load. On a playing XDJ-700, nudge the jog
+wheel and compare `CdjStatus::instantaneous_pitch()` with the sustained
+`pitch()`. On a synced follower, check for the BPM-only indicator in
+`StatusFlags` after a nudge. Verify actual library browsing, media transfer
+and USB controller operation separately on each model.
+
 ## Serving needs a privileged port
 
 A CDJ finds a peer's file server by asking its portmapper on **UDP/111**, and
