@@ -20,7 +20,7 @@ doc = false
 
 [dependencies]
 prolink.workspace = true
-prolink-cli = { path = "../prolink-cli", version = "0.7.1", features = ["live"] }
+prolink-cli = { path = "../prolink-cli", version = "0.8.0", features = ["live"] }
 
 clap.workspace = true
 # glow, not wgpu: a much smaller tree and no GPU-API requirement on the DJ laptop.

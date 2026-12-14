@@ -60,8 +60,8 @@ not configure the firewall or start background services.
 
 ## Test Deck: try an export without a CDJ
 
-Choose **Test Deck** at launch (or pass `--role test-deck`). From a build
-of this checkout, click **Try demo** to load a synthetic three-track library.
+Choose **Test Deck** at launch (or pass `--role test-deck`).
+Click **Try demo** to load a synthetic three-track library.
 Open **Playlists → Demo set** and select **Night Bus**. **Open / test load**
 reads 4 KiB each at the start, middle and end of a generated WAV, through
 the same dbserver and NFS clients used for a real export. Demo tracks have
@@ -114,11 +114,18 @@ ports. Leave the [connection protections](ENCRYPTED-LINK.md) in place.
 
 ## Virtual CDJ
 
-This experimental role is available in the Tk and native builds from this
-branch. Choose **Virtual CDJ** or pass `--role virtual-cdj` to open the
+Prolink Desktop 0.8.0 and the native preview include this experimental
+role. Choose **Virtual CDJ** or pass `--role virtual-cdj` to open the
 screen. It stays idle until you click **Start Virtual CDJ**. It needs no
 Ethernet adapter. For a self-contained test with no other application,
 use **Test Deck** instead.
+
+| Before starting | After a simulated root check |
+| --- | --- |
+| ![Virtual CDJ idle with the database option off](images/virtual-cdj.png) | ![Stopped player with eight synthetic categories reported by server 17](images/virtual-cdj-result.png) |
+
+These Windows screenshots show a local simulation. The category count
+depends on the service answering on your computer.
 
 1. Use a disposable library on an isolated network. Open rekordbox in
    EXPORT mode on the same computer.
@@ -155,6 +162,19 @@ For a local developer test, close rekordbox first and run
 loopback UDP 50000 and 50002 and TCP 12523. It provides its own synthetic
 service, verifies both padded and compact eight-row replies, and checks
 that timeouts and closing the desktop helper pipe stop the player.
+
+## Compatibility and test coverage
+
+| Setup | Verified for 0.8.0 | Limits |
+| --- | --- | --- |
+| **Test Deck** with the built-in demo | Browse three tracks and a playlist. Read the start, middle and end of a generated WAV through the local file server. | The demo has no cue or grid data. |
+| **Test Deck** and the local database and NFS clients with a disposable classic export | Playlist, metadata, all 16 beat positions at 120 BPM, hot cue A at 2.1 seconds, preview and scrolling waveforms, full WAV transfer and reconnect. | The full transfer and analysis comparisons used a separate test client. The desktop shows sample reads and analysis sizes. |
+| **Virtual CDJ** with a simulated local service | The final client handled padded and compact replies. The count was off by default. Stop, timeout and closing the helper ended the player. | A count confirms a compatible response. It does not identify the program that answered. |
+| **rekordbox 7.3.0 on Windows** in EXPORT mode | An instrumented client made LINK appear, completed the introduction as player 2 and received eight root categories from server 17. | The final stricter decoder was tested offline. No playlist, track or audio was requested from that installation. |
+| **Physical DJ hardware** | Existing recordings exercise protocol parsing. | Live playback and device compatibility with this build still need a [wired test](DECK-QUALIFICATION.md). |
+
+Use `prolink.exe` on Windows or `prolink` on Linux and macOS for either
+local deck mode. The Windows `prolink-offline.exe` provides file checks only.
 
 ## Native Prolink Desktop (preview)
 

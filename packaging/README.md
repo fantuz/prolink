@@ -51,8 +51,10 @@ after verifying the archive checksum.
   (Windows), use Homebrew, or verify and extract the matching release ZIP
   yourself. The installers verify `SHA256SUMS` first and install for the
   current user. There is no background service or automatic network start. On Windows,
-  use `prolink-offline.exe` for local checks and `prolink.exe` only for
-  wired LINK; on macOS/Linux one executable covers both.
+  use `prolink-offline.exe` for file checks and saved captures. Run
+  `prolink.exe` for Test Deck, Virtual CDJ and wired LINK. The two local
+  deck modes need no Ethernet adapter. On macOS and Linux one executable
+  covers all these operations.
 - **Library Workbench:** install the optional offline helper in a trusted
   local directory and configure its absolute path and executable SHA-256.
   The ZIP checksum verifies the download, not the extracted executable pin.
