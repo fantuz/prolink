@@ -97,21 +97,29 @@ async fn response_sizes(root: &Path) -> Result<(u64, u64), BoxedError> {
         track: Some(1),
     })
     .await?;
-    assert_eq!(report.get("mode").and_then(Value::as_str), Some("loopback"));
+    assert_eq!(
+        report.get("mode").and_then(Value::as_str),
+        Some("loopback"),
+        "Test Deck must keep the disposable export on loopback"
+    );
     let load = report.get("load").ok_or("missing track load")?;
     let bytes = |key: &str| {
         load.get(key)
             .and_then(Value::as_u64)
             .ok_or("missing byte count")
     };
-    assert_eq!(bytes("size")?, SIZE);
+    assert_eq!(bytes("size")?, SIZE, "NFS must report the full audio size");
     let reads = load
         .get("reads")
         .and_then(Value::as_array)
         .ok_or("missing NFS reads")?;
-    assert_eq!(reads.len(), 3);
-    for read in reads {
-        assert_eq!(read.get("bytes").and_then(Value::as_u64), Some(4096));
+    assert_eq!(reads.len(), 3, "expected start, middle and end probes");
+    for (index, read) in reads.iter().enumerate() {
+        assert_eq!(
+            read.get("bytes").and_then(Value::as_u64),
+            Some(4096),
+            "audio probe {index} must return a full 4 KiB block"
+        );
     }
     Ok((
         bytes("cue_response_bytes")?,
