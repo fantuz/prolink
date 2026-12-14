@@ -163,6 +163,18 @@ The last command reads three regions of a generated WAV file. See
 [the Desktop guide](docs/DESKTOP.md#test-deck-try-an-export-without-a-cdj)
 for what this checks and how to try your own export.
 
+### Try Virtual CDJ with rekordbox
+
+In a build from this branch, choose **Virtual CDJ** in either desktop app
+or run `prolink virtual-cdj --seconds 45`. This experimental role sends
+idle player 2 to rekordbox on this computer. Open EXPORT mode and look for
+LINK. No database request is made unless you select the root count option.
+
+**Use a disposable collection and an isolated network.** Prolink sends to
+loopback only, but rekordbox can share its collection over Wi-Fi or Ethernet.
+Disconnect LINK in rekordbox when finished. See the
+[Virtual CDJ guide](docs/DESKTOP.md#virtual-cdj) for the optional one-time check.
+
 ### Portable command-line tools
 
 Extract the ZIP into a local folder you control. Use the executables in

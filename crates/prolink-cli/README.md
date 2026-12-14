@@ -6,6 +6,26 @@ hardware.
 
 Part of [prolink](https://github.com/fantuz/prolink) (fork of [usr-ein/prolink](https://github.com/usr-ein/prolink)).
 
+## Virtual CDJ for rekordbox (experimental)
+
+Open rekordbox in EXPORT mode on the same computer. Use an isolated network
+and a disposable library. **rekordbox can share the collection on all network
+interfaces**, even though the simulated player sends only to `127.0.0.1`.
+
+Run `prolink virtual-cdj` to announce idle player 2 for 45 seconds and look
+for the LINK button in rekordbox. This default makes no library requests.
+To check the database connection, run
+`prolink virtual-cdj --seconds 60 --root-count` and enable LINK.
+The command reports the server number and
+the number of top-level categories. It opens no playlists or tracks.
+
+Press Ctrl+C to stop early or set `--seconds` to a value from 5 through 120.
+**Disconnect LINK manually in rekordbox** after testing. Stopping the player
+does not turn off sharing in rekordbox.
+
+For a self-contained demonstration without rekordbox, run
+`prolink test-deck --demo`.
+
 ## File-only edition
 
 Build or test this edition with the networking dependency disabled:

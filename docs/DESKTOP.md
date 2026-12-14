@@ -112,6 +112,50 @@ follow the [deck checklist](DECK-QUALIFICATION.md) on a dedicated network.
 Running both programs on the same host can put them in contention for LINK
 ports. Leave the [connection protections](ENCRYPTED-LINK.md) in place.
 
+## Virtual CDJ
+
+This experimental role is available in the Tk and native builds from this
+branch. Choose **Virtual CDJ** or pass `--role virtual-cdj` to open the
+screen. It stays idle until you click **Start Virtual CDJ**. It needs no
+Ethernet adapter. For a self-contained test with no other application,
+use **Test Deck** instead.
+
+1. Use a disposable library on an isolated network. Open rekordbox in
+   EXPORT mode on the same computer.
+2. Start Virtual CDJ. Prolink sends idle player 2 announcements and status
+   to 127.0.0.1 only. Check for LINK in rekordbox. Sending these packets
+   alone does not confirm that a peer received them.
+3. For a database check, select **Count top-level categories** before
+   starting and press LINK in rekordbox. Prolink waits for the local
+   service, asks for the root menu once and closes its database connection.
+   Only the server number and category count appear in the report.
+   No playlist, track or file is opened.
+4. **Disconnect LINK in rekordbox** when finished. The application can
+   expose its library on Wi-Fi or Ethernet, even when Prolink uses only
+   loopback. **Stop**, window close and timeout end the simulated player.
+   They do not control the LINK switch in rekordbox.
+
+The default is 45 seconds. The native app and full CLI accept 5–120
+seconds. In the terminal, use Ctrl+C to stop early. The second command
+below opts into the database check and fails if it receives no root menu.
+
+```sh
+prolink virtual-cdj --seconds 45
+prolink virtual-cdj --seconds 60 --root-count
+```
+
+An experimental client reached the root menu of rekordbox 7.3.0 on
+Windows. This is a discovery and browsing check only. It does not establish
+that a hardware deck can play audio or that deeper menus are compatible.
+The wired network rules for Share and Monitor still apply.
+
+For a local developer test, close rekordbox first and run
+`python tools/virtual_cdj_check.py target/debug/prolink` from the checkout
+(add `.exe` on Windows). This Python 3.10+ check needs exclusive use of
+loopback UDP 50000 and 50002 and TCP 12523. It provides its own synthetic
+service, verifies both padded and compact eight-row replies, and checks
+that timeouts and closing the desktop helper pipe stop the player.
+
 ## Native Prolink Desktop (preview)
 
 A native rewrite of this application, `crates/prolink-desktop` (Rust, eframe/egui
@@ -121,9 +165,9 @@ guide. The native preview is published only as **CI artifacts** of the
 `Desktop native` workflow (`.github/workflows/desktop-native.yml`), never as a
 release asset, and replacing the Tk app is a separate, later change.
 
-It has the same two roles, chosen at launch (`--role share` or `--role test-deck`
-skips the chooser): **Share / Monitor** (tabs **Find decks**, **Check USB export** and
-**Share export**) and **Test Deck**.
+Choose **Share / Monitor** (tabs **Find decks**, **Check USB export** and
+**Share export**), **Test Deck** or **Virtual CDJ** at launch. To skip the
+chooser, use `--role share`, `--role test-deck` or `--role virtual-cdj`.
 `--version` prints the version. `--helper-dir` points a source checkout at a
 development build of `prolink`; it is refused beside a bundled `prolink`.
 
