@@ -1013,33 +1013,207 @@ class TestDeck:
         self.sync()
 
 
+class VirtualCdjSession:
+    """Own a bounded local helper. Only its versioned stdout events carry results."""
+
+    SECONDS = 45
+
+    def __init__(self, helpers, root_count):
+        self.root_count = root_count
+        self.started = self.invalid = self.stopping = self.timed_out = False
+        self.result = None
+        argv = (helpers.live, "virtual-cdj", "--seconds", str(self.SECONDS), "--stop-on-stdin-eof")
+        if root_count:
+            argv += ("--root-count",)
+        self.proc = spawn(argv, owner=True)
+        self.deadline = time.monotonic() + self.SECONDS + 3
+        self.readers = [threading.Thread(target=self.read_events, daemon=True),
+                        threading.Thread(target=self.drain_errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+
+    def read_events(self):
+        with self.proc.stdout as pipe:
+            try:
+                while line := pipe.readline(512):
+                    if not line.endswith(b"\n"):
+                        raise ValueError
+                    row = json.loads(line)
+                    if (not isinstance(row, dict) or type(row.get("schema_version")) is not int
+                            or row["schema_version"] != 1):
+                        raise ValueError
+                    if not self.started and row == {"schema_version": 1, "event": "started"}:
+                        self.started = True
+                    elif (self.started and self.root_count and self.result is None
+                          and set(row) == {"schema_version", "event", "server", "categories"}
+                          and row["event"] == "linked" and type(row["server"]) is int
+                          and 1 <= row["server"] <= 255 and type(row["categories"]) is int
+                          and 0 <= row["categories"] <= 1_000_000):
+                        self.result = row["server"], row["categories"]
+                    else:
+                        raise ValueError
+            except (OSError, ValueError, RecursionError):
+                self.invalid = True
+
+    def drain_errors(self):
+        # The helper repeats the network warning here. Never interpret stderr as a result.
+        with self.proc.stderr as pipe:
+            while pipe.read1(4096):
+                pass
+
+    def stop(self):
+        if not self.stopping:
+            self.stopping = True
+            self.deadline = time.monotonic() + 3
+            self.proc.stdin.close()
+
+    def tick(self):
+        if self.proc.poll() is None:
+            if time.monotonic() > self.deadline:
+                self.timed_out = True
+                if self.stopping:
+                    self.proc.kill()
+                else:
+                    self.stop()
+            elif self.invalid:
+                self.stop()
+        if self.proc.poll() is not None and not any(reader.is_alive() for reader in self.readers):
+            self.proc.stdin.close()
+            return True
+        return False
+
+    def status(self, finished):
+        if self.invalid:
+            return "Unexpected helper output. Check that your Desktop package is complete."
+        if self.timed_out:
+            return "The helper did not stop in time. Check LINK in rekordbox."
+        if self.stopping and not finished:
+            return "Stopping Virtual CDJ…"
+        if finished and (self.proc.returncode or (not self.started and not self.stopping)):
+            return "The check failed. Verify that rekordbox is in EXPORT mode and try again."
+        if self.result is not None:
+            server, count = self.result
+            prefix = "Stopped. " if finished else "Player 2 active. "
+            return f"{prefix}Server {server} returned {count} top-level categories."
+        if finished:
+            return ("Stopped without a category count." if self.root_count else
+                    "Virtual CDJ stopped. No library requests were made.")
+        if not self.started:
+            return "Starting Virtual CDJ…"
+        return ("Player 2 active. Waiting for LINK in rekordbox…" if self.root_count else
+                "Player 2 active. Look for LINK in rekordbox. No library requests.")
+
+
+class VirtualCdj:
+    def __init__(self, root, helpers):
+        self.root, self.helpers = root, helpers
+        self.session = None
+        self.closing = False
+        self.root_count = tk.BooleanVar(root, False)
+        self.status = tk.StringVar(root, "Idle. Nothing is being sent.")
+        root.title(f"Prolink Desktop {helpers.version} | Virtual CDJ")
+        root.minsize(585, 430)
+        root.geometry("640x465")
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        panel = ttk.Frame(root, padding=22)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Virtual CDJ · Experimental", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
+        ttk.Label(panel, wraplength=515, text=(
+            "Open rekordbox in EXPORT mode on this computer. Start the simulator, then look for LINK. "
+            "Prolink sends idle player 2 packets to 127.0.0.1 for up to 45 seconds."
+        )).pack(anchor="w", pady=(8, 14))
+        warning = ttk.LabelFrame(panel, text="Before you start", padding=12)
+        warning.pack(fill="x")
+        ttk.Label(warning, wraplength=490, text=(
+            "rekordbox can share your collection on all network interfaces. Use an isolated network "
+            "and a disposable library. Disconnect LINK manually in rekordbox when finished, "
+            "even if the simulator has stopped."
+        )).pack(anchor="w")
+        self.toggle = ttk.Checkbutton(panel, text="Count top-level categories once after I enable LINK",
+                                      variable=self.root_count)
+        self.toggle.pack(anchor="w", pady=(16, 4))
+        ttk.Label(panel, wraplength=515, text=(
+            "Leave unchecked to skip library requests. The count opens no playlists or tracks."
+        )).pack(anchor="w")
+        buttons = ttk.Frame(panel)
+        buttons.pack(anchor="w", pady=14)
+        self.start_button = ttk.Button(buttons, text="Start Virtual CDJ", command=self.start)
+        self.start_button.pack(side="left")
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.stop, state="disabled")
+        self.stop_button.pack(side="left", padx=8)
+        ttk.Label(panel, textvariable=self.status, wraplength=515).pack(anchor="w")
+
+    def start(self):
+        if self.closing or self.session is not None:
+            return
+        try:
+            self.session = VirtualCdjSession(self.helpers, self.root_count.get())
+        except OSError as error:
+            self.status.set(clean(error))
+            return
+        self.start_button.configure(state="disabled")
+        self.toggle.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.poll()
+
+    def stop(self):
+        if self.session is not None:
+            self.session.stop()
+            self.stop_button.configure(state="disabled")
+
+    def close(self):
+        self.closing = True
+        if self.session is None:
+            self.root.destroy()
+        else:
+            self.stop()
+
+    def poll(self):
+        finished = self.session.tick()
+        self.status.set(self.session.status(finished))
+        if not finished:
+            self.root.after(80, self.poll)
+            return
+        self.session = None
+        if self.closing:
+            self.root.destroy()
+            return
+        self.root_count.set(False)
+        self.stop_button.configure(state="disabled")
+        self.start_button.configure(state="normal")
+        self.toggle.configure(state="normal")
+
+
 class RolePicker:
     def __init__(self, root, helpers):
         self.root, self.helpers = root, helpers
         self.app = None
         root.title(f"Prolink Desktop {helpers.version}")
-        root.geometry("570x285")
-        root.minsize(470, 270)
+        root.geometry("570x370")
+        root.minsize(485, 355)
         self.panel = ttk.Frame(root, padding=24)
         self.panel.pack(fill="both", expand=True)
         ttk.Label(self.panel, text="Choose a Prolink role", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
         for label, info, mode in (
             ("Share / Monitor", "Find decks, check an export, or share to a dedicated wired DJ network.", "share"),
             ("Test Deck", "Test an export with a simulated client on this computer only.", "test-deck"),
+            ("Virtual CDJ", "Try LINK with rekordbox on this computer. Experimental.", "virtual-cdj"),
         ):
             ttk.Button(self.panel, text=label, command=lambda role=mode: self.select(role)).pack(anchor="w", pady=(12, 2))
             ttk.Label(self.panel, text=info, wraplength=430).pack(anchor="w")
 
     def select(self, role):
         self.panel.destroy()
-        self.app = TestDeck(self.root, self.helpers) if role == "test-deck" else Desktop(self.root, self.helpers)
+        roles = {"share": Desktop, "test-deck": TestDeck, "virtual-cdj": VirtualCdj}
+        self.app = roles[role](self.root, self.helpers)
         return self.app
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper-dir", type=Path, help="Source checkout only: directory with built CLI helpers")
-    parser.add_argument("--role", choices=("share", "test-deck"), help="Open a role without the startup chooser")
+    parser.add_argument("--role", choices=("share", "test-deck", "virtual-cdj"),
+                        help="Open a role without the startup chooser")
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--self-test", action="store_true", help="Verify bundled helper identities without display")
     tests.add_argument("--smoke-test", action="store_true", help="Check helper and launch the UI without LINK traffic")
@@ -1061,6 +1235,12 @@ def main():
             if picker.app is not None or not picker.panel.winfo_exists():
                 raise ValueError("The startup role chooser did not load.")
             app = picker.select("share")
+            virtual = VirtualCdj(tk.Toplevel(root), helpers)
+            if (virtual.session is not None or virtual.root_count.get()
+                    or not virtual.stop_button.instate(["disabled"])
+                    or virtual.start_button.instate(["disabled"])):
+                raise ValueError("Virtual CDJ did not launch in its idle state.")
+            virtual.close()
             preview = tk.Toplevel(root)
             test_role = TestDeck(preview, helpers)
             if test_role.future is not None or test_role.rows or not test_role.open_button.instate(["disabled"]):

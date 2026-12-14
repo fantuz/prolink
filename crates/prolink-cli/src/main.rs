@@ -10,6 +10,7 @@
 //!
 //! Discovery listens only. Reading files sends unicast requests without claiming a
 //! player number. Browsing, sharing, and explicit announcements join the LINK network.
+//! The experimental Virtual CDJ sends only to rekordbox on this computer.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -22,6 +23,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use prolink::adapters::{self, Policy};
 use prolink::consume::{DbClient, NfsClient};
+use prolink::local_cdj;
 use prolink::serve::{Medium, ServedSlot, ShutdownOutcome, VirtualPlayer, VirtualPlayerConfig};
 use prolink::virtual_cdj::{Numbering, VirtualCdjConfig};
 use prolink::{
@@ -45,7 +47,7 @@ struct Cli {
     #[cfg_attr(
         windows,
         arg(
-            help = "Required for Windows LINK: copy an eligible Ethernet adapter name from interfaces"
+            help = "Required for wired Windows LINK commands. Copy an eligible Ethernet adapter name from interfaces"
         )
     )]
     #[arg(long, short, global = true)]
@@ -248,6 +250,25 @@ enum Command {
     /// Test a classic USB export or an in-memory demo with a local simulated deck.
     TestDeck(prolink_cli::test_deck::Args),
 
+    /// Simulate idle player 2 for rekordbox on this computer (experimental).
+    ///
+    /// Sends only to 127.0.0.1. Open rekordbox in EXPORT mode first. LINK can
+    /// expose your collection on all network interfaces. Use an isolated network
+    /// and disconnect LINK manually in rekordbox when finished.
+    VirtualCdj {
+        /// Stop after 5 to 120 seconds. Press Ctrl+C to stop sooner.
+        #[arg(long, default_value_t = 45, value_parser = clap::value_parser!(u16).range(5..=120))]
+        seconds: u16,
+
+        /// Count the top-level categories once after LINK. No playlists or tracks are opened.
+        #[arg(long)]
+        root_count: bool,
+
+        /// Emit JSON Lines for the desktop and stop when its input pipe closes.
+        #[arg(long, hide = true)]
+        stop_on_stdin_eof: bool,
+    },
+
     /// Inspect a local USB export without modifying it.
     Doctor(prolink_cli::doctor::Args),
 
@@ -369,7 +390,11 @@ async fn main() -> ExitCode {
                 ..
             })
     );
-    init_tracing(cli.verbose, machine_output);
+    // The database client's trace events include decoded menu labels. Virtual
+    // CDJ only reports a count, even with -vvv or RUST_LOG=trace.
+    if !matches!(&cli.command, Command::VirtualCdj { .. }) {
+        init_tracing(cli.verbose, machine_output);
+    }
 
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -413,6 +438,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             | Command::Status { .. }
             | Command::Serve(_)
             | Command::TestDeck(_)
+            | Command::VirtualCdj { .. }
             | Command::PullDb { .. }
             | Command::Browse { .. }
             | Command::Doctor(_)
@@ -529,6 +555,16 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
         }
         Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
         Command::TestDeck(args) => prolink_cli::test_deck::run(args).await,
+        Command::VirtualCdj {
+            seconds,
+            root_count,
+            stop_on_stdin_eof,
+        } => {
+            if cli.interface.is_some() {
+                return Err("virtual-cdj uses 127.0.0.1 only. Omit --interface.".into());
+            }
+            run_virtual_cdj(seconds, root_count, stop_on_stdin_eof).await
+        }
         Command::Doctor(args) => prolink_cli::doctor::run(&args),
         Command::Tracks {
             file,
@@ -538,6 +574,53 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
         Command::Pcap { file } => summarise_capture(&file),
         Command::Phrases { file, json } => print_phrases(&file, json),
     }
+}
+
+/// Only these two events cross the desktop pipe. Never serialize a database reply.
+fn virtual_cdj_event(event: local_cdj::Event) -> serde_json::Value {
+    match event {
+        local_cdj::Event::Started => serde_json::json!({"schema_version": 1, "event": "started"}),
+        local_cdj::Event::Linked { server, categories } => serde_json::json!({
+            "schema_version": 1, "event": "linked", "server": server, "categories": categories
+        }),
+    }
+}
+
+async fn run_virtual_cdj(
+    seconds: u16,
+    root_count: bool,
+    supervised: bool,
+) -> Result<(), BoxedError> {
+    let owner = stdin_owner(supervised)?;
+    eprintln!(
+        "Experimental Virtual CDJ for up to {seconds}s. Press Ctrl+C to stop.\n\
+         rekordbox can share your collection on all network interfaces. Use an isolated network."
+    );
+    if root_count {
+        eprintln!("Enable LINK in rekordbox EXPORT mode to count the top-level categories once.");
+    } else {
+        eprintln!("Sending idle player packets only. No library requests.");
+    }
+    let (failed, mut errors) = tokio::sync::mpsc::channel(1);
+    let report = |event| {
+        let mut out = std::io::stdout().lock();
+        let write = if supervised {
+            writeln!(out, "{}", virtual_cdj_event(event))
+        } else {
+            writeln!(out, "{event}")
+        };
+        if let Err(error) = write.and_then(|()| out.flush()) {
+            let _ = failed.try_send(error);
+        }
+    };
+    let result = tokio::select! {
+        () = wait_for_owner(owner) => Ok(()),
+        Some(error) = errors.recv() => Err(BoxedError::from(error)),
+        stop = tokio::signal::ctrl_c() => stop.map_err(BoxedError::from),
+        done = local_cdj::run(seconds, root_count, report) => done.map_err(BoxedError::from),
+    };
+    eprintln!("Virtual CDJ stopped. If you enabled LINK, disconnect it manually in rekordbox.");
+    result
 }
 
 /// Ask a player's portmapper what it runs. The go/no-go check for the whole
@@ -1605,6 +1688,93 @@ async fn announce(
 
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod virtual_cdj_tests {
+    use super::*;
+
+    #[test]
+    fn virtual_cdj_defaults_to_a_short_announcement_without_library_access() {
+        let options = Cli::try_parse_from(["prolink", "virtual-cdj"]).unwrap();
+        assert!(matches!(
+            options.command,
+            Command::VirtualCdj {
+                seconds: 45,
+                root_count: false,
+                stop_on_stdin_eof: false,
+            }
+        ));
+        for (value, expected) in [("5", 5), ("120", 120)] {
+            let options =
+                Cli::try_parse_from(["prolink", "virtual-cdj", "--root-count", "--seconds", value])
+                    .unwrap();
+            assert!(matches!(
+                options.command,
+                Command::VirtualCdj { seconds, root_count: true, .. } if seconds == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn virtual_cdj_supervision_emits_only_status_and_counts() {
+        let options = Cli::try_parse_from([
+            "prolink",
+            "virtual-cdj",
+            "--root-count",
+            "--stop-on-stdin-eof",
+        ])
+        .unwrap();
+        assert!(matches!(
+            options.command,
+            Command::VirtualCdj {
+                stop_on_stdin_eof: true,
+                root_count: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            virtual_cdj_event(local_cdj::Event::Started),
+            serde_json::json!({"schema_version": 1, "event": "started"})
+        );
+        assert_eq!(
+            virtual_cdj_event(local_cdj::Event::Linked {
+                server: 17,
+                categories: 8
+            }),
+            serde_json::json!({"schema_version": 1, "event": "linked", "server": 17, "categories": 8})
+        );
+    }
+
+    #[test]
+    fn virtual_cdj_rejects_out_of_range_durations_and_remote_targets() {
+        for option in [
+            "--seconds=4",
+            "--seconds=121",
+            "--seconds=5.5",
+            "--seconds=-5",
+            "--target=192.0.2.5",
+            "192.0.2.5",
+            "--track=1",
+            "--number=1",
+        ] {
+            assert!(
+                Cli::try_parse_from(["prolink", "virtual-cdj", option]).is_err(),
+                "{option}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn virtual_cdj_refuses_an_interface_on_either_side_of_the_command() {
+        for args in [
+            ["prolink", "--interface", "Ethernet", "virtual-cdj"],
+            ["prolink", "virtual-cdj", "-i", "Ethernet"],
+        ] {
+            let error = run(Cli::try_parse_from(args).unwrap()).await.unwrap_err();
+            assert!(error.to_string().contains("Omit --interface"), "{error}");
+        }
+    }
 }
 
 #[cfg(test)]
