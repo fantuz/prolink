@@ -14,6 +14,7 @@ use eframe::egui;
 use prolink::Interface;
 use prolink::adapters::{self, Policy};
 use prolink_cli::doctor::Report;
+use prolink_cli::test_deck::{Request, Source};
 use tokio_util::sync::CancellationToken;
 
 use crate::check;
@@ -47,7 +48,7 @@ pub(crate) enum Command {
     /// Close the helper's supervision pipe, so it ejects and exits.
     StopShare,
     /// Ask the simulated deck on this computer (loopback only; no LINK socket).
-    TestDeck(prolink_cli::test_deck::Request),
+    TestDeck(Request<Source>),
     /// Ask the user for the export folder, in a native dialog.
     PickFolder,
     /// Ask the user where to save the report, in a native dialog.

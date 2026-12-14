@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The Test Deck screen: export folder, Tracks / Playlists / Find, the
+//! The Test Deck screen: source, Tracks / Playlists / Find, the
 //! listing, "Open / test load" and the report panel. Pure drawing: it reads
 //! a [`Model`] and says what was clicked.
 
-use std::path::Path;
-
 use eframe::egui::{self, RichText};
+use prolink_cli::test_deck::Source;
 
 use crate::test_deck::{Phase, QUERY_LIMIT, Row};
 use crate::text::{LABEL_LIMIT, clean};
 
-/// The header text, as in the Tk application.
-pub(crate) const HEADER: &str = "Browse a read-only USB share using Prolink's real server and \
+/// The source and the network boundary stay visible while browsing.
+pub(crate) const HEADER: &str = "Browse a read-only library using Prolink's real server and \
      client. This runs only on this PC. Nothing is announced to physical decks.";
 
 /// What the user asked for.
@@ -20,6 +19,8 @@ pub(crate) const HEADER: &str = "Browse a read-only USB share using Prolink's re
 pub(crate) enum Action {
     /// Open the folder picker.
     Choose,
+    /// Use the built-in synthetic library.
+    Demo,
     /// List the tracks.
     Tracks,
     /// Browse the playlists.
@@ -37,8 +38,8 @@ pub(crate) enum Action {
 /// Everything the screen shows.
 #[derive(Debug)]
 pub(crate) struct Model<'a> {
-    /// The chosen export folder.
-    pub(crate) export: Option<&'a Path>,
+    /// The active library, if any.
+    pub(crate) source: Option<&'a Source>,
     /// What is running.
     pub(crate) phase: Phase,
     /// The status line.
@@ -66,21 +67,33 @@ pub(crate) fn row_line(row: &Row) -> String {
 pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>, search: &mut String) -> Option<Action> {
     let mut action = None;
     let idle = model.phase == Phase::Idle;
-    let loaded = idle && model.export.is_some();
+    let loaded = idle && model.source.is_some();
     ui.heading("Test Deck");
     ui.add_space(8.0);
     ui.label(HEADER);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let shown = model.export.map_or_else(String::new, |export| {
-            clean(&export.display().to_string(), LABEL_LIMIT)
-        });
-        ui.add(egui::Label::new(shown).truncate());
         if ui
             .add_enabled(idle, egui::Button::new("Choose export\u{2026}"))
             .clicked()
         {
             action = Some(Action::Choose);
+        }
+        if ui
+            .add_enabled(idle, egui::Button::new("Try demo"))
+            .clicked()
+        {
+            action = Some(Action::Demo);
+        }
+        match model.source {
+            Some(Source::Demo) => {
+                ui.strong("Synthetic demo");
+            }
+            Some(Source::Export(folder)) => {
+                let path = clean(&folder.display().to_string(), LABEL_LIMIT);
+                ui.add(egui::Label::new(path).truncate());
+            }
+            None => {}
         }
     });
     ui.horizontal(|ui| {

@@ -124,10 +124,26 @@ Opening the app is offline. Select an active wired adapter, then click
 **Check USB export** runs locally
 and can save a JSON report. **Share export** requires explicit confirmation and
 serves only the selected classic export, not your entire desktop library.
-Use **Stop sharing** to eject. At launch, choose **Test Deck** instead to
-browse and exercise a classic USB export over loopback without a real CDJ,
-an Ethernet adapter, or LINK announcements. See [the Desktop guide](docs/DESKTOP.md) for
-setup, limitations and physical-deck checks.
+Use **Stop sharing** to eject.
+
+### Try a simulated deck
+
+Choose **Test Deck → Try demo**. Select a track and click **Open / test load**
+to test the database and file servers on this computer. The three synthetic
+tracks live in memory. You can also choose a classic rekordbox USB export.
+Neither option needs a CDJ or an Ethernet adapter.
+
+With the main CLI from this checkout, try the same loopback session.
+
+```sh
+prolink test-deck --demo
+prolink test-deck --demo --playlist 1
+prolink test-deck --demo --track 2
+```
+
+The last command reads three regions of a generated WAV file. See
+[the Desktop guide](docs/DESKTOP.md#test-deck-try-an-export-without-a-cdj)
+for what this checks and how to try your own export.
 
 ### Portable command-line tools
 
@@ -296,6 +312,7 @@ default adapter; copy the exact eligible name shown by `interfaces`.
 ```powershell
 .\prolink.exe interfaces
 .\prolink.exe --interface 'Ethernet' devices
+.\prolink.exe --interface 'Ethernet' status --watch
 .\prolink.exe --interface 'Ethernet' pull-db 169.254.42.6 --slot usb --output 'cdj-export.pdb'
 .\prolink.exe --interface 'Ethernet' browse 169.254.42.6 --slot usb --tracks
 .\prolink.exe --interface 'Ethernet' serve --usb 'E:/'
@@ -306,7 +323,9 @@ The selected physical adapter must have a link-local IPv4 address
 its classic catalog to a new file without claiming a player number; some
 players may refuse an unannounced peer. `browse` joins LINK using a free
 player number and never starts a share. Sharing requires a local classic
-Device Library export.
+Device Library export. Windows `status` listens for broadcast beats. It can
+show tempo and phase. Track, play state and tempo master require active
+announcements, so Windows leaves those fields unknown.
 The command does not change Windows network policy, firewall settings or
 privileges. Press Ctrl+C once for graceful eject. See the
 [Windows wired LINK guide](docs/WINDOWS-LINK-EXPERIMENT.md) for the deployment

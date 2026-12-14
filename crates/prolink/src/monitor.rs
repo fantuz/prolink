@@ -1827,16 +1827,47 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn beats_alive_follows_the_beat_task() {
-        let interface = Interface {
+    fn test_interface() -> Interface {
+        Interface {
             name: "test0".to_owned(),
             index: 1,
             ip: std::net::Ipv4Addr::LOCALHOST,
             netmask: std::net::Ipv4Addr::new(255, 0, 0, 0),
             mac: prolink_proto::MacAddress([0; 6]),
+        }
+    }
+
+    #[tokio::test]
+    async fn passive_monitor_hears_a_simulated_deck_over_loopback() {
+        // Use the real receive task on an ephemeral port. Neither socket can
+        // reach a physical deck and this never reserves a LINK port.
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = receiver.local_addr().unwrap();
+        let deck = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut monitor = Monitor::empty(test_interface(), false);
+        let mut events = monitor.subscribe();
+        monitor.tasks.push(monitor.spawn_beats(receiver, None));
+        deck.send_to(&beat_at(2, 3).encode(), target).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("the simulated deck's beat must arrive")
+            .unwrap();
+        let MonitorEvent::Beat(player) = event else {
+            panic!("expected a beat from the simulated deck");
         };
-        let mut monitor = Monitor::empty(interface, false);
+        assert_eq!(player.device, device(2));
+        assert_eq!(player.beat_in_bar().map(BeatInBar::get), Some(3));
+        assert!((player.effective_bpm().unwrap() - 145.0).abs() < 1e-9);
+        assert_eq!(player.track(), None);
+        assert_eq!(player.play_state(), None);
+        assert_eq!(player.is_tempo_master(), None);
+        assert!(!monitor.watches_status());
+        assert_eq!(monitor.players().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn beats_alive_follows_the_beat_task() {
+        let mut monitor = Monitor::empty(test_interface(), false);
         assert!(!monitor.beats_alive(), "no beat task yet");
         monitor
             .tasks

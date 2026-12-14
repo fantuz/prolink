@@ -15,6 +15,7 @@ use prolink::serve::nfs::NfsServer;
 use prolink::serve::{Medium, ServedSlot, Vfs};
 use prolink::{BrowsableDeviceNumber, Slot};
 use prolink_proto::dbserver::{ItemType, MenuItem, SortOrder, unwrap_menu_label};
+use prolink_rekordbox::{Container, Library, Playlist, Track};
 use serde::Serialize;
 
 use crate::BoxedError;
@@ -27,7 +28,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 #[derive(Debug, clap::Args)]
 pub struct Args {
     /// Directory containing PIONEER/rekordbox/export.pdb.
-    export: PathBuf,
+    #[arg(required_unless_present = "demo", conflicts_with = "demo")]
+    export: Option<PathBuf>,
+    /// Browse and test-load three synthetic tracks in memory, without a USB export.
+    #[arg(long)]
+    demo: bool,
     /// Show matching tracks; with no filter the response shows the first 500.
     #[arg(long, conflicts_with_all = ["playlist", "folder", "track"])]
     search: Option<String>,
@@ -89,6 +94,8 @@ struct Load {
 struct Report {
     schema_version: u8,
     mode: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    demo: bool,
     menus: Vec<Row>,
     rows: Vec<Row>,
     entries_returned_by_server: usize,
@@ -142,21 +149,113 @@ async fn load(db: &mut DbClient, server: &NfsServer, id: u32) -> Result<Load, Bo
     })
 }
 
-async fn probe_report(args: Request) -> Result<Report, BoxedError> {
+/// A local source for Test Deck. A demo never falls back to a filesystem path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Read an existing classic USB export.
+    Export(PathBuf),
+    /// Build a small synthetic library and audio files in memory.
+    Demo,
+}
+
+impl From<PathBuf> for Source {
+    fn from(path: PathBuf) -> Self {
+        Self::Export(path)
+    }
+}
+
+/// Two seconds of quiet metronome clicks as mono, 16-bit PCM. This lets the
+/// probe exercise the actual NFS range reads without shipping music or a PDB.
+fn demo_wav(bpm: u32) -> Vec<u8> {
+    const RATE: u32 = 44_100;
+    const BYTES: u32 = RATE * 2 * 2;
+    let mut data = b"RIFF".to_vec();
+    data.extend((36 + BYTES).to_le_bytes());
+    data.extend(b"WAVEfmt ");
+    data.extend(16_u32.to_le_bytes());
+    data.extend(1_u16.to_le_bytes());
+    data.extend(1_u16.to_le_bytes());
+    data.extend(RATE.to_le_bytes());
+    data.extend((RATE * 2).to_le_bytes());
+    data.extend(2_u16.to_le_bytes());
+    data.extend(16_u16.to_le_bytes());
+    data.extend(b"data");
+    data.extend(BYTES.to_le_bytes());
+    for frame in 0..RATE * 2 {
+        let phase = (frame * bpm % (RATE * 60)) / bpm;
+        let sample: i16 = if phase < 220 {
+            if phase % 44 < 22 { 2048 } else { -2048 }
+        } else {
+            0
+        };
+        data.extend(sample.to_le_bytes());
+    }
+    data
+}
+
+fn demo_medium() -> io::Result<(Medium, Vfs)> {
+    let mut library = Library::default();
+    let mut vfs = Vfs::new();
+    for (id, title, bpm) in [
+        (1, "First Light", 120),
+        (2, "Night Bus", 128),
+        (3, "Last Train", 140),
+    ] {
+        let data = demo_wav(bpm);
+        let filename = format!("demo-{id}.wav");
+        let file_path = format!("/Contents/{filename}");
+        let track = Track {
+            id,
+            title: title.into(),
+            artist: "Prolink Demo".into(),
+            file_size: u32::try_from(data.len()).map_err(io::Error::other)?,
+            file_path,
+            filename,
+            tempo: bpm * 100,
+            sample_rate: 44_100,
+            sample_depth: 16,
+            duration: 2,
+            container: Container::WAV,
+            ..Track::default()
+        };
+        vfs.add_file(
+            &format!("/{}{}", ServedSlot::USB.vfs_prefix(), track.file_path),
+            data,
+        );
+        library.tracks.insert(id, track);
+    }
+    library.playlists.insert(
+        1,
+        Playlist {
+            id: 1,
+            name: "Demo set".into(),
+            track_ids: vec![2, 1, 3],
+            ..Playlist::default()
+        },
+    );
+    Ok((Medium::synthetic(ServedSlot::USB, library, "DEMO"), vfs))
+}
+
+async fn probe_report(args: Request<impl Into<Source>>) -> Result<Report, BoxedError> {
+    let source = args.export.into();
+    let demo = source == Source::Demo;
     let (medium, vfs) = tokio::task::spawn_blocking(move || {
-        let classic = args.export.join("PIONEER/rekordbox/export.pdb");
+        let Source::Export(export) = source else {
+            return demo_medium();
+        };
+        let classic = export.join("PIONEER/rekordbox/export.pdb");
         if !classic.is_file() {
             return Err(io::Error::other(
                 "Choose a classic Device Library export: PIONEER/rekordbox/export.pdb is missing. OneLibrary alone is not supported.",
             ));
         }
-        let medium = Medium::open(&args.export, ServedSlot::USB).map_err(io::Error::other)?;
+        let medium = Medium::open(&export, ServedSlot::USB).map_err(io::Error::other)?;
         if medium.is_plain() {
             return Err(io::Error::other("The classic export disappeared while opening."));
         }
         let mut vfs = Vfs::new();
         vfs.mount_medium(&medium)?;
-        Ok((Arc::new(medium), Arc::new(RwLock::new(vfs))))
+        Ok((medium, vfs))
     })
     .await??;
     let server_number = BrowsableDeviceNumber::new(4).ok_or("Invalid test server number")?;
@@ -169,10 +268,10 @@ async fn probe_report(args: Request) -> Result<Report, BoxedError> {
             port: 0,
             query_port: Some(0),
         },
-        [medium],
+        [Arc::new(medium)],
     )
     .await?;
-    let nfs = NfsServer::start_loopback(vfs)?;
+    let nfs = NfsServer::start_loopback(Arc::new(RwLock::new(vfs)))?;
     let query_port = server
         .query_port()
         .ok_or("Test dbserver port query did not bind")?;
@@ -192,6 +291,7 @@ async fn probe_report(args: Request) -> Result<Report, BoxedError> {
     let mut report = Report {
         schema_version: 1,
         mode: "loopback",
+        demo,
         menus,
         rows: Vec::new(),
         entries_returned_by_server: 0,
@@ -231,16 +331,17 @@ async fn probe_report(args: Request) -> Result<Report, BoxedError> {
 /// # Errors
 /// The probe fails or exceeds its 25 second budget.
 pub async fn run(args: Args) -> Result<(), BoxedError> {
-    let report = tokio::time::timeout(PROBE_TIMEOUT, probe_report(args.into())).await??;
+    let request = Request::<Source>::try_from(args)?;
+    let report = tokio::time::timeout(PROBE_TIMEOUT, probe_report(request)).await??;
     println!("{}", serde_json::to_string(&report)?);
     Ok(())
 }
 
 /// What to ask the simulated deck for. Mirrors the `test-deck` arguments.
 #[derive(Debug, Clone)]
-pub struct Request {
-    /// Directory containing `PIONEER/rekordbox/export.pdb`.
-    pub export: PathBuf,
+pub struct Request<S = PathBuf> {
+    /// Classic export directory or an explicit demo source.
+    pub export: S,
     /// Show matching tracks.
     pub search: Option<String>,
     /// Track order from this playlist, by ID.
@@ -251,15 +352,22 @@ pub struct Request {
     pub track: Option<u32>,
 }
 
-impl From<Args> for Request {
-    fn from(args: Args) -> Self {
-        Self {
-            export: args.export,
+impl TryFrom<Args> for Request<Source> {
+    type Error = &'static str;
+
+    fn try_from(args: Args) -> Result<Self, Self::Error> {
+        let export = match (args.demo, args.export) {
+            (true, None) => Source::Demo,
+            (false, Some(path)) => Source::Export(path),
+            _ => return Err("Choose either --demo or a classic export folder."),
+        };
+        Ok(Self {
+            export,
             search: args.search,
             playlist: args.playlist,
             folder: args.folder,
             track: args.track,
-        }
+        })
     }
 }
 
@@ -268,7 +376,7 @@ impl From<Args> for Request {
 ///
 /// # Errors
 /// The export is unsupported or unreadable, the probe fails, or it times out.
-pub async fn probe(request: Request) -> Result<serde_json::Value, BoxedError> {
+pub async fn probe(request: Request<impl Into<Source>>) -> Result<serde_json::Value, BoxedError> {
     let report = tokio::time::timeout(PROBE_TIMEOUT, probe_report(request)).await??;
     Ok(serde_json::to_value(&report)?)
 }
@@ -276,7 +384,6 @@ pub async fn probe(request: Request) -> Result<serde_json::Value, BoxedError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prolink_rekordbox::Library;
     use std::fs;
 
     struct Fixture(PathBuf);
@@ -308,6 +415,42 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn demo_uses_real_search_playlist_and_nfs_reads() {
+        let mut request = Request {
+            export: Source::Demo,
+            search: Some("Night".into()),
+            playlist: None,
+            folder: None,
+            track: None,
+        };
+        let found = probe_report(request.clone()).await.unwrap();
+        assert!(found.demo);
+        assert_eq!(found.rows.len(), 1);
+        assert_eq!(found.rows[0].title, "Night Bus");
+        request.search = None;
+        request.playlist = Some(1);
+        let playlist = probe_report(request.clone()).await.unwrap();
+        assert_eq!(
+            playlist.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [2, 1, 3]
+        );
+        request.playlist = None;
+        request.track = Some(found.rows[0].id);
+        let track = probe_report(request).await.unwrap().load.unwrap();
+        assert_eq!(track.title, found.rows[0].title);
+        assert_eq!(track.reads.len(), 3);
+        assert!(
+            track
+                .reads
+                .iter()
+                .all(|r| u64::try_from(r.bytes) == Ok(SAMPLE))
+        );
+        assert_eq!(track.reads[0].offset, 0);
+        assert_eq!(track.reads[1].offset, (track.size - SAMPLE) / 2);
+        assert_eq!(track.reads[2].offset, track.size - SAMPLE);
     }
 
     #[tokio::test]

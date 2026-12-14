@@ -60,7 +60,15 @@ not configure the firewall or start background services.
 
 ## Test Deck: try an export without a CDJ
 
-Choose **Test Deck** at launch (or pass `--role test-deck`). Pick the
+Choose **Test Deck** at launch (or pass `--role test-deck`). From a build
+of this checkout, click **Try demo** to load a synthetic three-track library.
+Open **Playlists → Demo set** and select **Night Bus**. **Open / test load**
+reads 4 KiB each at the start, middle and end of a generated WAV, through
+the same dbserver and NFS clients used for a real export. Demo tracks have
+no ANLZ, so the cue and beat-grid responses are empty. The demo stores
+everything in memory and never shares a folder.
+
+For your own tracks, choose **Choose export** and pick the
 folder containing `PIONEER/rekordbox/export.pdb` from AlphaTheta rekordbox
 or another tool that produced a **classic Device Library export**. A Workbench
 project/database, rekordbox XML, or a OneLibrary-only export is not a classic
@@ -82,10 +90,27 @@ The same check is available through the main CLI, including the Windows
 wired build, without selecting an adapter:
 
 ```sh
+prolink test-deck --demo --folder 0
+prolink test-deck --demo --playlist 1
+prolink test-deck --demo --search Night
+prolink test-deck --demo --track 2
 prolink test-deck -- "/path/to/export"
 prolink test-deck --folder 0 -- "/path/to/export"
 prolink test-deck --track 123 -- "/path/to/export"
 ```
+
+The demo reports `"mode":"loopback"` and `"demo":true`. A real export
+keeps the existing report format. Choose either `--demo` or an export path.
+
+### What about rekordbox LINK Export?
+
+In [rekordbox EXPORT mode](https://cdn.rekordbox.com/files/20261125175011/rekordbox7.3.0_manual_EN.pdf#page=113),
+the computer supplies tracks to compatible DJ players. For a check on one
+computer, use rekordbox to prepare a classic export and open that folder in
+Test Deck. To verify discovery, menu behaviour and playback on hardware,
+follow the [deck checklist](DECK-QUALIFICATION.md) on a dedicated network.
+Running both programs on the same host can put them in contention for LINK
+ports. Leave the [connection protections](ENCRYPTED-LINK.md) in place.
 
 ## Native Prolink Desktop (preview)
 

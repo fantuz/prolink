@@ -87,27 +87,26 @@ enum Command {
         seconds: f32,
     },
 
-    /// Watch what the players are doing: tempo, beat and bar phase, and master.
+    /// Watch player tempo, beat and bar phase.
     ///
-    /// Passive by default, which is enough for tempo and phase — beat packets
-    /// are broadcast. The loaded track, the play state and the tempo master
-    /// are published only in status packets, which a player unicasts to peers
-    /// that have announced themselves, so those need `--announce`.
-    #[cfg_attr(windows, command(hide = true))]
+    /// Passive listening receives broadcast beats on UDP 50001. The loaded
+    /// track, play state and tempo master require an announcement. Windows
+    /// supports passive listening only on a selected wired adapter.
     Status {
         /// Keep watching and repaint the table as it changes.
         #[arg(long, short)]
         watch: bool,
 
-        /// How long to listen for before reporting, in seconds.
-        #[arg(long, default_value_t = SCAN_DURATION.as_secs_f32())]
-        seconds: f32,
+        /// How long to listen before reporting, in seconds (default 4.5).
+        #[arg(long, value_parser = status_duration)]
+        seconds: Option<Duration>,
 
         /// Announce as a virtual CDJ, so players unicast their status to us.
         ///
         /// **This transmits.** It takes a device number outside the 1–6 player
         /// range, so it cannot collide with hardware, and it does not emit
         /// status of its own — announcing is all it takes to be told.
+        #[cfg(not(windows))]
         #[arg(long)]
         announce: bool,
     },
@@ -246,7 +245,7 @@ enum Command {
     /// or alter host-wide port policy to get around a bind failure.
     Serve(ServeArgs),
 
-    /// Test a classic USB export with a simulated deck over loopback only.
+    /// Test a classic USB export or an in-memory demo with a local simulated deck.
     TestDeck(prolink_cli::test_deck::Args),
 
     /// Inspect a local USB export without modifying it.
@@ -339,6 +338,16 @@ fn slot(text: &str) -> Result<Slot, String> {
     Slot::parse(text).ok_or_else(|| format!("{text} is not a slot; try usb, sd, cd or rekordbox"))
 }
 
+fn status_duration(text: &str) -> Result<Duration, &'static str> {
+    const INVALID: &str = "expected a positive, finite number of seconds within the timer range";
+    let seconds = text.parse::<f64>().map_err(|_| INVALID)?;
+    let duration = Duration::try_from_secs_f64(seconds).map_err(|_| INVALID)?;
+    if duration.is_zero() || std::time::Instant::now().checked_add(duration).is_none() {
+        return Err(INVALID);
+    }
+    Ok(duration)
+}
+
 fn maybe_hex(text: &str) -> Result<u8, String> {
     let parsed = match text.strip_prefix("0x") {
         Some(hex) => u8::from_str_radix(hex, 16),
@@ -401,6 +410,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
         &cli.command,
         Command::Interfaces { .. }
             | Command::Devices { .. }
+            | Command::Status { .. }
             | Command::Serve(_)
             | Command::TestDeck(_)
             | Command::PullDb { .. }
@@ -411,7 +421,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             | Command::Phrases { .. }
     ) {
         return Err(
-            "Windows LINK supports interfaces, devices, serve, test-deck, pull-db and browse on a selected Ethernet adapter"
+            "Windows LINK supports devices, passive status, serve, pull-db and browse on a selected Ethernet adapter. Use interfaces to list adapters or test-deck for a local check."
                 .into(),
         );
     }
@@ -437,10 +447,13 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
         Command::Status {
             watch,
             seconds,
+            #[cfg(not(windows))]
             announce,
         } => {
+            #[cfg(windows)]
+            let announce = false;
             let interface = choose_interface(cli.interface.as_deref())?;
-            watch_status(interface, watch, Duration::from_secs_f32(seconds), announce).await
+            watch_status(interface, watch, seconds.unwrap_or(SCAN_DURATION), announce).await
         }
         Command::Osc { target, announce } => {
             let interface = choose_interface(cli.interface.as_deref())?;
@@ -1216,7 +1229,7 @@ fn label(event: &prolink::DeviceEvent) -> &'static str {
 
 /// What a passive run cannot answer, said once rather than shown as blanks.
 const NO_STATUS_NOTE: &str = "\
-note: without --announce only UDP 50001 is available. It is broadcast, so tempo
+note: passive monitoring listens only on UDP 50001. It is broadcast, so tempo
       and beat phase are visible — but the loaded track, the play state and the
       tempo master are published only in status packets, which a player unicasts
       to peers that have announced themselves. Those columns read '?', meaning
@@ -1419,6 +1432,9 @@ fn loaded_cell(player: &PlayerState, known: bool) -> String {
         ),
         None if player.status.is_some() => String::from("nothing"),
         None if known => String::from("?"),
+        #[cfg(windows)]
+        None => String::from("? (passive)"),
+        #[cfg(not(windows))]
         None => String::from("? (needs --announce)"),
     }
 }
@@ -1696,6 +1712,51 @@ mod stop_tests {
     }
 
     #[test]
+    fn test_deck_requires_one_explicit_source() {
+        assert!(Cli::try_parse_from(["prolink", "test-deck"]).is_err());
+        assert!(Cli::try_parse_from(["prolink", "test-deck", "--demo", "--", "USB"]).is_err());
+        assert!(Cli::try_parse_from(["prolink", "test-deck", "--demo", "--track", "2"]).is_ok());
+        assert!(Cli::try_parse_from(["prolink", "test-deck", "--", "--demo"]).is_ok());
+    }
+
+    #[test]
+    fn status_checks_the_timeout_before_any_adapter_lookup() {
+        for seconds in ["0", "-1", "NaN", "inf", "-inf", "1e99", "1e-99"] {
+            let arg = format!("--seconds={seconds}");
+            assert!(
+                Cli::try_parse_from(["prolink", "status", &arg]).is_err(),
+                "{arg}"
+            );
+        }
+        let options = Cli::try_parse_from(["prolink", "status", "--seconds", "0.125"]).unwrap();
+        assert!(matches!(
+            options.command,
+            Command::Status { seconds: Some(value), .. } if value == Duration::from_millis(125)
+        ));
+    }
+
+    #[test]
+    fn status_announcement_requires_platform_support() {
+        let passive =
+            Cli::try_parse_from(["prolink", "--interface", "Ethernet", "status", "--watch"]);
+        assert!(matches!(
+            passive.unwrap().command,
+            Command::Status { watch: true, .. }
+        ));
+        let active = Cli::try_parse_from(["prolink", "status", "--announce"]);
+        #[cfg(windows)]
+        assert_eq!(
+            active.unwrap_err().kind(),
+            clap::error::ErrorKind::UnknownArgument
+        );
+        #[cfg(not(windows))]
+        assert!(matches!(
+            active.unwrap().command,
+            Command::Status { announce: true, .. }
+        ));
+    }
+
+    #[test]
     fn unknown_status_is_not_displayed_as_an_empty_deck() {
         let player = PlayerState {
             device: DeviceNumber::new(2).unwrap(),
@@ -1705,6 +1766,9 @@ mod stop_tests {
         };
         assert_eq!(state_cell(&player), "?");
         assert_eq!(loaded_cell(&player, true), "?");
+        #[cfg(windows)]
+        assert_eq!(loaded_cell(&player, false), "? (passive)");
+        #[cfg(not(windows))]
         assert_eq!(loaded_cell(&player, false), "? (needs --announce)");
         assert_eq!(master_cell(&player, true), "?");
         assert_eq!(sync_cell(&player, true), "?");

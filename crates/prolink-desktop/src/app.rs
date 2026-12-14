@@ -11,6 +11,7 @@ use std::time::Duration;
 use eframe::egui::{self, RichText};
 use prolink::Interface;
 use prolink_cli::doctor::Report;
+use prolink_cli::test_deck::Source;
 
 use crate::check;
 use crate::listen::{DeckRow, DeckTile, ListenStatus};
@@ -49,7 +50,7 @@ const CARDS: [(&str, &str, Role); 2] = [
     ),
     (
         "Test Deck",
-        "Test an export with a simulated client on this computer only.",
+        "Try a synthetic demo or test a USB export on this computer only.",
         Role::TestDeck,
     ),
 ];
@@ -262,6 +263,7 @@ impl App {
             Event::FolderPicked(folder) if self.role == Some(Role::TestDeck) => {
                 // Like Tk: choosing an export lists its tracks.
                 if self.deck.folder_picked(folder) {
+                    self.deck_search.clear();
                     self.deck_query(&Query::Tracks);
                 }
             }
@@ -519,6 +521,13 @@ impl App {
                     let _ = self.commands.send(Command::PickFolder);
                 }
             }
+            Action::Demo => {
+                if self.deck.phase == test_deck::Phase::Idle {
+                    self.deck.choose(Source::Demo);
+                    self.deck_search.clear();
+                    self.deck_query(&Query::Tracks);
+                }
+            }
             Action::Tracks => self.deck_query(&Query::Tracks),
             Action::Playlists => self.deck_query(&Query::Playlists),
             Action::Find => {
@@ -706,7 +715,7 @@ impl App {
     fn test_deck_screen(&mut self, ui: &mut egui::Ui) {
         let panel = self.deck.panel();
         let model = deck_view::Model {
-            export: self.deck.export.as_deref(),
+            source: self.deck.source.as_ref(),
             phase: self.deck.phase,
             note: &self.deck.note,
             rows: &self.deck.rows,
@@ -956,9 +965,55 @@ mod tests {
     }
 
     #[test]
+    fn trying_the_demo_and_choosing_an_export_both_start_fresh_track_lists() {
+        let (mut app, commands) = app_with_commands();
+        app.role = Some(Role::TestDeck);
+        app.deck.choose(Source::Export(PathBuf::from("old")));
+        app.deck.rows = vec![deck_row(test_deck::Kind::Track)];
+        app.deck.selected = Some(0);
+        app.deck_search = "old search".to_owned();
+        app.act_deck(deck_view::Action::Demo);
+        let Command::TestDeck(request) = commands.try_recv().unwrap() else {
+            panic!("expected the demo track list");
+        };
+        assert_eq!(request.export, Source::Demo);
+        assert!(request.search.is_none() && request.folder.is_none());
+        assert!(request.track.is_none() && request.playlist.is_none());
+        assert!(app.deck.rows.is_empty() && app.deck.selected.is_none());
+        assert!(app.deck_search.is_empty());
+        app.act_deck(deck_view::Action::Demo);
+        assert!(commands.try_recv().is_err(), "do not overlap requests");
+        app.apply(Event::TestDeck(Ok(serde_json::json!({
+            "schema_version": 1, "mode": "loopback", "demo": true,
+            "menus": [], "rows": [{"id": 1, "kind": "track", "title": "First Light"}],
+            "entries_returned_by_server": 1, "load": null
+        }))));
+        app.act_deck(deck_view::Action::Select(0));
+        app.deck_search = "Light".to_owned();
+        app.act_deck(deck_view::Action::Choose);
+        assert!(matches!(commands.try_recv(), Ok(Command::PickFolder)));
+        app.apply(Event::FolderPicked(None));
+        assert!(commands.try_recv().is_err());
+        assert_eq!(app.deck.source, Some(Source::Demo));
+        assert_eq!(app.deck.selected_row().unwrap().id, 1);
+        assert_eq!(app.deck_search, "Light");
+
+        app.act_deck(deck_view::Action::Choose);
+        assert!(matches!(commands.try_recv(), Ok(Command::PickFolder)));
+        let folder = PathBuf::from("new");
+        app.apply(Event::FolderPicked(Some(folder.clone())));
+        let Command::TestDeck(request) = commands.try_recv().unwrap() else {
+            panic!("expected the chosen export's track list");
+        };
+        assert_eq!(request.export, Source::Export(folder));
+        assert!(app.deck.rows.is_empty() && app.deck.selected.is_none());
+        assert!(app.deck.report.is_none() && app.deck_search.is_empty());
+    }
+
+    #[test]
     fn a_menu_row_is_not_openable() {
         let (mut app, commands) = app_with_commands();
-        app.deck.export = Some(std::env::temp_dir());
+        app.deck.choose(Source::Export(std::env::temp_dir()));
         app.deck.rows = vec![deck_row(test_deck::Kind::Menu)];
         app.act_deck(deck_view::Action::OpenRow(0));
         assert!(commands.try_recv().is_err(), "a menu must send nothing");
@@ -973,7 +1028,7 @@ mod tests {
     #[test]
     fn open_row_is_ignored_while_a_probe_runs() {
         let (mut app, commands) = app_with_commands();
-        app.deck.export = Some(std::env::temp_dir());
+        app.deck.choose(Source::Export(std::env::temp_dir()));
         app.deck.rows = vec![deck_row(test_deck::Kind::Track)];
         app.deck.phase = test_deck::Phase::Running;
         app.act_deck(deck_view::Action::OpenRow(0));

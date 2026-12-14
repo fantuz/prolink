@@ -83,14 +83,22 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
     if not offline and not {"devices", "serve", "test-deck"} <= commands:
         raise ValueError("Live artifact lacks device discovery or serving help")
     if wired:
-        if not {"interfaces", "devices", "serve", "browse", "pull-db"} <= commands or commands & {
-            "status", "announce", "media", "rpcinfo",
+        if not {"interfaces", "devices", "status", "serve", "browse", "pull-db"} <= commands or commands & {
+            "announce", "media", "rpcinfo", "osc",
         }:
             raise ValueError("Windows wired CLI exposes the wrong network commands")
+        status_help = run([exe, "status", "--help"], stage, capture=True, timeout=10)
+        if b"--announce" in status_help or b"--watch" not in status_help:
+            raise ValueError("Windows status help must offer passive monitoring only")
+        active = subprocess.run([exe, "status", "--announce"], cwd=stage, capture_output=True, timeout=10)
+        if active.returncode != 2 or b"--announce" not in active.stderr:
+            raise ValueError("Windows status must reject --announce during argument parsing")
         # All these invocations must fail before opening a socket.
         for argv, marker in (
             (["devices"], b"--interface"),
             (["--interface", "__prolink_nonexistent_adapter__", "devices"], b"No eligible"),
+            (["status"], b"--interface"),
+            (["--interface", "__prolink_nonexistent_adapter__", "status"], b"No eligible"),
             (["serve", "--usb", "missing"], b"--interface"),
             (["browse", "169.254.42.6"], b"--interface"),
             (["pull-db", "169.254.42.6"], b"--interface"),
@@ -137,6 +145,12 @@ def smoke(exe: Path, stage: Path, *, offline: bool, wired: bool = False):
                 or (catalog / "export.pdb").read_bytes() != catalog_before
                 or sentinel.read_bytes() != before):
             raise ValueError("Built executable did not browse the synthetic export over loopback")
+        demo = json.loads(run([exe, "test-deck", "--demo", "--track", "2"], stage, capture=True, timeout=30))
+        loaded = demo.get("load") or {}
+        if (demo.get("mode") != "loopback" or demo.get("demo") is not True
+                or loaded.get("title") != "Night Bus"
+                or [read["bytes"] for read in loaded.get("reads", [])] != [4096] * 3):
+            raise ValueError("Built executable did not load the demo track over loopback")
     return version
 
 
