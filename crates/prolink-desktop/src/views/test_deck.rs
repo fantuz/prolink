@@ -62,16 +62,10 @@ pub(crate) fn row_line(row: &Row) -> String {
     )
 }
 
-/// Draw the screen and return what was clicked, if anything. `search` is the
-/// text of the search box.
-pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>, search: &mut String) -> Option<Action> {
+/// Choose the input independently of the current listing and selection.
+fn source_picker(ui: &mut egui::Ui, model: &Model<'_>) -> Option<Action> {
     let mut action = None;
     let idle = model.phase == Phase::Idle;
-    let loaded = idle && model.source.is_some();
-    ui.heading("Test Deck");
-    ui.add_space(8.0);
-    ui.label(HEADER);
-    ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(idle, egui::Button::new("Choose export\u{2026}"))
@@ -96,6 +90,19 @@ pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>, search: &mut String) ->
             None => {}
         }
     });
+    action
+}
+
+/// Draw the screen and return what was clicked, if anything. `search` is the
+/// text of the search box.
+pub(crate) fn show(ui: &mut egui::Ui, model: &Model<'_>, search: &mut String) -> Option<Action> {
+    let idle = model.phase == Phase::Idle;
+    let loaded = idle && model.source.is_some();
+    ui.heading("Test Deck");
+    ui.add_space(8.0);
+    ui.label(HEADER);
+    ui.add_space(8.0);
+    let mut action = source_picker(ui, model);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(loaded, egui::Button::new("Tracks"))
