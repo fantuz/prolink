@@ -2,14 +2,20 @@
 
 # Windows wired LINK
 
-Windows x64 and Arm64 downloads include `prolink.exe` for wired sharing and
-`prolink-offline.exe` for local files. Run `prolink.exe interfaces`, then use
+Windows x64 and Arm64 downloads include `prolink.exe` for wired LINK and
+the two local deck modes. Use `prolink-offline.exe` for file-only checks.
+On one computer, `prolink.exe test-deck --demo` and the experimental
+[`prolink.exe virtual-cdj`](DESKTOP.md#virtual-cdj) use loopback without
+an Ethernet adapter. Enabling LINK in rekordbox can still share its
+collection on other interfaces.
+
+For wired LINK, run `prolink.exe interfaces`, then use
 an exact listed name with `--interface` for `devices`, `status`, `browse`, `pull-db` or `serve --usb`.
 Use an isolated Ethernet switch with no uplink and a disposable export.
 Do not connect the share to a normal office, venue or home LAN. The adapter
 must use 169.254.x.x/16. No Wi-Fi fallback or automatic adapter selection.
 
-- The live Windows command requires a named, active physical Ethernet adapter
+- Wired LINK requires a named, active physical Ethernet adapter
   with link-local IPv4, and rejects weak-host networking. No system policy is
   changed. UDP uses a verified receive-interface list and outgoing adapter,
   while file services reserve ports exclusively and bind to the selected local
