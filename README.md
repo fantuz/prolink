@@ -2,42 +2,60 @@
 
 <!-- project-badges:start -->
 <p align="center">
-  <!-- Build confidence and release availability -->
   <a href="https://github.com/fantuz/prolink/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Fork CI on main" height="20"></a>
   <a href="https://github.com/fantuz/prolink/actions/workflows/package-cli.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/package-cli.yml/badge.svg?branch=main" alt="Release packages built on main" height="20"></a>
   <a href="https://github.com/fantuz/prolink/actions/workflows/github-code-scanning/codeql?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main" alt="CodeQL analysis on main" height="20"></a>
   <a href="https://github.com/fantuz/prolink/releases/latest"><img src="https://img.shields.io/github/v/release/fantuz/prolink?label=release" alt="Latest stable release" height="20"></a>
   <a href="https://github.com/fantuz/prolink/releases"><img src="https://img.shields.io/github/downloads/fantuz/prolink/total?label=downloads" alt="GitHub release downloads" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/stargazers"><img src="https://img.shields.io/github/stars/fantuz/prolink?style=flat" alt="Stars on the fork" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/forks"><img src="https://img.shields.io/github/forks/fantuz/prolink?style=flat" alt="Forks of this repository" height="20"></a>
   <br>
-  <!-- Release packages -->
   <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20Arm64-0078d4" alt="Windows x64 and Arm64 packages" height="20"></a>
   <a href="#download-and-run"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-333333" alt="macOS packages for Apple Silicon and Intel" height="20"></a>
   <a href="#download-and-run"><img src="https://img.shields.io/badge/Linux-x86--64%20%7C%20Arm64-6e5719" alt="Linux x86-64 and Arm64 packages" height="20"></a>
   <a href="#quick-install-cli"><img src="https://img.shields.io/badge/Homebrew-formula-FBB040?logo=homebrew" alt="Install the CLI using Homebrew" height="20"></a>
   <br>
-  <!-- What it does -->
   <a href="#serving-your-own-media-to-real-cdjs"><img src="https://img.shields.io/badge/PRO%20DJ%20LINK-USB%20%2F%20SD%20sharing-365aa2" alt="PRO DJ LINK player-source sharing" height="20"></a>
   <a href="#bridging-to-lighting-vj-and-show-software-osc"><img src="https://img.shields.io/badge/OSC-bridge-72509a" alt="OSC bridge for lighting, VJ and show software" height="20"></a>
   <a href="#offline"><img src="https://img.shields.io/badge/captures-offline%20replay-507269" alt="Offline capture replay" height="20"></a>
   <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-wired%20%2B%20offline-8250df" alt="Windows wired and offline CLI" height="20"></a>
   <br>
-  <!-- Source, licence and upstream -->
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/built%20with-Rust-555555?logo=rust" alt="Built with Rust" height="20"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/MSRV-1.97-blue?logo=rust" alt="Minimum supported Rust version: 1.97" height="20"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="GPL-3.0-only license" height="20"></a>
   <a href="deny.toml"><img src="https://img.shields.io/badge/dependencies-license%20policy-507269" alt="Dependency license policy" height="20"></a>
   <a href="https://github.com/usr-ein/prolink/actions/workflows/ci.yml"><img src="https://github.com/usr-ein/prolink/actions/workflows/ci.yml/badge.svg?branch=main" alt="Original upstream CI" height="20"></a>
+  <br>
   <a href="https://crates.io/crates/prolink"><img src="https://img.shields.io/crates/v/prolink?logo=rust&amp;label=upstream%20crate" alt="Upstream crate version on crates.io" height="20"></a>
   <a href="https://docs.rs/prolink"><img src="https://img.shields.io/docsrs/prolink?logo=docsdotrs&amp;label=upstream%20docs.rs" alt="Upstream API documentation on docs.rs" height="20"></a>
-  <br>
-  <!-- Activity -->
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
-  <a href="https://github.com/fantuz/prolink/stargazers"><img src="https://img.shields.io/github/stars/fantuz/prolink?style=flat" alt="Stars on the fork" height="20"></a>
-  <a href="https://github.com/fantuz/prolink/forks"><img src="https://img.shields.io/github/forks/fantuz/prolink?style=flat" alt="Forks of this repository" height="20"></a>
 </p>
 <!-- project-badges:end -->
+
+<p align="center">
+  <a href="https://github.com/fantuz/prolink/releases"><img src="https://img.shields.io/badge/Download-Releases-16794b?style=for-the-badge&amp;logo=github" alt="Download from GitHub Releases"></a>
+</p>
+
+Choose **Prolink Desktop** for a graphical app. These links download the latest stable build directly.
+
+| System | Intel / AMD 64-bit | Arm64 |
+| --- | --- | --- |
+| Windows | [x64 installer](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-pc-windows-msvc-setup.exe) | [Arm64 installer](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-pc-windows-msvc-setup.exe) |
+| macOS | [Intel ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-apple-darwin.zip) | [Apple silicon ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-apple-darwin.zip) |
+| Linux | [x86-64 tar.gz](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-unknown-linux-gnu.tar.gz) | [Arm64 tar.gz](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-unknown-linux-gnu.tar.gz) |
+
+For terminal use, choose a **portable CLI ZIP** under [Releases → Assets](https://github.com/fantuz/prolink/releases). Check the download against `SHA256SUMS`. GitHub's **Source code** archives are for developers.
+
+<p align="center">
+  <a href="docs/DESKTOP.md"><img src="docs/images/choose-role.png" alt="Choose Share / Monitor or Test Deck when starting Prolink Desktop" width="38%"></a>
+  <a href="docs/DESKTOP.md#test-deck-try-an-export-without-a-cdj"><img src="docs/images/test-deck.png" alt="Test Deck showing a three-track demo playlist and three successful local file reads" width="59%"></a>
+  <br>
+  <a href="docs/DESKTOP.md">Desktop guide</a> · <a href="#try-a-simulated-deck">Try a simulated deck</a>
+</p>
+
+The screenshots show the current Windows source build. The **Try demo** button requires a build that includes [#52](https://github.com/fantuz/prolink/pull/52).
 
 This is [Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink) of
 [usr-ein/prolink](https://github.com/usr-ein/prolink). The crates.io package and
