@@ -187,7 +187,22 @@ mod tests {
         let now = Instant::now();
         let mut join = Join::new(HOST, now);
         let rx3 = announcement("XDJ-RX3");
-        join.hear(now, DECK.ip, &announcement("CDJ-3000")).unwrap();
+        // These are deliberately RX3-shaped impostors. A stock CDJ-1000
+        // has no LINK interface. Neither it nor a real network player can
+        // select the RX3-specific USB computer-source path by name.
+        for model in [
+            "CDJ-1000",
+            "CDJ-1000MK2",
+            "CDJ-1000MK3",
+            "CDJ-2000",
+            "CDJ-2000nexus",
+            "CDJ-2000NXS2",
+            "CDJ-3000",
+            "CDJ-3000X",
+        ] {
+            assert_eq!(join.hear(now, DECK.ip, &announcement(model)).unwrap(), None);
+            assert!(matches!(join.tick(now).unwrap(), Action::Wait), "{model}");
+        }
         join.hear(now, HOST.ip, &rx3).unwrap();
         join.hear(now, Ipv4Addr::LOCALHOST, &rx3).unwrap();
         join.hear(now, Ipv4Addr::new(169, 254, 5, 3), &rx3).unwrap();

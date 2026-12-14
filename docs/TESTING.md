@@ -2,6 +2,34 @@
 
 # Testing against real hardware
 
+## CDJ family checks without a deck
+
+These tests replay packets in memory. With dependencies cached, run them
+from the repository root. They require neither a network adapter nor a
+running virtual player.
+
+```sh
+cargo test --locked --offline -p prolink-proto -p prolink --lib -- cdj_2000_ cdj_3000_ cdj_3000x_ nothing_is_sent_without_the_matching_usb_peer
+cargo test --locked --offline -p prolink-desktop --bin prolink-desktop cdj_3000x_and_rekordbox
+```
+
+| Player | What these checks establish |
+| --- | --- |
+| Stock [CDJ-1000](https://www.pioneerdj.com/en/product/dj-players-turntables/cdj-1000/), [MK2](https://www.pioneerdj.com/en/product/dj-players-turntables/cdj-1000mk2/) and [MK3](https://www.pioneerdj.com/en/product/dj-players-turntables/cdj-1000mk3/) | These CD players have no native PRO DJ LINK. The negative test gives an artificial USB announcement each model name and checks that the RX3 computer source stays quiet. |
+| Original CDJ-2000 | A synthetic 208-byte status exercises playback inference using the transport and motion bytes. A held jog, pause or truncated header cannot trigger that inference. The unavailable beat counter stays unknown. |
+| CDJ-2000nexus and CDJ-2000NXS2 | Synthetic 212-, 284- and 292-byte statuses preserve the USB source and track ID. The local nexus 1.44 corpus also uses 284 bytes. Length alone cannot identify a model. |
+| CDJ-3000 | Synthetic 512-byte statuses keep players 5 and 6 distinct. A separate test expires the absolute position after one second. |
+| CDJ-3000X | Two captured announcements from players 1 and 2 identify the X in the device list. A captured 1,152-byte firmware 1.31 status preserves the unknown extension, reports a finished track and retains master and on-air indications with a mixer present. |
+
+The synthetic packets follow [Deep Symmetry’s status analysis](https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html).
+The CDJ-3000X [announcements](https://github.com/key2/libdjlink/blob/main/tests/test_wire.c)
+and [status](https://github.com/key2/libdjlink/blob/main/tests/vector_cdj3000x.h)
+come from a public capture with a DJM-A9. Discovery and status checks
+do not exercise media transfers, USB HID control or [encrypted LINK](ENCRYPTED-LINK.md).
+For hardware tests, keep protections enabled on an isolated booth network.
+Record the model, firmware and player number, then compare play, pause,
+held jog, track end, the source deck and the displayed tempo against the deck.
+
 ## Serving needs a privileged port
 
 A CDJ finds a peer's file server by asking its portmapper on **UDP/111**, and

@@ -73,6 +73,23 @@ pub struct Device {
 }
 
 impl Device {
+    /// CDJ identity for display on kind 0x03, which computers also use.
+    ///
+    /// Two CDJ-3000X players on firmware 1.31 announced 0xe4 in byte 0x35
+    /// (<https://github.com/key2/libdjlink/blob/main/tests/test_wire.c>).
+    /// Match the observed name too. The high bit alone is insufficient to
+    /// identify an X, and says nothing about our own announcement policy.
+    pub fn cdj_3000_model(&self) -> Option<&'static str> {
+        if self.kind != DeviceKind::REKORDBOX_OR_CDJ3000 || !self.number.is_player() {
+            return None;
+        }
+        match self.generation {
+            0x64 => Some("CDJ-3000"),
+            0xe4 if self.name == DeviceName::new("CDJ-3000X") => Some("CDJ-3000X"),
+            _ => None,
+        }
+    }
+
     /// Product generation, from keep-alive byte `0x35`.
     ///
     /// The pre-hardware literature reads this byte as "00 classic, 01 typical
@@ -85,7 +102,7 @@ impl Device {
             0x01 => "0x01 (documented, never observed)",
             0x20 => "Stagehand",
             0x64 => "CDJ-3000",
-            _ => "unknown",
+            _ => self.cdj_3000_model().unwrap_or("unknown"),
         }
     }
 
@@ -456,6 +473,42 @@ mod tests {
                 trailing: 0x00,
             },
         )
+    }
+
+    /// Both public KA_CDJ1 and KA_CDJ2 observations, firmware 1.31.
+    /// <https://github.com/key2/libdjlink/blob/main/tests/test_wire.c>
+    const CDJ_3000X: [[u8; 54]; 2] = [
+        [
+            0x51, 0x73, 0x70, 0x74, 0x31, 0x57, 0x6d, 0x4a, 0x4f, 0x4c, 0x06, 0x00, 0x43, 0x44,
+            0x4a, 0x2d, 0x33, 0x30, 0x30, 0x30, 0x58, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x36, 0x01, 0x01, 0x24, 0x97, 0xed, 0x3e,
+            0x4c, 0x79, 0xa9, 0xfe, 0x07, 0xb9, 0x03, 0x00, 0x00, 0x00, 0x01, 0xe4,
+        ],
+        [
+            0x51, 0x73, 0x70, 0x74, 0x31, 0x57, 0x6d, 0x4a, 0x4f, 0x4c, 0x06, 0x00, 0x43, 0x44,
+            0x4a, 0x2d, 0x33, 0x30, 0x30, 0x30, 0x58, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x36, 0x02, 0x01, 0x24, 0x97, 0xed, 0x3e,
+            0x54, 0x6e, 0xa9, 0xfe, 0x07, 0xa2, 0x03, 0x00, 0x00, 0x00, 0x01, 0xe4,
+        ],
+    ];
+
+    #[test]
+    fn two_cdj_3000x_keep_alives_remain_distinct_players() {
+        let mut table = DeviceTable::new();
+        for (number, bytes) in [1, 2].into_iter().zip(CDJ_3000X) {
+            let packet = djl::Packet::decode(&bytes).unwrap();
+            assert_eq!(packet.encode(), bytes, "keep the high bit on the wire");
+            let Some(DeviceEvent::Found(peer)) = table.observe(&packet, Instant::now()) else {
+                panic!("missing CDJ-3000X player {number}");
+            };
+            assert_eq!(peer.number.get(), number);
+            assert_eq!(peer.kind, DeviceKind::REKORDBOX_OR_CDJ3000);
+            assert_eq!(peer.generation, 0xe4);
+            assert_eq!(peer.generation_name(), "CDJ-3000X");
+            assert_eq!(peer.cdj_3000_model(), Some("CDJ-3000X"));
+            assert!(table.observe(&packet, Instant::now()).is_none());
+        }
+        assert_eq!(table.len(), 2);
     }
 
     #[test]

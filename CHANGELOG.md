@@ -11,6 +11,10 @@ by [`work_log/`](work_log/README.md).
 
 ### On the wire
 
+- Distinguish the CDJ-3000X from a rekordbox computer in the passive
+  device list. Estimate playback on an original CDJ-2000 from transport
+  and motion when the newer playback flags are unavailable. See
+  [CDJ monitoring tests](docs/TESTING.md) for the capture and simulation limits.
 - [#57](https://github.com/fantuz/prolink/pull/57) adds a separate XDJ-RX3
   computer source. The new command waits for a matching announcement,
   probes for an available computer number and answers SOURCE queries.

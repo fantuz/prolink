@@ -404,9 +404,8 @@ impl StatusFlags {
     pub const SYNC: u8 = 0x10;
     /// Bit `0x08`. The mixer says this channel is audible.
     ///
-    /// **Never observed**: no DJM took part in any capture here, and a CDJ only
-    /// believes it is on air because a mixer told it so. Named from the
-    /// literature so a log can print it.
+    /// Absent from the local nexus corpus. Set on the published CDJ-3000X
+    /// status with a DJM-A9 in <https://github.com/key2/libdjlink/blob/main/tests/vector_cdj3000x.h>.
     pub const ON_AIR: u8 = 0x08;
 
     /// The deck is producing sound.
@@ -620,10 +619,49 @@ impl CdjStatus {
         be_u16_at(&self.raw, Self::OFF_BROWSE_LIST_SIZE).filter(|size| *size != 0)
     }
 
+    /// Pre-nexus players (e.g. the original CDJ-2000) send zero at 0x89.
+    /// Identify the complete layout independently of any particular motion
+    /// value. A clipped nexus packet must never qualify by length alone.
+    /// <https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html>
+    fn has_legacy_layout(&self) -> bool {
+        self.raw.len() == 0xd0
+            && self.body_length() == 0xac
+            && byte_at(&self.raw, Self::OFF_FLAGS) == Some(0)
+    }
+
+    /// Whether the deck reports playback. Nexus and newer players set a
+    /// dedicated flag even when the transport and actual motion disagree.
+    /// On a pre-nexus player, P1 establishes pause and cue directly. For
+    /// play, loop and search we additionally require a moving P2 because
+    /// holding the jog still can leave P1 in play. This is a conservative
+    /// extension of Beat Link's motion test for search. Unknown transport
+    /// modes or missing motion evidence for an active mode yield `None`.
+    /// <https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html>
+    /// <https://github.com/Deep-Symmetry/beat-link/blob/main/src/main/java/org/deepsymmetry/beatlink/CdjStatus.java#L805-L820>
+    pub fn is_playing(&self) -> Option<bool> {
+        if !self.has_legacy_layout() {
+            return byte_at(&self.raw, Self::OFF_FLAGS).map(|v| StatusFlags(v).is_playing());
+        }
+        match self.play_state()? {
+            // Empty, loading, paused, cued, spun down or at the end.
+            0x00 | 0x02 | 0x05 | 0x06 | 0x0e | 0x11 => Some(false),
+            0x03 | 0x04 | 0x09 => match byte_at(&self.raw, Self::OFF_PLAY_STATE_3)? {
+                0x6a => Some(true),
+                0x6e => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Byte `0x89`: playing, master, sync and on-air, as one field.
     ///
-    /// `None` on a packet too short to carry it.
+    /// `None` on short and pre-nexus packets. See [`Self::is_playing`]
+    /// for a playback estimate on original CDJ-2000 players.
     pub fn flags(&self) -> Option<StatusFlags> {
+        if self.has_legacy_layout() {
+            return None;
+        }
         byte_at(&self.raw, Self::OFF_FLAGS).map(StatusFlags)
     }
 
@@ -1801,6 +1839,53 @@ pub(crate) fn check_header(data: &[u8], kind: u8, min_len: usize) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn cdj_2000_legacy_motion_never_overrides_nexus_flags_or_a_truncated_header() {
+        let mut raw = [0u8; 0xd0];
+        write_header(
+            &mut raw,
+            StatusKind::CDJ_STATUS,
+            DeviceName::new("CDJ-2000"),
+            1,
+        );
+        raw[0x20] = 3;
+        for (transport, motion, playing) in [
+            (0x03, 0x6a, Some(true)),
+            (0x03, 0x6e, Some(false)),
+            (0x04, 0x6a, Some(true)),
+            (0x04, 0x6e, Some(false)),
+            (0x05, 0x6a, Some(false)),
+            (0x05, 0xff, Some(false)),
+            (0x06, 0x6e, Some(false)),
+            (0x09, 0x6a, Some(true)),
+            (0x09, 0x6e, Some(false)),
+            (0x03, 0xff, None),
+            (0x04, 0x00, None),
+            (0x09, 0x7a, None),
+            (0xff, 0x6a, None),
+            (0xff, 0x6e, None),
+        ] {
+            raw[0x7b] = transport;
+            raw[0x8b] = motion;
+            let status = CdjStatus::parse(&raw).unwrap();
+            assert_eq!(
+                status.is_playing(),
+                playing,
+                "P1={transport:#x}, P2={motion:#x}"
+            );
+            assert_eq!(status.flags(), None, "no on-air flag on this generation");
+            assert_eq!(status.as_bytes(), raw);
+        }
+        raw[0x7b] = 3;
+        raw[0x8b] = 0x6a;
+        raw[0x89] = 0x84;
+        assert_eq!(CdjStatus::parse(&raw).unwrap().is_playing(), Some(false));
+        raw[0x89] = 0;
+        raw[0x23] = 0xb0;
+        assert_eq!(CdjStatus::parse(&raw).unwrap().is_playing(), Some(false));
+        assert_eq!(CdjStatus::parse(&raw[..0x80]).unwrap().is_playing(), None);
+    }
 
     #[test]
     fn the_browse_list_size_is_a_menu_count_the_sender_was_told() {
