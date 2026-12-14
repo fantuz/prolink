@@ -428,8 +428,10 @@ mod tests {
         };
         let found = probe_report(request.clone()).await.unwrap();
         assert!(found.demo);
-        assert_eq!(found.rows.len(), 1);
-        assert_eq!(found.rows[0].title, "Night Bus");
+        let [hit] = found.rows.as_slice() else {
+            panic!("expected exactly one demo search result");
+        };
+        assert_eq!(hit.title, "Night Bus");
         request.search = None;
         request.playlist = Some(1);
         let playlist = probe_report(request.clone()).await.unwrap();
@@ -438,19 +440,21 @@ mod tests {
             [2, 1, 3]
         );
         request.playlist = None;
-        request.track = Some(found.rows[0].id);
+        request.track = Some(hit.id);
         let track = probe_report(request).await.unwrap().load.unwrap();
-        assert_eq!(track.title, found.rows[0].title);
-        assert_eq!(track.reads.len(), 3);
+        assert_eq!(track.title, hit.title);
+        let [start, middle, end] = track.reads.as_slice() else {
+            panic!("expected three sample reads");
+        };
         assert!(
             track
                 .reads
                 .iter()
                 .all(|r| u64::try_from(r.bytes) == Ok(SAMPLE))
         );
-        assert_eq!(track.reads[0].offset, 0);
-        assert_eq!(track.reads[1].offset, (track.size - SAMPLE) / 2);
-        assert_eq!(track.reads[2].offset, track.size - SAMPLE);
+        assert_eq!(start.offset, 0);
+        assert_eq!(middle.offset, (track.size - SAMPLE) / 2);
+        assert_eq!(end.offset, track.size - SAMPLE);
     }
 
     #[tokio::test]
