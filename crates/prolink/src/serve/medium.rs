@@ -415,6 +415,16 @@ impl Medium {
         }
     }
 
+    /// Give a synthetic track parsed analysis without mounting a volume.
+    #[cfg(test)]
+    pub(super) fn seed_analysis(&self, track_id: u32, analysis: Analysis) {
+        let size = analysis_size(&analysis);
+        self.analysis
+            .lock()
+            .expect("analysis cache")
+            .remember(track_id, Arc::new(analysis), size);
+    }
+
     /// The 32 settings bytes on a medium, or none.
     fn read_settings(volume: &Path) -> Vec<u8> {
         // A medium with no saved settings is ordinary, so a missing file is not
