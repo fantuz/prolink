@@ -26,6 +26,13 @@ does not turn off sharing in rekordbox.
 For a self-contained demonstration without rekordbox, run
 `prolink test-deck --demo`.
 
+## XDJ-RX3 computer source (experimental)
+
+The full CLI supports `link-export` on a dedicated RX3 USB Ethernet adapter.
+Recordbox selects a private export and starts the separate USB MIDI activation.
+See the [setup and verification guide](https://github.com/fantuz/prolink/blob/main/docs/RX3-USB-LINK-EXPORT.md)
+before connecting a unit. The CLI by itself does not activate the RX3.
+
 ## File-only edition
 
 Build or test this edition with the networking dependency disabled:

@@ -26,6 +26,7 @@ fn offline_help_and_dispatch_do_not_expose_live_commands() -> std::io::Result<()
         "pull-db",
         "browse",
         "serve",
+        "link-export",
         "virtual-cdj",
         "--interface",
     ] {

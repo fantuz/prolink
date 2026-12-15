@@ -58,7 +58,8 @@ For terminal use, choose a **portable CLI ZIP** under [Releases → Assets](http
 
 Choose **Test Deck** for a self-contained demo or **Virtual CDJ** for an
 experimental connection to rekordbox on the same computer. Both are
-available in Prolink Desktop 0.8.0.
+available since Prolink Desktop 0.8.0. Prolink 0.8.1 adds an experimental
+[XDJ-RX3 USB Link Export helper](docs/RX3-USB-LINK-EXPORT.md) to the full CLI.
 
 This is [Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink) of
 [usr-ein/prolink](https://github.com/usr-ein/prolink). The crates.io package and
@@ -308,6 +309,13 @@ go, and only then do the servers close. Two to three seconds when a deck is
 actually reading, about half of one when none is. A second Ctrl-C skips the wait
 and leaves whoever was reading holding a stale mount.
 
+### Experimental XDJ-RX3 USB Link Export
+
+The [computer-source guide](docs/RX3-USB-LINK-EXPORT.md) describes
+`link-export` for a dedicated RX3 USB network adapter. Recordbox supervises
+MIDI activation and a read-only classic export. The RX3 plays the music.
+This mode is separate from `serve --usb` and awaits a hardware test.
+
 ### Offline
 
 ```sh
@@ -446,11 +454,12 @@ rekordbox, does not bundle its code, and is not endorsed by AlphaTheta.
 | Classic Device Library (`PIONEER/rekordbox/export.pdb`) | Read-only DeviceSQL parsing for track metadata, playlist order, and the references used by the player-source share. |
 | Referenced ANLZ files (`.DAT`, `.EXT` and other recognized sidecars) | The built-in reader handles selected analysis data. `doctor --check-analysis` checks container and tag framing, not the meaning of every tag or whether a deck can play the track. |
 | OneLibrary (`PIONEER/rekordbox/exportLibrary.db`) | `doctor` reports its presence. With the `onelibrary` build feature it opens the encrypted SQLite catalog read-only and checks tracks, playlists and audio paths. Prolink does not write or serve this catalog. When both formats are present, a passing report covers only the classic catalog. |
-| Desktop `master.db`, backup ZIPs, collection XML and computer LINK Export | Outside the classic USB reader’s scope. Desktop inspection and migration are separate jobs handled by tools such as [Library Workbench](https://github.com/fantuz/rekordbox-migration-helper). |
+| Desktop `master.db`, backup ZIPs and collection XML | Outside the classic USB reader’s scope. Desktop inspection and migration are separate jobs handled by tools such as [Library Workbench](https://github.com/fantuz/rekordbox-migration-helper). |
 
 The local checker never contacts a deck or decodes audio. The virtual player
-can share a supported export as a player’s USB source; that is not native
-computer LINK Export. [AlphaTheta distinguishes Device Library from OneLibrary](https://alphatheta.com/en/information/important-notice-for-customers-using-usb-devices-with-our-dj-equipment/).
+shares a supported export as a player’s USB source. The separate
+[RX3 computer source](docs/RX3-USB-LINK-EXPORT.md) uses the classic catalog too.
+[AlphaTheta distinguishes Device Library from OneLibrary](https://alphatheta.com/en/information/important-notice-for-customers-using-usb-devices-with-our-dj-equipment/).
 See the [checker contract](docs/EXPORT-INTEGRITY.md), the
 [reader source](crates/prolink-rekordbox/src/lib.rs), and Deep Symmetry’s
 [DeviceSQL](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html)

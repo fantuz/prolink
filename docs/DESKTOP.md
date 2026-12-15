@@ -104,6 +104,10 @@ keeps the existing report format. Choose either `--demo` or an export path.
 
 ### What about rekordbox LINK Export?
 
+The [experimental XDJ-RX3 computer source](RX3-USB-LINK-EXPORT.md) is
+available in the full CLI and through Recordbox. The Desktop Share role
+still advertises a virtual player's media.
+
 In [rekordbox EXPORT mode](https://cdn.rekordbox.com/files/20261125175011/rekordbox7.3.0_manual_EN.pdf#page=113),
 the computer supplies tracks to compatible DJ players. For a check on one
 computer, use rekordbox to prepare a classic export and open that folder in
@@ -165,12 +169,13 @@ that timeouts and closing the desktop helper pipe stop the player.
 
 ## Compatibility and test coverage
 
-| Setup | Verified for 0.8.0 | Limits |
+| Setup | Verification | Limits |
 | --- | --- | --- |
 | **Test Deck** with the built-in demo | Browse three tracks and a playlist. Read the start, middle and end of a generated WAV through the local file server. | The demo has no cue or grid data. |
 | **Test Deck** and the local database and NFS clients with a disposable classic export | Playlist, metadata, all 16 beat positions at 120 BPM, hot cue A at 2.1 seconds, preview and scrolling waveforms, full WAV transfer and reconnect. | The full transfer and analysis comparisons used a separate test client. The desktop shows sample reads and analysis sizes. |
 | **Virtual CDJ** with a simulated local service | The final client handled padded and compact replies. The count was off by default. Stop, timeout and closing the helper ended the player. | A count confirms a compatible response. It does not identify the program that answered. |
 | **rekordbox 7.3.0 on Windows** in EXPORT mode | An instrumented client made LINK appear, completed the introduction as player 2 and received eight root categories from server 17. | The final stricter decoder was tested offline. No playlist, track or audio was requested from that installation. |
+| **RX3 USB Link Export** in the full CLI, introduced in 0.8.1 | Synthetic computer-source packets, browse requests and loopback file reads. | Use [Recordbox and the RX3 guide](RX3-USB-LINK-EXPORT.md). The desktop role picker does not start USB MIDI activation. Physical testing is pending. |
 | **Physical DJ hardware** | Existing recordings exercise protocol parsing. | Live playback and device compatibility with this build still need a [wired test](DECK-QUALIFICATION.md). |
 
 Use `prolink.exe` on Windows or `prolink` on Linux and macOS for either

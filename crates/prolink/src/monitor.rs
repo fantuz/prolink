@@ -327,7 +327,8 @@ pub struct PlayerStatus {
     pub is_tempo_master: bool,
     /// Whether SYNC is lit on this deck, from flag bit 4 of byte `0x89`.
     pub is_synced: bool,
-    /// Whether the deck is producing sound, from flag bit 6 of byte `0x89`.
+    /// Whether the deck is producing sound, from flag bit 6 of byte `0x89`
+    /// or inferred from transport and motion on a pre-nexus player.
     ///
     /// Not a restatement of [`Self::play_state`]: 289 of the 8 859 captured
     /// packets with play state `Playing` have this bit clear (F50).
@@ -801,7 +802,7 @@ impl PlayerTable {
             pitch: packet.pitch(),
             is_tempo_master: packet.is_tempo_master().unwrap_or(false),
             is_synced: flags.is_some_and(StatusFlags::is_synced),
-            is_playing: flags.is_some_and(StatusFlags::is_playing),
+            is_playing: packet.is_playing().unwrap_or(false),
             yielding_to: packet.yielding_to(),
             beat: packet.beat_number(),
             beat_in_bar: packet.beat_in_bar(),
@@ -2069,6 +2070,205 @@ mod tests {
     //
     // Built from Deep Symmetry's documented layouts, since no DJM and no
     // CDJ-3000 is in the corpus.
+
+    /// Unmodified 1,152-byte datagram from the public CDJ-3000X firmware
+    /// 1.31 capture at <https://github.com/key2/libdjlink/blob/main/tests/vector_cdj3000x.h>.
+    /// No assumption that later firmware sends the same format.
+    #[test]
+    fn a_cdj_3000x_can_be_on_air_and_tempo_master_after_the_track_ends() {
+        let raw: Vec<_> = include_str!("monitor/cdj-3000x-status.hex")
+            .lines()
+            .flat_map(|line| line.as_bytes().chunks_exact(2))
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        assert_eq!(raw.len(), 0x480);
+        let status::Packet::CdjStatus(packet) = status::decode(&raw).unwrap() else {
+            panic!("CDJ-3000X status");
+        };
+        assert_eq!(packet.subtype(), 8);
+        assert_eq!(packet.body_length(), 0x45c);
+        assert_eq!(packet.firmware().as_deref(), Some("1.31"));
+        assert_eq!(packet.into_bytes(), raw, "keep all opaque extension bytes");
+
+        let players = Arc::new(Mutex::new(PlayerTable::default()));
+        let (events, mut heard) = broadcast::channel(8);
+        // Only trust a deck's on-air indication when a mixer is present.
+        with_table_mut(&players, |table| {
+            table.observe_mixer_status(&mixer_status(false, 0xff), Instant::now());
+        });
+        observe_status_datagram(&players, &events, &raw, device(4));
+        let MonitorEvent::Status(state) = heard.try_recv().unwrap() else {
+            panic!("missing player update");
+        };
+        assert_eq!(state.name.as_str(), "CDJ-3000X");
+        assert_eq!(state.device, device(1));
+        let status = state.status.unwrap().status;
+        assert_eq!(status.play_state, PlayState::END_OF_TRACK);
+        assert!(!status.is_playing && !status.is_synced);
+        assert_eq!(status.bpm_centi, Some(12_801));
+        assert_eq!(status.beat, Some(482));
+        assert_eq!(status.beat_in_bar.map(BeatInBar::get), Some(2));
+        assert_eq!(
+            heard.try_recv().unwrap(),
+            MonitorEvent::TempoMaster(Some(device(1)))
+        );
+        with_table_mut(&players, |table| {
+            assert_eq!(table.on_air(device(1), Instant::now()), Some(true));
+            assert_eq!(table.position(device(1), Instant::now()), None);
+        });
+    }
+
+    /// Synthetic complete layouts from Deep Symmetry. The same generation
+    /// can send multiple lengths (F22). The play flag can be clear even
+    /// while P1 reports play on a nexus (F50).
+    /// <https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html>
+    #[test]
+    fn cdj_2000_and_3000_status_layouts_preserve_playback_and_track_identity() {
+        let players = Arc::new(Mutex::new(PlayerTable::default()));
+        let (events, mut heard) = broadcast::channel(8);
+        for (number, model, size, motion) in [
+            (1, "CDJ-2000", 0xd0, 0x6a),
+            (2, "CDJ-2000nexus", 0xd4, 0x7a),
+            (3, "CDJ-2000nexus", 0x11c, 0xfa),
+            (4, "CDJ-2000NXS2", 0x124, 0xfa),
+            (5, "CDJ-3000", 0x200, 0xfa),
+            (6, "CDJ-3000", 0x200, 0xfa),
+        ] {
+            let legacy = size == 0xd0;
+            let mut raw = literature_packet(0x0a, model, number, size);
+            raw[0x20] = 3;
+            raw[0x24] = number;
+            raw[0x28] = 2; // the deck serving the USB stick, not the recipient
+            raw[0x29] = Slot::USB.0;
+            raw[0x2a] = TrackKind::REKORDBOX.0;
+            raw[0x2f] = number;
+            raw[0x7b] = PlayState::PLAYING.0;
+            raw[0x89] = if legacy { 0 } else { 0xc4 };
+            raw[0x8b] = motion;
+            raw[0x8c..0x90].copy_from_slice(&Pitch::UNITY.0.to_be_bytes());
+            raw[0x92..0x94].copy_from_slice(&12800u16.to_be_bytes());
+            raw[0x9f] = 0xff;
+            let beat = if legacy { u32::MAX } else { 31 };
+            raw[0xa0..0xa4].copy_from_slice(&beat.to_be_bytes());
+            observe_status_datagram(&players, &events, &raw, device(17));
+            let MonitorEvent::Status(state) = heard.try_recv().unwrap() else {
+                panic!("expected status for {model}");
+            };
+            assert_eq!(state.name.as_str(), model);
+            assert_eq!(state.device, device(number));
+            let status = state.status.unwrap().status;
+            assert!(status.is_playing, "{model} {size:#x}");
+            assert_eq!(status.beat, (!legacy).then_some(31));
+            let track = status.track.unwrap();
+            assert_eq!(track.source_player, device(2));
+            assert_eq!(track.id, u32::from(number));
+            assert_eq!(track.slot, Slot::USB);
+        }
+        with_table_mut(&players, |table| {
+            assert_eq!(table.players.len(), 6);
+            assert_eq!(table.master_number(), None);
+        });
+    }
+
+    /// Synthetic four-player session. The 700 timings come from cap07, the
+    /// original 1000's length from Deep Symmetry and the MK2's 0x05/256
+    /// header from AudioDestrukt. See docs/TESTING.md for the sources.
+    #[test]
+    fn xdj_players_share_usb_without_sharing_transport_or_beat_state() {
+        let players = Arc::new(Mutex::new(PlayerTable::default()));
+        let (events, mut heard) = broadcast::channel(16);
+        let follower_pitch = Pitch(1_107_296); // +5.6%, 125 BPM -> 132 BPM
+        for (number, model, size, subtype) in [
+            (1, "XDJ-700", 0x11c, 4),
+            (2, "XDJ-700", 0x11c, 4),
+            (3, "XDJ-1000", 0x11b, 3),
+            (4, "XDJ-1000MK2", 0x124, 5),
+        ] {
+            let mut raw = literature_packet(0x0a, model, number, size);
+            raw[0x20] = subtype;
+            if number == 3 {
+                // Beat Link reports an XDJ-1000 subtracting the 0x24-byte
+                // header twice. Keep accepting the complete UDP datagram.
+                raw[0x22..0x24].copy_from_slice(&0xd3u16.to_be_bytes());
+            }
+            raw[0x24] = number;
+            raw[0x28] = 1;
+            raw[0x29] = Slot::USB.0;
+            raw[0x2a] = TrackKind::REKORDBOX.0;
+            raw[0x2f] = number;
+            raw[0x7b] = PlayState::PLAYING.0;
+            raw[0x89] = if number == 1 { 0xe4 } else { 0xd4 };
+            let (bpm, pitch) = if number == 2 {
+                (12500u16, follower_pitch)
+            } else {
+                (13200, Pitch::UNITY)
+            };
+            raw[0x92..0x94].copy_from_slice(&bpm.to_be_bytes());
+            for offset in [0x8c, 0x98, 0xc0, 0xc4] {
+                raw[offset..offset + 4].copy_from_slice(&pitch.0.to_be_bytes());
+            }
+            raw[0x9e] = u8::from(number == 1);
+            raw[0x9f] = 0xff;
+            raw[0xa3] = number;
+            raw[0xa6] = number;
+            observe_status_datagram(&players, &events, &raw, device(17));
+            let MonitorEvent::Status(state) = heard.try_recv().unwrap() else {
+                panic!("missing {model} status");
+            };
+            assert_eq!(state.name.as_str(), model);
+            assert_eq!(state.device, device(number));
+            assert_eq!(state.is_synced(), Some(number != 1));
+            let status = state.status.unwrap().status;
+            assert!(status.is_playing);
+            assert_eq!(status.beat, Some(u32::from(number)));
+            assert!((status.effective_bpm().unwrap() - 132.0).abs() < 0.001);
+            let track = state.track().unwrap();
+            assert_eq!(track.source_player, device(1));
+            assert_eq!(track.slot, Slot::USB);
+            assert_eq!(track.id, u32::from(number));
+            if number == 1 {
+                assert!(
+                    matches!(heard.try_recv().unwrap(), MonitorEvent::TempoMaster(Some(master)) if master == device(1))
+                );
+            }
+        }
+
+        // The 700 reports the nominal interval even with pitch applied.
+        let mut beat = literature_packet(0x28, "XDJ-700", 2, 0x60);
+        for (field, ms) in beat[0x24..0x3c]
+            .chunks_exact_mut(4)
+            .zip([480u32, 960, 1440, 1920, 3360, 3840])
+        {
+            field.copy_from_slice(&ms.to_be_bytes());
+        }
+        beat[0x3c..0x54].fill(0xff);
+        beat[0x54..0x58].copy_from_slice(&follower_pitch.0.to_be_bytes());
+        beat[0x5a..0x5c].copy_from_slice(&12500u16.to_be_bytes());
+        beat[0x5c] = 2;
+        beat[0x5f] = 2;
+        observe_beat_datagram(&players, &events, &beat, Some(device(17)));
+        let MonitorEvent::Beat(state) = heard.try_recv().unwrap() else {
+            panic!("missing XDJ-700 beat");
+        };
+        assert_eq!(state.device, device(2));
+        assert_eq!(state.track().unwrap().id, 2);
+        assert_eq!(state.beat_in_bar().map(BeatInBar::get), Some(2));
+        assert!((state.effective_bpm().unwrap() - 132.0).abs() < 0.001);
+        let packet = state.beat.unwrap().beat;
+        assert_eq!(packet.timings.next_beat, Some(Duration::from_millis(480)));
+        assert_eq!(packet.beat_interval().unwrap().as_millis(), 454);
+        with_table_mut(&players, |table| {
+            assert_eq!(table.players.len(), 4);
+            assert_eq!(table.master_number(), Some(device(1)));
+            assert!(
+                table
+                    .state(device(4), Instant::now())
+                    .unwrap()
+                    .beat
+                    .is_none()
+            );
+        });
+    }
 
     /// The shared 50001/50002 header: magic, kind, name, `0x01`, subtype,
     /// sender and the body length, in a buffer of `len` bytes.

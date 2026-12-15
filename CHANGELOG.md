@@ -7,6 +7,36 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## 0.8.1 (fantuz fork)
+
+### On the wire
+
+- Identify the XDJ-700, XDJ-1000 and XDJ-1000MK2 in passive discovery.
+  Expose the BPM-only sync flag and a separate XDJ-700 jog pitch reading.
+  The sustained tempo and outgoing packets are unchanged. See the
+  [four-player simulation](docs/TESTING.md#xdj-family-checks-without-a-deck).
+- Distinguish the CDJ-3000X from a rekordbox computer in the passive
+  device list. Estimate playback on an original CDJ-2000 from transport
+  and motion when the newer playback flags are unavailable. See
+  [CDJ monitoring tests](docs/TESTING.md) for the capture and simulation limits.
+- [#57](https://github.com/fantuz/prolink/pull/57) adds a separate XDJ-RX3
+  computer source. The new command waits for a matching announcement,
+  probes for an available computer number and answers SOURCE queries.
+  It serves RX3 browse and track requests through RemoteDB and exposes
+  listed audio through a read-only virtual NFS root on the USB adapter.
+  The computer portmapper uses UDP 50111. The regular player source
+  retains UDP 111 and the previous framing.
+- The [RX3 guide](docs/RX3-USB-LINK-EXPORT.md) identifies the interoperability
+  references, connection requirements and outstanding physical tests.
+  Automated coverage uses synthetic packets and loopback transfers.
+
+### Packages
+
+- The full CLI includes `link-export` for use with a supervising MIDI
+  owner such as Recordbox. The file-only CLI excludes it. Package checks
+  exercise help, rejection of missing adapters and guide inclusion.
+- No new dependencies. Test Deck and Virtual CDJ remain separate modes.
+
 ## 0.8.0 (fantuz fork)
 
 ### On the wire

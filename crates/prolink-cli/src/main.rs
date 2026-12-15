@@ -239,6 +239,20 @@ enum Command {
         generation: u8,
     },
 
+    /// Experimental XDJ-RX3 computer source on a dedicated USB Ethernet adapter.
+    ///
+    /// Requires --interface and a classic export. Recordbox provides the
+    /// separate MIDI activation. Never use this on a shared network.
+    LinkExport {
+        /// Root of the disposable classic export with PIONEER/rekordbox/export.pdb.
+        #[arg(long)]
+        usb: PathBuf,
+
+        /// Stop when the supervising process closes its input pipe.
+        #[arg(long)]
+        stop_on_stdin_eof: bool,
+    },
+
     /// Serve local media to real CDJs, as a virtual player: a rekordbox
     /// medium, or a directory of plain music files, browsed by its folders.
     ///
@@ -383,6 +397,7 @@ async fn main() -> ExitCode {
     let machine_output = matches!(
         &cli.command,
         Command::Interfaces { json: true }
+            | Command::LinkExport { .. }
             | Command::Devices { json: true, .. }
             | Command::TestDeck(_)
             | Command::Serve(ServeArgs {
@@ -434,6 +449,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
     if !matches!(
         &cli.command,
         Command::Interfaces { .. }
+            | Command::LinkExport { .. }
             | Command::Devices { .. }
             | Command::Status { .. }
             | Command::Serve(_)
@@ -447,7 +463,7 @@ async fn run(cli: Cli) -> Result<(), BoxedError> {
             | Command::Phrases { .. }
     ) {
         return Err(
-            "Windows LINK supports devices, passive status, serve, pull-db and browse on a selected Ethernet adapter. Use interfaces to list adapters or test-deck for a local check."
+            "Windows LINK supports devices, passive status, serve, link-export, pull-db and browse on a selected Ethernet adapter. Use interfaces to list adapters or test-deck for a local check."
                 .into(),
         );
     }
@@ -553,6 +569,10 @@ async fn run_commands(cli: Cli) -> Result<(), BoxedError> {
             )
             .await
         }
+        Command::LinkExport {
+            usb,
+            stop_on_stdin_eof,
+        } => link_export(cli.interface.as_deref(), &usb, stop_on_stdin_eof).await,
         Command::Serve(args) => run_serve(cli.interface.as_deref(), &args).await,
         Command::TestDeck(args) => prolink_cli::test_deck::run(args).await,
         Command::VirtualCdj {
@@ -834,6 +854,68 @@ async fn run_serve(interface: Option<&str>, args: &ServeArgs) -> Result<(), Boxe
         },
     )
     .await
+}
+
+async fn link_export(
+    interface: Option<&str>,
+    usb: &std::path::Path,
+    stop_on_stdin_eof: bool,
+) -> Result<(), BoxedError> {
+    let name = interface
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("link-export requires --interface with the dedicated RX3 USB adapter name")?;
+    let owner = stdin_owner(stop_on_stdin_eof)?;
+    let mut source = prolink::serve::link_export::LinkExport::start(name, usb).await?;
+    // The MIDI lease starts only after the entire source can answer. This
+    // line does not assert that an RX3 has joined, browsed or played audio.
+    println!("LINK_EXPORT_READY");
+    std::io::stdout().flush()?;
+    let result: Result<(), BoxedError> = tokio::select! {
+        result = source.run() => result.map_err(Into::into),
+        result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+        () = wait_for_owner(owner) => Ok(()),
+    };
+    source.shutdown().await;
+    result?;
+    println!("LINK_EXPORT_STOPPED");
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn link_export_never_chooses_a_default_adapter() {
+    let args = Cli::try_parse_from([
+        "prolink",
+        "--interface",
+        "rx3",
+        "link-export",
+        "--usb",
+        "snapshot",
+        "--stop-on-stdin-eof",
+    ])
+    .unwrap();
+    assert_eq!(args.interface.as_deref(), Some("rx3"));
+    assert!(
+        matches!(
+            args.command,
+            Command::LinkExport {
+                stop_on_stdin_eof: true,
+                ..
+            }
+        ),
+        "the supervised command must retain its parent lifetime guard"
+    );
+    assert!(
+        Cli::try_parse_from(["prolink", "link-export"]).is_err(),
+        "export required"
+    );
+    let error = link_export(None, std::path::Path::new("snapshot"), false)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("--interface"),
+        "fail before opening media or sockets"
+    );
 }
 
 struct ServeOptions<'a> {

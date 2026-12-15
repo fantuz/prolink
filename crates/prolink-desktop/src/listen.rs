@@ -38,9 +38,6 @@ const WATCH_PERIOD: Duration = Duration::from_secs(5);
 /// How often a changed deck list is pushed to the UI.
 const DECKS_PERIOD: Duration = Duration::from_secs(1);
 
-/// The product-generation byte of a CDJ-3000 in its keep-alive.
-const CDJ3000_GENERATION: u8 = 0x64;
-
 /// One device on the network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeckRow {
@@ -50,7 +47,7 @@ pub(crate) struct DeckRow {
     pub(crate) name: String,
     /// Where it is.
     pub(crate) address: Ipv4Addr,
-    /// What it is: "CDJ", "CDJ-3000", "Mixer", "rekordbox" or "Device".
+    /// The kind of device, including the CDJ-3000 or CDJ-3000X when identified.
     pub(crate) kind: &'static str,
     /// Whether it announced recently.
     pub(crate) online: bool,
@@ -113,12 +110,12 @@ pub(crate) fn deck_label(raw: &str) -> String {
 }
 
 /// What a device calls itself, in words a DJ knows.
-fn kind_label(kind: DeviceKind, generation: u8) -> &'static str {
-    match kind {
+fn kind_label(device: &Device) -> &'static str {
+    match device.kind {
         DeviceKind::MIXER => "Mixer",
+        DeviceKind::CDJ if device.xdj_player_model().is_some() => "XDJ",
         DeviceKind::CDJ => "CDJ",
-        DeviceKind::REKORDBOX_OR_CDJ3000 if generation == CDJ3000_GENERATION => "CDJ-3000",
-        DeviceKind::REKORDBOX_OR_CDJ3000 => "rekordbox",
+        DeviceKind::REKORDBOX_OR_CDJ3000 => device.cdj_3000_model().unwrap_or("rekordbox"),
         DeviceKind::CDJ3000_HELLO => "CDJ-3000",
         _ => "Device",
     }
@@ -130,7 +127,7 @@ fn row_from(device: &Device) -> DeckRow {
         number: device.number.get(),
         name: deck_label(&device.name.as_str()),
         address: device.ip,
-        kind: kind_label(device.kind, device.generation),
+        kind: kind_label(device),
         online: !device.offline,
     }
 }
@@ -385,6 +382,58 @@ pub(crate) mod tests {
         // A stale beat observation is also quiet, with no tempo shown.
         let stale = playing(2, 3, Duration::from_secs(10));
         assert_eq!(tile_from_state(&stale), DeckTile::quiet(2));
+    }
+
+    fn peer_named(name: &str, kind: DeviceKind, generation: u8) -> Device {
+        let now = std::time::Instant::now();
+        Device {
+            mac: MacAddress([0; 6]),
+            ip: Ipv4Addr::LOCALHOST,
+            name: DeviceName::new(name),
+            number: number(1),
+            kind,
+            peer_count: 3,
+            generation,
+            first_seen: now,
+            last_seen: now,
+            keep_alives: 1,
+            offline: false,
+        }
+    }
+
+    #[test]
+    fn xdj_player_labels_require_a_known_model_and_player_identity() {
+        for model in ["XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+            let mut peer = peer_named(model, DeviceKind::CDJ, 0);
+            assert_eq!(row_from(&peer).name, model);
+            assert_eq!(row_from(&peer).kind, "XDJ");
+            for id in [5, 6, 17] {
+                peer.number = number(id);
+                assert_eq!(row_from(&peer).kind, "CDJ");
+            }
+            assert_eq!(
+                row_from(&peer_named(model, DeviceKind::MIXER, 0)).kind,
+                "Mixer"
+            );
+        }
+        for name in ["XDJ-1000MK2X", "CDJ-2000nexus"] {
+            assert_eq!(row_from(&peer_named(name, DeviceKind::CDJ, 0)).kind, "CDJ");
+        }
+    }
+
+    #[test]
+    fn cdj_3000x_and_rekordbox_share_a_kind_but_get_different_labels() {
+        let mut peer = peer_named("CDJ-3000X", DeviceKind::REKORDBOX_OR_CDJ3000, 0xe4);
+        assert_eq!(row_from(&peer).kind, "CDJ-3000X");
+        peer.name = DeviceName::new("rekordbox");
+        assert_eq!(row_from(&peer).kind, "rekordbox");
+        peer.number = number(17);
+        peer.generation = 8;
+        assert_eq!(row_from(&peer).kind, "rekordbox");
+        peer.name = DeviceName::new("CDJ-3000");
+        peer.number = number(6);
+        peer.generation = 0x64;
+        assert_eq!(row_from(&peer).kind, "CDJ-3000");
     }
 
     #[test]

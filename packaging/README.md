@@ -59,7 +59,11 @@ after verifying the archive checksum.
   local directory and configure its absolute path and executable SHA-256.
   The ZIP checksum verifies the download, not the extracted executable pin.
 
-A deck can only browse a running share if both UDP 111 and TCP 12523 are
+The experimental [RX3 computer source](../docs/RX3-USB-LINK-EXPORT.md)
+uses UDP 50111 and TCP 12523 on the selected USB adapter. The full CLI
+provides the network service. Recordbox provides MIDI activation.
+
+A deck can only browse a `serve` player share if both UDP 111 and TCP 12523 are
 available to the helper. Do not elevate the whole GUI, or change global
 firewall or port policy to work around a clash. Check actual deck firmware
 with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).

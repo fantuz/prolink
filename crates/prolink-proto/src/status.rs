@@ -375,15 +375,13 @@ const NO_TEMPO: u16 = 0xffff;
 /// What byte `0x9f` holds when no master handoff is in progress.
 const NO_YIELD: u8 = 0xff;
 
-/// Byte `0x89`: what the player is doing, as four bits.
+/// Byte `0x89` describes playback, mastership, sync and on-air state.
 ///
-/// A newtype over the raw byte rather than a `bitflags` set, because three of
-/// the eight bits have never been seen to move and inventing names for them
-/// would be a guess presented as knowledge. Across 46,012 captured status
+/// A newtype over the raw byte keeps unknown bits. In 46,012 local nexus
 /// packets exactly eight values appear — `0x84`, `0x94`, `0xa4`, `0xb4`,
 /// `0xc4`, `0xd4`, `0xe4`, `0xf4` — so bits `0x80` and `0x04` are always set,
-/// bits `0x08`, `0x02` and `0x01` never are, and only the three bits named
-/// below vary (F50).
+/// bits `0x08`, `0x02` and `0x01` never are (F50). Other players also report
+/// on-air and BPM-only sync.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StatusFlags(pub u8);
 
@@ -404,10 +402,14 @@ impl StatusFlags {
     pub const SYNC: u8 = 0x10;
     /// Bit `0x08`. The mixer says this channel is audible.
     ///
-    /// **Never observed**: no DJM took part in any capture here, and a CDJ only
-    /// believes it is on air because a mixer told it so. Named from the
-    /// literature so a log can print it.
+    /// Absent from the local nexus corpus. Set on the published CDJ-3000X
+    /// status with a DJM-A9 in <https://github.com/key2/libdjlink/blob/main/tests/vector_cdj3000x.h>.
     pub const ON_AIR: u8 = 0x08;
+    /// Bit `0x02`. Tempo is matched but beat alignment is no longer locked.
+    /// The XDJ-700 reports `0xd6` after nudging a synced player. See
+    /// <https://alekappa75.github.io/aggeggino/docs/protocol-notes.html>
+    /// and <https://github.com/Deep-Symmetry/beat-link/blob/main/src/main/java/org/deepsymmetry/beatlink/CdjStatus.java>.
+    pub const BPM_SYNC: u8 = 0x02;
 
     /// The deck is producing sound.
     pub fn is_playing(self) -> bool {
@@ -424,6 +426,11 @@ impl StatusFlags {
         self.0 & Self::SYNC != 0
     }
 
+    /// The BPM-only indicator. [`Self::is_synced`] can also be true.
+    pub fn is_bpm_only_sync(self) -> bool {
+        self.0 & Self::BPM_SYNC != 0
+    }
+
     /// A mixer has told the deck its channel is audible.
     pub fn is_on_air(self) -> bool {
         self.0 & Self::ON_AIR != 0
@@ -438,6 +445,7 @@ impl fmt::Debug for StatusFlags {
             (Self::TEMPO_MASTER, "master"),
             (Self::SYNC, "sync"),
             (Self::ON_AIR, "on_air"),
+            (Self::BPM_SYNC, "bpm_only_sync"),
         ] {
             if self.0 & bit != 0 {
                 set.entry(&name);
@@ -516,12 +524,11 @@ impl CdjStatus {
     const OFF_BEAT_IN_BAR: usize = 0xa6;
     const OFF_PACKET_COUNTER: usize = 0xc8;
 
-    /// The pitch fader, four times over.
+    /// The two pairs of pitch readings.
     ///
-    /// A deck writes the same value to all four while it is playing, and zeroes
-    /// the second and fourth while it is cued or paused (S06). We write all
-    /// four, because nothing says which one a given follower reads and
-    /// disagreement between them is a state no deck has ever produced.
+    /// In steady playback all four can agree. A cued or paused deck can
+    /// zero the second and fourth (S06). A jog bend on an XDJ-700 moves
+    /// just those two readings. The builder models steady playback.
     const OFF_PITCH_COPIES: [usize; 4] = [0x8c, 0x98, 0xc0, 0xc4];
 
     /// Byte `0xa0`–`0xa3` when the deck has no track: `0xffffffff`, not zero.
@@ -620,21 +627,81 @@ impl CdjStatus {
         be_u16_at(&self.raw, Self::OFF_BROWSE_LIST_SIZE).filter(|size| *size != 0)
     }
 
-    /// Byte `0x89`: playing, master, sync and on-air, as one field.
+    /// Pre-nexus players (e.g. the original CDJ-2000) send zero at 0x89.
+    /// Identify the complete layout independently of any particular motion
+    /// value. A clipped nexus packet must never qualify by length alone.
+    /// <https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html>
+    fn has_legacy_layout(&self) -> bool {
+        self.raw.len() == 0xd0
+            && self.body_length() == 0xac
+            && byte_at(&self.raw, Self::OFF_FLAGS) == Some(0)
+    }
+
+    /// Whether the deck reports playback. Nexus and newer players set a
+    /// dedicated flag even when the transport and actual motion disagree.
+    /// On a pre-nexus player, P1 establishes pause and cue directly. For
+    /// play, loop and search we additionally require a moving P2 because
+    /// holding the jog still can leave P1 in play. This is a conservative
+    /// extension of Beat Link's motion test for search. Unknown transport
+    /// modes or missing motion evidence for an active mode yield `None`.
+    /// <https://djl-analysis.deepsymmetry.org/djl-analysis/vcdj.html>
+    /// <https://github.com/Deep-Symmetry/beat-link/blob/main/src/main/java/org/deepsymmetry/beatlink/CdjStatus.java#L805-L820>
+    pub fn is_playing(&self) -> Option<bool> {
+        if !self.has_legacy_layout() {
+            return byte_at(&self.raw, Self::OFF_FLAGS).map(|v| StatusFlags(v).is_playing());
+        }
+        match self.play_state()? {
+            // Empty, loading, paused, cued, spun down or at the end.
+            0x00 | 0x02 | 0x05 | 0x06 | 0x0e | 0x11 => Some(false),
+            0x03 | 0x04 | 0x09 => match byte_at(&self.raw, Self::OFF_PLAY_STATE_3)? {
+                0x6a => Some(true),
+                0x6e => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Byte `0x89`: playing, master, sync modes and on-air, as one field.
     ///
-    /// `None` on a packet too short to carry it.
+    /// `None` on short and pre-nexus packets. See [`Self::is_playing`]
+    /// for a playback estimate on original CDJ-2000 players.
     pub fn flags(&self) -> Option<StatusFlags> {
+        if self.has_legacy_layout() {
+            return None;
+        }
         byte_at(&self.raw, Self::OFF_FLAGS).map(StatusFlags)
     }
 
     /// `0x8c`–`0x8f`, the pitch fader as a multiplier.
     ///
-    /// The tempo the deck is actually producing is this times [`Self::bpm`],
-    /// which is what [`Self::effective_bpm`] returns. While a follower is
+    /// The sustained tempo is this times [`Self::bpm`], which is what
+    /// [`Self::effective_bpm`] returns. While a follower is
     /// synced this field is not the DJ's fader position at all — the deck slews
     /// it continuously to hold its effective tempo equal to the master's.
     pub fn pitch(&self) -> Option<Pitch> {
         be_u32_at(&self.raw, Self::OFF_PITCH).map(Pitch)
+    }
+
+    /// Instantaneous pitch including jog bends on a playing XDJ-700.
+    ///
+    /// The published two-player measurements in
+    /// [§1.5](https://alekappa75.github.io/aggeggino/docs/protocol-notes.html)
+    /// distinguish the sustained pair (P1/P3) from the instantaneous pair
+    /// (P2/P4). Only interpret that observed layout when both pairs agree
+    /// internally. Other players still have [`Self::pitch`].
+    pub fn instantaneous_pitch(&self) -> Option<Pitch> {
+        if self.name() != DeviceName::new("XDJ-700")
+            || self.raw.len() != 0x11c
+            || !self.is_playing()?
+        {
+            return None;
+        }
+        let [p1, p2, p3, p4] = Self::OFF_PITCH_COPIES;
+        let sustained = be_u32_at(&self.raw, p1)?;
+        let live = be_u32_at(&self.raw, p2)?;
+        (sustained == be_u32_at(&self.raw, p3)? && live == be_u32_at(&self.raw, p4)? && live != 0)
+            .then_some(Pitch(live))
     }
 
     /// Tempo in centi-BPM, before the pitch fader is applied.
@@ -652,7 +719,8 @@ impl CdjStatus {
         self.bpm_centi().map(|centi| f64::from(centi) / 100.0)
     }
 
-    /// The tempo actually playing: the track's tempo with the fader applied.
+    /// The sustained tempo with the fader applied. See
+    /// [`Self::instantaneous_pitch`] for jog bends on an XDJ-700.
     ///
     /// `None` when either half is missing, rather than a tempo derived from a
     /// default that would look like a measurement.
@@ -1801,6 +1869,104 @@ pub(crate) fn check_header(data: &[u8], kind: u8, min_len: usize) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+
+    /// Synthetic readings from the rounded percentages in cap07 §1.5.
+    #[test]
+    fn xdj_700_jog_bend_preserves_sustained_tempo_and_sync_indicators() {
+        let mut raw = [0u8; 0x11c];
+        write_header(
+            &mut raw,
+            StatusKind::CDJ_STATUS,
+            DeviceName::new("XDJ-700"),
+            2,
+        );
+        raw[0x89] = 0xd4;
+        raw[0x92..0x94].copy_from_slice(&13200u16.to_be_bytes());
+        let steady = Pitch(1_076_363); // +2.65%
+        let bent = Pitch(1_237_425); // +18.01%
+        for offset in [0x8c, 0x98, 0xc0, 0xc4] {
+            raw[offset..offset + 4].copy_from_slice(&steady.0.to_be_bytes());
+        }
+        let before = CdjStatus::parse(&raw).unwrap();
+        assert_eq!(before.instantaneous_pitch(), Some(steady));
+        assert!(!before.flags().unwrap().is_bpm_only_sync());
+        raw[0x89] = 0xd6;
+        for offset in [0x98, 0xc4] {
+            raw[offset..offset + 4].copy_from_slice(&bent.0.to_be_bytes());
+        }
+        let during = CdjStatus::parse(&raw).unwrap();
+        assert_eq!(during.pitch(), Some(steady));
+        assert_eq!(during.instantaneous_pitch(), Some(bent));
+        assert_eq!(during.effective_bpm(), before.effective_bpm());
+        let flags = during.flags().unwrap();
+        assert!(flags.is_synced() && flags.is_bpm_only_sync());
+        assert!(!flags.is_on_air());
+
+        let instant = |bytes: &[u8]| CdjStatus::parse(bytes).unwrap().instantaneous_pitch();
+        assert_eq!(instant(&raw[..0xc7]), None);
+        for offset in [0xc0, 0xc4] {
+            let mut inconsistent = raw;
+            inconsistent[offset] ^= 1;
+            assert_eq!(instant(&inconsistent), None);
+        }
+        raw[0x89] = 0x84;
+        assert_eq!(instant(&raw), None);
+        raw[0x89] = 0xd4;
+        write_header(
+            &mut raw,
+            StatusKind::CDJ_STATUS,
+            DeviceName::new("XDJ-1000"),
+            2,
+        );
+        assert_eq!(instant(&raw), None);
+    }
+
+    #[test]
+    fn cdj_2000_legacy_motion_never_overrides_nexus_flags_or_a_truncated_header() {
+        let mut raw = [0u8; 0xd0];
+        write_header(
+            &mut raw,
+            StatusKind::CDJ_STATUS,
+            DeviceName::new("CDJ-2000"),
+            1,
+        );
+        raw[0x20] = 3;
+        for (transport, motion, playing) in [
+            (0x03, 0x6a, Some(true)),
+            (0x03, 0x6e, Some(false)),
+            (0x04, 0x6a, Some(true)),
+            (0x04, 0x6e, Some(false)),
+            (0x05, 0x6a, Some(false)),
+            (0x05, 0xff, Some(false)),
+            (0x06, 0x6e, Some(false)),
+            (0x09, 0x6a, Some(true)),
+            (0x09, 0x6e, Some(false)),
+            (0x03, 0xff, None),
+            (0x04, 0x00, None),
+            (0x09, 0x7a, None),
+            (0xff, 0x6a, None),
+            (0xff, 0x6e, None),
+        ] {
+            raw[0x7b] = transport;
+            raw[0x8b] = motion;
+            let status = CdjStatus::parse(&raw).unwrap();
+            assert_eq!(
+                status.is_playing(),
+                playing,
+                "P1={transport:#x}, P2={motion:#x}"
+            );
+            assert_eq!(status.flags(), None, "no on-air flag on this generation");
+            assert_eq!(status.as_bytes(), raw);
+        }
+        raw[0x7b] = 3;
+        raw[0x8b] = 0x6a;
+        raw[0x89] = 0x84;
+        assert_eq!(CdjStatus::parse(&raw).unwrap().is_playing(), Some(false));
+        raw[0x89] = 0;
+        raw[0x23] = 0xb0;
+        assert_eq!(CdjStatus::parse(&raw).unwrap().is_playing(), Some(false));
+        assert_eq!(CdjStatus::parse(&raw[..0x80]).unwrap().is_playing(), None);
+    }
 
     #[test]
     fn the_browse_list_size_is_a_menu_count_the_sender_was_told() {

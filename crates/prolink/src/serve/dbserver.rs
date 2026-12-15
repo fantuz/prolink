@@ -80,19 +80,21 @@
 
 mod analysis;
 mod keys;
+mod link_export;
 mod menu;
 mod plain;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use prolink_proto::dbserver::{
-    self, Descriptor, MAX_RENDER_BATCH, MenuItem, Message, MessageKind, PORT, PORT_QUERY_PORT,
-    PREAMBLE,
+    self, Descriptor, Field, MAX_RENDER_BATCH, MenuItem, Message, MessageKind, PORT,
+    PORT_QUERY_PORT, PREAMBLE,
 };
-use prolink_proto::{BrowsableDeviceNumber, Slot};
+use prolink_proto::{BrowsableDeviceNumber, DeviceNumber, Slot};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
@@ -256,10 +258,44 @@ impl TagLists {
     }
 }
 
+/// A player retains its number. A computer binds before joining, and can
+/// lose or change its number while the sockets are still open.
+#[derive(Debug)]
+enum Identity {
+    Player(BrowsableDeviceNumber),
+    Computer {
+        device: Arc<AtomicU8>,
+        peer: Arc<AtomicU32>,
+    },
+}
+
+impl Identity {
+    fn number(&self) -> Option<DeviceNumber> {
+        match self {
+            Self::Player(number) => Some(number.number()),
+            Self::Computer { device, .. } => DeviceNumber::new(device.load(Ordering::Acquire)),
+        }
+    }
+
+    fn allows(&self, address: SocketAddr) -> bool {
+        match self {
+            Self::Player(_) => true,
+            Self::Computer { peer, .. } => {
+                let SocketAddr::V4(address) = address else {
+                    return false;
+                };
+                !address.ip().is_unspecified()
+                    && peer.load(Ordering::Acquire) == u32::from(*address.ip())
+                    && self.number().is_some()
+            }
+        }
+    }
+}
+
 /// Everything a connection task needs, and nothing it may mutate.
 #[derive(Debug)]
 struct Shared {
-    device: BrowsableDeviceNumber,
+    device: Identity,
     /// What each deck has tagged. The one piece of mutable server state, and
     /// the reason it is behind a lock rather than owned by a connection.
     tags: TagLists,
@@ -279,6 +315,19 @@ struct Shared {
 }
 
 impl Shared {
+    fn computer(&self) -> bool {
+        matches!(self.device, Identity::Computer { .. })
+    }
+
+    fn push(&self, out: &mut Vec<u8>, message: &Message) {
+        let frame = if self.computer() {
+            message.encode_link_reply()
+        } else {
+            message.encode()
+        };
+        out.extend_from_slice(&frame);
+    }
+
     /// The medium a request is about, from its descriptor's slot byte.
     ///
     /// Falls back to the only medium we have when the slot names something
@@ -299,6 +348,46 @@ impl Shared {
 }
 
 impl DbServer {
+    /// Start a computer-role server on just the selected USB adapter. The
+    /// join owns `device` and `peer` (IPv4 as a `u32`). Both must be nonzero
+    /// to accept queries. Failing to bind the fixed port query is fatal.
+    #[expect(
+        clippy::unused_async,
+        reason = "listener setup requires a Tokio runtime, as in start_watching"
+    )]
+    pub(super) async fn start_link_export(
+        medium: Arc<Medium>,
+        interface: &Interface,
+        device: Arc<AtomicU8>,
+        peer: Arc<AtomicU32>,
+    ) -> Result<Self> {
+        let query = socket::listen(
+            interface.ip,
+            PORT_QUERY_PORT,
+            Some(interface),
+            "binding the Link Export port query",
+        )?;
+        let listener = bind(interface.ip, PORT, Some(interface))?;
+        let port = local_port(&listener)?;
+        let shared = Arc::new(Shared {
+            device: Identity::Computer { device, peer },
+            tags: TagLists::default(),
+            loaded: Arc::new(LoadedTracks::default()),
+            media: Arc::new(MediaSet::new([medium])),
+            started: Instant::now(),
+        });
+        let tasks = vec![
+            spawn_dbserver(listener, Arc::clone(&shared)),
+            spawn_port_query(query, port, Arc::clone(&shared)),
+        ];
+        Ok(Self {
+            shared,
+            port,
+            query_port: Some(PORT_QUERY_PORT),
+            tasks,
+        })
+    }
+
     /// Bind both listeners and start serving.
     ///
     /// Two media on one server rather than two servers: a player browsing both
@@ -336,7 +425,7 @@ impl DbServer {
         let listener = bind(config.address, config.port, interface)?;
         let port = local_port(&listener)?;
         let shared = Arc::new(Shared {
-            device: config.device,
+            device: Identity::Player(config.device),
             tags: TagLists::default(),
             loaded: Arc::clone(&loaded),
             media,
@@ -354,7 +443,7 @@ impl DbServer {
             ) {
                 Ok(listener) => {
                     let bound = local_port(&listener)?;
-                    tasks.push(spawn_port_query(listener, port));
+                    tasks.push(spawn_port_query(listener, port, Arc::clone(&shared)));
                     Some(bound)
                 }
                 Err(error) => {
@@ -410,6 +499,16 @@ impl DbServer {
             .map(|medium| medium.slot())
             .collect()
     }
+
+    /// Abort active client tasks and wait for both listening sockets to close.
+    pub async fn shutdown(mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        for task in self.tasks.drain(..) {
+            let _ = task.await;
+        }
+    }
 }
 
 impl Drop for DbServer {
@@ -454,24 +553,39 @@ fn local_port(listener: &TcpListener) -> Result<u16> {
 /// The reply does not depend on the query's contents, and the query is short
 /// enough to arrive in one segment; reading it at all is politeness towards a
 /// peer that expects its bytes to be consumed.
-fn spawn_port_query(listener: TcpListener, port: u16) -> JoinHandle<()> {
+fn spawn_port_query(listener: TcpListener, port: u16, shared: Arc<Shared>) -> JoinHandle<()> {
     // Never marked idle, so never evicted: a lookup is answered or abandoned
     // within one I/O deadline anyway.
     spawn_connections(
         listener,
         MAX_CONNECTIONS_PER_LISTENER,
-        move |mut stream, peer, _| async move {
-            let mut request = [0u8; dbserver::PORT_QUERY.len()];
-            let read = bounded_io(stream.read(&mut request), "reading a dbserver port query").await;
-            if matches!(read, Ok(n) if n != 0)
-                && bounded_io(
-                    stream.write_all(&dbserver::encode_port_reply(port)),
-                    "answering a dbserver port query",
-                )
-                .await
-                .is_ok()
-            {
-                debug!(%peer, port, "told a peer where our dbserver is");
+        Some(Arc::clone(&shared)),
+        move |mut stream, peer, _| {
+            let shared = Arc::clone(&shared);
+            async move {
+                let mut request = [0u8; dbserver::PORT_QUERY.len()];
+                let valid = if shared.computer() {
+                    bounded_io(
+                        stream.read_exact(&mut request),
+                        "reading a Link Export port query",
+                    )
+                    .await
+                    .is_ok()
+                        && request == dbserver::PORT_QUERY
+                        && shared.device.allows(peer)
+                } else {
+                    matches!(bounded_io(stream.read(&mut request), "reading a dbserver port query").await, Ok(n) if n != 0)
+                };
+                if valid
+                    && bounded_io(
+                        stream.write_all(&dbserver::encode_port_reply(port)),
+                        "answering a dbserver port query",
+                    )
+                    .await
+                    .is_ok()
+                {
+                    debug!(%peer, port, "told a peer where our dbserver is");
+                }
             }
         },
     )
@@ -482,11 +596,12 @@ fn spawn_dbserver(listener: TcpListener, shared: Arc<Shared>) -> JoinHandle<()> 
     spawn_connections(
         listener,
         MAX_CONNECTIONS_PER_LISTENER,
+        Some(Arc::clone(&shared)),
         move |stream, peer, activity| {
             let shared = Arc::clone(&shared);
             async move {
                 info!(%peer, "dbserver client connected");
-                if let Err(error) = serve(stream, &shared, &activity).await {
+                if let Err(error) = serve(stream, peer, &shared, &activity).await {
                     debug!(%peer, %error, "dbserver connection ended");
                 }
                 info!(%peer, "dbserver client disconnected");
@@ -549,7 +664,12 @@ fn longest_idle(sessions: &[Tracked]) -> Option<usize> {
 /// At the limit the session idle longest is closed to make room, with a
 /// warning; if every session is busy the newcomer is refused instead, since a
 /// busy session ends by itself within an I/O deadline.
-fn spawn_connections<F, Fut>(listener: TcpListener, limit: usize, handle: F) -> JoinHandle<()>
+fn spawn_connections<F, Fut>(
+    listener: TcpListener,
+    limit: usize,
+    access: Option<Arc<Shared>>,
+    handle: F,
+) -> JoinHandle<()>
 where
     F: Fn(TcpStream, SocketAddr, Arc<Activity>) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
@@ -587,6 +707,9 @@ where
                         }
                     };
                     failures = 0;
+                    if access.as_ref().is_some_and(|shared| !shared.device.allows(peer)) {
+                        continue;
+                    }
                     sessions.retain(|session| !session.task.is_finished());
                     if sessions.len() >= limit {
                         let Some(at) = longest_idle(&sessions) else {
@@ -623,7 +746,12 @@ async fn bounded_io<T>(
 }
 
 /// One client conversation, from the preamble to the disconnect.
-async fn serve(mut stream: TcpStream, shared: &Shared, activity: &Activity) -> Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    shared: &Shared,
+    activity: &Activity,
+) -> Result<()> {
     // Small messages, and a render is sixty-six of them; the delay Nagle adds
     // is the difference between a menu that appears and one that crawls.
     let _ = stream.set_nodelay(true);
@@ -648,6 +776,9 @@ async fn serve(mut stream: TcpStream, shared: &Shared, activity: &Activity) -> R
         }));
     }
     buffer.drain(..PREAMBLE.len());
+    if !shared.device.allows(peer) {
+        return Ok(());
+    }
     bounded_io(
         stream.write_all(&PREAMBLE),
         "answering the dbserver preamble",
@@ -656,12 +787,20 @@ async fn serve(mut stream: TcpStream, shared: &Shared, activity: &Activity) -> R
 
     let mut session = Session::default();
     let mut out = Vec::new();
+    let decode = if shared.computer() {
+        Message::decode_link_request
+    } else {
+        Message::decode
+    };
     loop {
+        if !shared.device.allows(peer) {
+            return Ok(());
+        }
         let mut consumed = 0;
         let mut closing = false;
         loop {
             let rest = buffer.get(consumed..).unwrap_or_default();
-            match Message::decode(rest) {
+            match decode(rest) {
                 Ok((message, used)) => {
                     consumed += used;
                     debug!(?message, "dbserver request");
@@ -685,6 +824,9 @@ async fn serve(mut stream: TcpStream, shared: &Shared, activity: &Activity) -> R
             }
         }
         buffer.drain(..consumed);
+        if !shared.device.allows(peer) {
+            return Ok(());
+        }
         flush(&mut stream, &mut out).await?;
         if closing {
             return Ok(());
@@ -755,6 +897,8 @@ enum Flow {
 /// One connection's menu state.
 #[derive(Debug, Default)]
 struct Session {
+    /// The computer's two-argument handshake selects sixteen-field menu rows.
+    extended: bool,
     /// Result sets awaiting render, keyed on `(descriptor, item count)` — see
     /// the module documentation for why the count alone is not enough (F41).
     menus: BTreeMap<(u32, u32), Arc<Vec<MenuItem>>>,
@@ -781,14 +925,35 @@ impl Session {
         // answered from the medium it started against.
         let medium = shared.medium(slot);
         let medium = medium.as_deref();
+        let Some(number) = shared.device.number() else {
+            return Flow::Close;
+        };
+        if shared.computer() {
+            if matches!(kind.0, 0x3201 | 0x3203) {
+                // On-air and playback notifications have no reply.
+                return Flow::Continue;
+            }
+            if let Some(reply) = link_export::reply(message, medium) {
+                shared.push(out, &reply);
+                return Flow::Continue;
+            }
+        }
 
         match kind {
             MessageKind::INTRODUCE => {
                 // Argument 1 of this one `SUCCESS` is our own player number
                 // rather than an item count (F7).
-                let mut reply = Message::introduce_reply(shared.device.number());
-                reply.transaction_id = transaction;
-                push(out, &reply);
+                self.extended = shared.computer() && message.args.len() > 1;
+                let reply = if self.extended {
+                    Message::new(
+                        transaction,
+                        kind,
+                        [Field::U32(number.get().into()), Field::U32(0x14)],
+                    )
+                } else {
+                    Message::success(transaction, kind, number.get().into())
+                };
+                shared.push(out, &reply);
                 return Flow::Continue;
             }
             MessageKind::DISCONNECT => return Flow::Close,
@@ -804,10 +969,7 @@ impl Session {
             // as by us (PLAIN-STICKS.md §7.7).
             kind if kind.expects_no_reply() => return Flow::Continue,
             MessageKind::UNKNOWN_3E03 => {
-                push(
-                    out,
-                    &Message::unknown_3e03_reply(transaction, shared.device.number()),
-                );
+                shared.push(out, &Message::unknown_3e03_reply(transaction, number));
                 return Flow::Continue;
             }
             MessageKind::RENDER_MENU => {
@@ -822,7 +984,7 @@ impl Session {
                     .and_then(Medium::folders)
                     .and_then(|folders| folders.index_in_folder(message.number(1).unwrap_or(0)))
                     .unwrap_or(0);
-                push(out, &Message::success(transaction, kind, place));
+                shared.push(out, &Message::success(transaction, kind, place));
                 return Flow::Continue;
             }
             // Tagging is the one request that changes server state. The reply
@@ -834,7 +996,7 @@ impl Session {
                 if let Some(descriptor) = descriptor {
                     shared.tags.clear(descriptor.device.get(), descriptor.slot);
                 }
-                push(out, &Message::success(transaction, kind, 0));
+                shared.push(out, &Message::success(transaction, kind, 0));
                 return Flow::Continue;
             }
             MessageKind::TAG_LIST_ADD => {
@@ -847,7 +1009,7 @@ impl Session {
                         .tags
                         .set(descriptor.device.get(), descriptor.slot, track, add);
                 }
-                push(out, &Message::success(transaction, kind, 0));
+                shared.push(out, &Message::success(transaction, kind, 0));
                 return Flow::Continue;
             }
             _ => {}
@@ -856,7 +1018,7 @@ impl Session {
         if analysis::is_binary_request(kind)
             && let Some(reply) = analysis::reply(message, medium, shared.started.elapsed())
         {
-            push(out, &reply);
+            shared.push(out, &reply);
             return Flow::Continue;
         }
 
@@ -865,18 +1027,23 @@ impl Session {
         let tags = descriptor.map_or_else(Vec::new, |descriptor| {
             shared.tags.get(descriptor.device.get(), descriptor.slot)
         });
-        if let Some(items) = menu::build(kind, &message.args, medium, &tags) {
+        let items = if shared.computer() {
+            medium.and_then(|m| menu::link_items(message, m.library(), self.extended))
+        } else {
+            None
+        };
+        if let Some(items) = items.or_else(|| menu::build(kind, &message.args, medium, &tags)) {
             let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
             let raw = descriptor.map_or(0, Descriptor::to_raw);
             self.remember(raw, count, items);
-            push(out, &Message::success(transaction, kind, count));
+            shared.push(out, &Message::success(transaction, kind, count));
         } else {
             // Not a menu, and not a request this module understands. A bare
             // acknowledgement, never an error: `0x3100` is answered exactly
             // this way by a real deck, `0x3d03` likewise by inference, and F25
             // is what erroring on the third one cost.
             debug!(?kind, "acknowledged a request we do not implement");
-            push(out, &Message::success(transaction, kind, 0));
+            shared.push(out, &Message::success(transaction, kind, 0));
         }
         Flow::Continue
     }
@@ -988,21 +1155,38 @@ impl Session {
             },
         );
 
-        push(out, &Message::menu_header(transaction));
+        let medium = if self.extended {
+            shared.medium(Slot::REKORDBOX)
+        } else {
+            None
+        };
+        let header = if shared.computer() {
+            Message::new(
+                transaction,
+                MessageKind::MENU_HEADER,
+                [Field::U32(1), Field::U32(message.number(1).unwrap_or(0))],
+            )
+        } else {
+            Message::menu_header(transaction)
+        };
+        shared.push(out, &header);
         for item in items.iter().skip(offset).take(limit) {
             // Items are built without a transaction id; stamp them with the
             // render's so the client can correlate the whole page.
-            push(
-                out,
-                &menu::mark(item, &tags, playing).to_message(transaction),
-            );
+            let mut row = menu::mark(item, &tags, playing);
+            if shared.computer() && row.flags & MenuItem::TRACK_FLAGS != 0 {
+                // A computer advertises content IDs for GetImage2. The
+                // player's PDB artwork table has its own, unrelated IDs.
+                row.artwork_id = row.id;
+            }
+            if let Some(medium) = &medium {
+                out.extend_from_slice(&link_export::row(&row, medium, transaction));
+            } else {
+                shared.push(out, &row.to_message(transaction));
+            }
         }
-        push(out, &Message::menu_footer(transaction));
+        shared.push(out, &Message::menu_footer(transaction));
     }
-}
-
-fn push(out: &mut Vec<u8>, message: &Message) {
-    out.extend_from_slice(&message.encode());
 }
 
 #[cfg(test)]
