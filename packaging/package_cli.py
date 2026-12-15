@@ -31,7 +31,7 @@ SOURCE_PATHS = (
     "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml",
     "crates", "desktop", "packaging", ".github/workflows/package-cli.yml",
     "docs/EXPORT-INTEGRITY.md", "docs/DECK-QUALIFICATION.md", "docs/DESKTOP.md",
-    "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md",
+    "docs/WINDOWS-LINK-EXPERIMENT.md", "docs/PERFORMANCE-PARITY.md", "docs/TESTING.md",
     "docs/images", "docs/ENCRYPTED-LINK.md", "docs/RX3-USB-LINK-EXPORT.md",
     "tools/deck_qualification.py", "tools/test_deck_qualification.py", "tools/virtual_cdj_check.py",
 )
@@ -188,7 +188,7 @@ def check_archive(path: Path, stage: Path, binaries: list[tuple[Path, bool]], *,
         expected = entries | {"LICENSE", "BUILD.json", "source/Cargo.lock", "source/VERSION",
                               "source/.cargo/config.toml", "source/packaging/package_cli.py",
                               "source/tools/virtual_cdj_check.py", "source/docs/images/virtual-cdj.png",
-                              "source/docs/RX3-USB-LINK-EXPORT.md"}
+                              "source/docs/RX3-USB-LINK-EXPORT.md", "source/docs/TESTING.md"}
         names = package.namelist()
         if (not expected.issubset(names) or {name for name in names if name.startswith("bin/")} != entries
                 or len(names) != len(set(names)) or package.testzip() is not None):

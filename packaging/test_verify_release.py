@@ -7,7 +7,27 @@ import tempfile
 import unittest
 import zipfile
 
+from package_cli import SOURCE_PATHS
 from verify_release import MATRIX, desktop_filename, digest, prepare, verify_assets
+
+
+class TestingGuideTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+
+    def test_testing_guide_is_in_the_source_bundle(self):
+        self.assertIn("docs/TESTING.md", SOURCE_PATHS)
+        self.assertTrue((self.root / "docs/TESTING.md").is_file())
+
+    def test_testing_links_work_on_the_release_page(self):
+        # The publisher copies the notes verbatim to a page outside the source tree.
+        headings = (self.root / "docs/TESTING.md").read_text(encoding="utf-8").splitlines()
+        for tag in ("v0.8.1", "v0.8.2"):
+            notes = (self.root / f"releases/{tag}.md").read_text(encoding="utf-8")
+            guide = f"https://github.com/fantuz/prolink/blob/{tag}/docs/TESTING.md"
+            for family in ("cdj", "xdj"):
+                with self.subTest(tag=tag, family=family):
+                    self.assertIn(f"## {family.upper()} family checks without a deck", headings)
+                    self.assertIn(f"]({guide}#{family}-family-checks-without-a-deck)", notes)
 
 
 class ReleaseTests(unittest.TestCase):
