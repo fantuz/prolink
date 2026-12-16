@@ -21,9 +21,12 @@ class TestingGuideTests(unittest.TestCase):
     def test_testing_links_work_on_the_release_page(self):
         # The publisher copies the notes verbatim to a page outside the source tree.
         headings = (self.root / "docs/TESTING.md").read_text(encoding="utf-8").splitlines()
-        for tag in ("v0.8.1", "v0.8.2"):
+        for tag in ("v0.8.1", "v0.8.2", "v0.8.3"):
             notes = (self.root / f"releases/{tag}.md").read_text(encoding="utf-8")
             guide = f"https://github.com/fantuz/prolink/blob/{tag}/docs/TESTING.md"
+            if tag == "v0.8.3":
+                self.assertIn("### Beatgrid timing and server uptime", headings)
+                self.assertIn(f"]({guide}#beatgrid-timing-and-server-uptime)", notes)
             for family in ("cdj", "xdj"):
                 with self.subTest(tag=tag, family=family):
                     self.assertIn(f"## {family.upper()} family checks without a deck", headings)

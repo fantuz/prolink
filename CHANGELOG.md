@@ -7,6 +7,16 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## 0.8.3 (fantuz fork)
+
+### On the wire
+
+- The simulated uptime counter in beatgrid (`0x4602`) and detail waveform
+  (`0x4a02`) replies now stops at `0xffffffff` after 29 h 7 min 37.6 s.
+  It used to fall to 1. The first four prefix words, beat records and
+  waveform samples stay unchanged. The [offline tests](docs/TESTING.md#beatgrid-timing-and-server-uptime)
+  check both replies across the boundary.
+
 ## 0.8.2 (fantuz fork)
 
 ### On the wire
