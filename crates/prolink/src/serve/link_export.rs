@@ -42,6 +42,7 @@ struct Transport {
     announce: UdpSocket,
     status: UdpSocket,
     join: Join,
+    started: bool,
     device: Arc<AtomicU8>,
     peer: Arc<AtomicU32>,
     catalog: wire::Catalog,
@@ -79,6 +80,7 @@ impl LinkExport {
             announce,
             status,
             join,
+            started: false,
             device,
             peer,
             catalog,
@@ -87,6 +89,10 @@ impl LinkExport {
     }
 
     /// Run until a connection error, timeout or cancellation by the owner.
+    ///
+    /// Returning or dropping the running future revokes DB and file access.
+    /// A session runs once. Call [Self::shutdown] to release the listeners
+    /// and [Self::start] to begin a new session.
     pub async fn run(&mut self) -> Result<()> {
         self.transport.run().await
     }
@@ -114,6 +120,17 @@ fn host(interface: &Interface) -> wire::Host {
     }
 }
 
+// The servers outlive the borrowed run future. Revoke their shared grants
+// on every exit, including cancellation while awaiting a socket operation.
+// Keep the joined identity so shutdown can still send the departure packet.
+struct ActiveRun<'a>(&'a mut Transport);
+
+impl Drop for ActiveRun<'_> {
+    fn drop(&mut self) {
+        self.0.revoke();
+    }
+}
+
 impl Transport {
     fn revoke(&self) {
         self.peer.store(0, Ordering::Release);
@@ -121,6 +138,15 @@ impl Transport {
     }
 
     async fn run(&mut self) -> Result<()> {
+        if self.started {
+            return Err(Error::LinkExport("start a new source to share again"));
+        }
+        self.started = true;
+        let active = ActiveRun(self);
+        active.0.run_loop().await
+    }
+
+    async fn run_loop(&mut self) -> Result<()> {
         let mut timer = interval(join::STEP);
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut announcements = [0; 2048];
@@ -198,5 +224,86 @@ impl Transport {
 impl Drop for Transport {
     fn drop(&mut self) {
         self.revoke();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prolink_proto::{DeviceName, MacAddress, djl::Body};
+    use std::time::Duration;
+
+    async fn transport() -> Transport {
+        let interface = Interface {
+            name: "test".to_owned(),
+            index: 1,
+            ip: Ipv4Addr::LOCALHOST,
+            netmask: Ipv4Addr::BROADCAST,
+            mac: MacAddress([1, 2, 3, 4, 5, 6]),
+        };
+        Transport {
+            join: Join::new(host(&interface), Instant::now()),
+            started: false,
+            interface,
+            announce: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap(),
+            status: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap(),
+            device: Arc::new(AtomicU8::new(0)),
+            peer: Arc::new(AtomicU32::new(0)),
+            catalog: wire::Catalog {
+                tracks: 1,
+                playlists: 1,
+            },
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_revokes_access_before_the_owner_shuts_down() {
+        let mut transport = transport().await;
+        let deck = wire::Host {
+            ip: Ipv4Addr::new(169, 254, 5, 2),
+            mac: MacAddress([6, 5, 4, 3, 2, 1]),
+        };
+        let mut packet = deck.heartbeat(9);
+        packet.name = DeviceName::new("XDJ-RX3");
+        if let Body::KeepAlive { flags, .. } = &mut packet.body {
+            *flags = 7;
+        }
+        // Drive discovery in memory. The first real timer tick sees an expired peer.
+        let now = Instant::now();
+        transport.join.hear(now, deck.ip, &packet.encode()).unwrap();
+        while let Action::Broadcast(_) = transport.join.tick(now).unwrap() {}
+        let (peer, number) = transport.join.joined().unwrap();
+        transport.device.store(number, Ordering::Release);
+        transport.peer.store(u32::from(peer), Ordering::Release);
+        tokio::time::advance(Duration::from_secs(9)).await;
+
+        let error = transport.run().await.unwrap_err();
+        assert!(error.to_string().contains("stopped announcing"), "{error}");
+        assert_eq!(transport.peer.load(Ordering::Acquire), 0);
+        assert_eq!(transport.device.load(Ordering::Acquire), 0);
+        // Explicit shutdown can still send the departure packet.
+        assert_eq!(transport.join.joined(), Some((peer, number)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_borrowed_run_revokes_both_server_grants() {
+        let mut transport = transport().await;
+        let peer = Arc::clone(&transport.peer);
+        let device = Arc::clone(&transport.device);
+        let mut run = Box::pin(transport.run());
+        tokio::select! {
+            biased;
+            result = &mut run => panic!("unexpected early completion: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        // Model an active grant via the same handles held by the DB and NFS servers.
+        device.store(17, Ordering::Release);
+        peer.store(u32::from(Ipv4Addr::LOCALHOST), Ordering::Release);
+        drop(run);
+        assert_eq!(transport.peer.load(Ordering::Acquire), 0);
+        assert_eq!(transport.device.load(Ordering::Acquire), 0);
+
+        let retry = transport.run().await.unwrap_err();
+        assert!(retry.to_string().contains("start a new source"), "{retry}");
     }
 }

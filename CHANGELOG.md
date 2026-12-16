@@ -7,6 +7,23 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## 0.8.2 (fantuz fork)
+
+### On the wire
+
+- No packet formats changed. The RX3 computer source now clears database
+  and file access as soon as the run ends or its future is dropped, even
+  when a library caller keeps the source alive. Explicit shutdown still
+  sends the departure packet for a joined player.
+
+### Packages
+
+- Include [the testing guide](docs/TESTING.md) in each CLI source bundle.
+  Archive verification checks for the guide. The CDJ and XDJ links in
+  the release notes point to the matching tagged revision.
+- Update the Windows file-locking dependency to fs4 1.1.1 and the CI
+  installer action to 2.91.1.
+
 ## 0.8.1 (fantuz fork)
 
 ### On the wire
