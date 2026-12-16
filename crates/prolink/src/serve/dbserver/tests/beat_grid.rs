@@ -111,13 +111,17 @@ fn edited_grids_keep_the_raw_records_and_the_complete_reply_envelope() {
         (-166, None, 571),
     ] {
         let track = medium(shift, fraction, middle_ms);
-        for (ms, ticks) in [(0, 0), (1_250, 50_000)] {
+        for (ms, expected_word) in [
+            (0, 0x0600_0000),
+            (1_250, 0x0600_0000 + 50_000),
+            (104_857_600, u32::MAX),
+        ] {
             let bytes = analysis::reply(&request, Some(&track), Duration::from_millis(ms))
                 .expect("binary request")
                 .encode();
             let (reply, used) = Message::decode(&bytes).expect("decode a complete grid");
             assert_eq!(used, bytes.len());
-            check_reply(&request, &reply, Some(0x0600_0000 + ticks), middle_ms);
+            check_reply(&request, &reply, Some(expected_word), middle_ms);
         }
         // Exercise slot selection and session framing with the live clock too.
         let replies = ask(

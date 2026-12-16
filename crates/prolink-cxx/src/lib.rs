@@ -667,7 +667,8 @@ pub mod ffi {
         beat_number: u16,
         /// Centi-BPM at this beat.
         tempo: u16,
-        /// Milliseconds from the start of the track.
+        /// Raw DAT PQTZ milliseconds, excluding the signed header shift
+        /// and any EXT fraction.
         time_ms: u32,
     }
 

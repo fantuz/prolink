@@ -179,3 +179,16 @@ that the cable is live. The check that matters is `tcp port 1051`.
 
 Testing against a deck is still needed for anything the corpus does not
 show; use the [deck qualification plan](DECK-QUALIFICATION.md).
+
+### Beatgrid timing and server uptime
+
+```sh
+cargo test -p prolink-proto -p prolink --lib -- long_uptimes_saturate edited_grids_keep_the_raw_records
+```
+
+The tests advance a simulated clock past 29 hours in one step. Only the
+fifth prefix word depends on uptime. It stops at `0xffffffff` in both the
+beatgrid and detail waveform replies. The beat records still use raw DAT
+`PQTZ` milliseconds, even when a signed shift or EXT fraction changes the
+effective beat time. A matched deck capture is still needed to confirm
+how hardware serves edited grids ([#49](https://github.com/fantuz/prolink/issues/49)).

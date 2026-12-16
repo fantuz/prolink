@@ -191,7 +191,8 @@ pub struct Beat {
     pub beat_number: u16,
     /// Tempo at this beat in centi-BPM.
     pub tempo: u16,
-    /// When the beat occurs, in milliseconds at normal pitch.
+    /// Raw DAT `PQTZ` record time in whole milliseconds. This excludes
+    /// the signed grid shift in the tag header and any EXT fraction.
     pub time: u32,
 }
 
