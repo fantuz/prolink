@@ -346,7 +346,7 @@ impl Medium {
             .map_err(crate::Error::io("resolving the classic export root"))?;
         let path = local_asset(&root, Self::PDB_PATH).ok_or_else(|| {
             crate::Error::io("reading export.pdb")(std::io::Error::other(
-                "Choose a classic export with PIONEER/rekordbox/export.pdb inside the volume. OneLibrary alone is unsupported.",
+                "PIONEER/rekordbox/export.pdb is missing or resolves outside the export. Choose a classic Device Library. OneLibrary alone is unsupported.",
             ))
         })?;
         let pdb = std::fs::read(path).map_err(crate::Error::io("reading export.pdb"))?;
