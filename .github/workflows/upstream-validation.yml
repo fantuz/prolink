@@ -1,0 +1,66 @@
+name: Validate upstream LINK changes
+on:
+  push:
+    branches: [ci/upstream-link-validation]
+permissions:
+  contents: read
+env:
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  SOURCE: '6f8225ec0625247584e9a112e3a52e72b45be269'
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '6f8225ec0625247584e9a112e3a52e72b45be269'
+          persist-credentials: false
+      - name: Check source and format
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          cargo fmt --all --check
+      - name: Build and test all crates
+        run: cargo test --workspace --all-features --locked --no-fail-fast
+      - name: Lint all targets
+        if: always() && !cancelled()
+        run: cargo clippy --workspace --all-targets --all-features --locked
+      - name: Verify API documentation
+        if: always() && !cancelled()
+        run: cargo doc --workspace --no-deps --all-features --locked
+      - name: Loopback CLI and interface refusal
+        if: always() && !cancelled()
+        run: |
+          cargo build -p prolink-cli --locked
+          python3 tools/virtual_cdj_check.py target/debug/prolink
+          target/debug/prolink test-deck --demo --track 2
+          if target/debug/prolink link-export --usb missing 2>err; then exit 1; fi
+          grep -F -- '--interface' err
+  minimum:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '6f8225ec0625247584e9a112e3a52e72b45be269'
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.97.0 --profile minimal
+          cargo +1.97.0 check --workspace --all-features --locked
+  licences:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '6f8225ec0625247584e9a112e3a52e72b45be269'
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
+        with:
+          command: check licenses bans sources
