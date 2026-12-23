@@ -7,6 +7,17 @@ is listed under its own heading, with the capture that justifies it.
 Releases before 0.4.0 are described by their tags (`v0.1.0` to `v0.3.0`) and
 by [`work_log/`](work_log/README.md).
 
+## Unreleased
+
+- XDJ-RX3 USB Link Export rejects late announcements after timeout and
+  closes idle database connections when sharing stops. Pending file reads
+  recheck access before replying. See the [Recordbox companion guide](docs/RX3-USB-LINK-EXPORT.md#companion-application).
+- Classic exports reject a database outside the chosen volume and ignore
+  external settings. Test Deck opens a loopback file server only for a
+  selected track and rejects an explicit network adapter.
+- The Virtual CDJ check keeps the same local query listener for all four
+  simulated sessions, including the desktop owner's two stop checks.
+
 ## 0.8.3 (fantuz fork)
 
 ### On the wire
