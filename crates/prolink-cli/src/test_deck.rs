@@ -2,6 +2,7 @@
 
 //! A read-only local test using the real serve handlers and consume clients.
 //! It never creates a virtual player or opens a LINK discovery socket.
+//! Only a load starts NFS, with just the selected recording in its tree.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -58,6 +59,7 @@ fn label(text: &str) -> String {
     unwrap_menu_label(text)
         .unwrap_or(text)
         .chars()
+        .filter(|c| !c.is_control())
         .take(256)
         .collect()
 }
@@ -69,7 +71,7 @@ fn rows(items: Vec<MenuItem>, kind: impl Fn(ItemType) -> &'static str) -> Vec<Ro
         .map(|item| Row {
             id: item.id,
             title: label(&item.label1),
-            kind: kind(item.item_type),
+            kind: kind(item.item_type.masked()),
         })
         .collect()
 }
@@ -102,7 +104,7 @@ struct Report {
     load: Option<Load>,
 }
 
-async fn load(db: &mut DbClient, server: &NfsServer, id: u32) -> Result<Load, BoxedError> {
+async fn load(db: &mut DbClient, vfs: Vfs, id: u32) -> Result<Load, BoxedError> {
     let metadata = db.metadata(Slot::USB, id).await?;
     let info = db.track_info(Slot::USB, id).await?;
     if info.path.is_empty() || info.size == 0 {
@@ -110,6 +112,7 @@ async fn load(db: &mut DbClient, server: &NfsServer, id: u32) -> Result<Load, Bo
     }
     let cue_response_bytes = db.analysis(Slot::USB, id, Analysis::CuePoints).await?.len();
     let beat_grid_response_bytes = db.analysis(Slot::USB, id, Analysis::BeatGrid).await?.len();
+    let server = NfsServer::start_loopback(Arc::new(RwLock::new(vfs)))?;
     let mut client = NfsClient::connect_loopback(server.ports().portmap).await?;
     let mounted = client.mount_slot(Slot::USB).await?;
     let sampled = async {
@@ -193,7 +196,7 @@ fn demo_wav(bpm: u32) -> Vec<u8> {
     data
 }
 
-fn demo_medium() -> io::Result<(Medium, Vfs)> {
+fn demo_medium(selected: Option<u32>) -> io::Result<(Medium, Vfs)> {
     let mut library = Library::default();
     let mut vfs = Vfs::new();
     for (id, title, bpm) in [
@@ -218,11 +221,16 @@ fn demo_medium() -> io::Result<(Medium, Vfs)> {
             container: Container::WAV,
             ..Track::default()
         };
-        vfs.add_file(
-            &format!("/{}{}", ServedSlot::USB.vfs_prefix(), track.file_path),
-            data,
-        );
+        if selected == Some(id) {
+            vfs.add_file(
+                &format!("/{}{}", ServedSlot::USB.vfs_prefix(), track.file_path),
+                data,
+            );
+        }
         library.tracks.insert(id, track);
+    }
+    if selected.is_some_and(|id| !library.tracks.contains_key(&id)) {
+        return Err(io::Error::other("Unknown demo track ID."));
     }
     library.playlists.insert(
         1,
@@ -239,22 +247,16 @@ fn demo_medium() -> io::Result<(Medium, Vfs)> {
 async fn probe_report(args: Request<impl Into<Source>>) -> Result<Report, BoxedError> {
     let source = args.export.into();
     let demo = source == Source::Demo;
+    let selected = args.track;
     let (medium, vfs) = tokio::task::spawn_blocking(move || {
         let Source::Export(export) = source else {
-            return demo_medium();
+            return demo_medium(selected);
         };
-        let classic = export.join("PIONEER/rekordbox/export.pdb");
-        if !classic.is_file() {
-            return Err(io::Error::other(
-                "Choose a classic Device Library export: PIONEER/rekordbox/export.pdb is missing. OneLibrary alone is not supported.",
-            ));
-        }
-        let medium = Medium::open(&export, ServedSlot::USB).map_err(io::Error::other)?;
-        if medium.is_plain() {
-            return Err(io::Error::other("The classic export disappeared while opening."));
-        }
-        let mut vfs = Vfs::new();
-        vfs.mount_medium(&medium)?;
+        let medium = Medium::from_volume(&export, ServedSlot::USB).map_err(io::Error::other)?;
+        let vfs = match selected {
+            Some(id) => Vfs::for_track(&medium, id)?,
+            None => Vfs::new(),
+        };
         Ok((medium, vfs))
     })
     .await??;
@@ -271,7 +273,6 @@ async fn probe_report(args: Request<impl Into<Source>>) -> Result<Report, BoxedE
         [Arc::new(medium)],
     )
     .await?;
-    let nfs = NfsServer::start_loopback(Arc::new(RwLock::new(vfs)))?;
     let query_port = server
         .query_port()
         .ok_or("Test dbserver port query did not bind")?;
@@ -297,8 +298,8 @@ async fn probe_report(args: Request<impl Into<Source>>) -> Result<Report, BoxedE
         entries_returned_by_server: 0,
         load: None,
     };
-    if let Some(id) = args.track {
-        report.load = Some(load(&mut db, &nfs, id).await?);
+    if let Some(id) = selected {
+        report.load = Some(load(&mut db, vfs, id).await?);
     } else {
         let playlist_folders = args.folder.is_some();
         let items = if let Some(id) = args.playlist {
@@ -310,7 +311,7 @@ async fn probe_report(args: Request<impl Into<Source>>) -> Result<Report, BoxedE
             db.search(Slot::USB, &search, SortOrder::DEFAULT)
                 .await?
                 .into_iter()
-                .filter(|row| row.item_type == ItemType::TRACK_TITLE)
+                .filter(|row| row.item_type.masked() == ItemType::TRACK_TITLE)
                 .collect()
         } else {
             db.tracks(Slot::USB, SortOrder::DEFAULT).await?
@@ -415,6 +416,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn report_labels_drop_control_characters() {
+        assert_eq!(label("First\nLight\u{1b}\r"), "FirstLight");
+    }
+
+    #[test]
+    fn demo_exposes_only_the_requested_recording() {
+        let (_, browse) = demo_medium(None).unwrap();
+        assert!(browse.read_dir(browse.root()).unwrap().is_empty());
+        let (medium, selected) = demo_medium(Some(2)).unwrap();
+        assert_eq!(medium.track_count(), 3);
+        let folder = Vfs::handle_for("/C/Contents");
+        assert_eq!(selected.read_dir(folder).unwrap(), &["demo-2.wav"]);
+        assert!(demo_medium(Some(0)).is_err());
     }
 
     #[tokio::test]

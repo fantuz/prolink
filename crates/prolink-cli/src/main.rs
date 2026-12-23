@@ -445,6 +445,9 @@ fn init_tracing(verbosity: u8, machine_output: bool) {
 }
 
 async fn run(cli: Cli) -> Result<(), BoxedError> {
+    if cli.interface.is_some() && matches!(&cli.command, Command::TestDeck(_)) {
+        return Err("test-deck uses 127.0.0.1 only. Omit --interface.".into());
+    }
     #[cfg(windows)]
     if !matches!(
         &cli.command,
@@ -1775,6 +1778,17 @@ async fn announce(
 #[cfg(test)]
 mod virtual_cdj_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_deck_rejects_an_interface_in_either_position() {
+        for args in [
+            ["prolink", "--interface", "eth0", "test-deck", "--demo"],
+            ["prolink", "test-deck", "--demo", "--interface", "eth0"],
+        ] {
+            let error = run(Cli::try_parse_from(args).unwrap()).await.unwrap_err();
+            assert!(error.to_string().contains("Omit --interface"));
+        }
+    }
 
     #[test]
     fn virtual_cdj_defaults_to_a_short_announcement_without_library_access() {
