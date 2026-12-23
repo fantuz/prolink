@@ -7,7 +7,7 @@ permissions:
 env:
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
-  SOURCE: '6f8225ec0625247584e9a112e3a52e72b45be269'
+  SOURCE: '012a416c28afb1232d2922b5fdf51501404ab63d'
 jobs:
   linux:
     strategy:
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: '6f8225ec0625247584e9a112e3a52e72b45be269'
+          ref: '012a416c28afb1232d2922b5fdf51501404ab63d'
           persist-credentials: false
       - name: Check source and format
         run: |
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: '6f8225ec0625247584e9a112e3a52e72b45be269'
+          ref: '012a416c28afb1232d2922b5fdf51501404ab63d'
           persist-credentials: false
       - run: |
           rustup toolchain install 1.97.0 --profile minimal
@@ -59,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: '6f8225ec0625247584e9a112e3a52e72b45be269'
+          ref: '012a416c28afb1232d2922b5fdf51501404ab63d'
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
