@@ -641,10 +641,57 @@ async fn computer_listener_negotiates_extended_setup_and_revokes_a_live_connecti
         "the extended row is followed by its footer"
     );
     peer.store(0, Ordering::Release);
-    client.write_all(&list.encode_link_reply()).await.unwrap();
     assert!(
         is_closed(&mut client, Duration::from_secs(2)).await,
-        "loss of the link revokes existing sessions"
+        "loss of the link revokes even idle sessions"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn computer_port_query_requires_the_joined_peer_and_the_complete_query() {
+    let peer = Arc::new(AtomicU32::new(u32::from(Ipv4Addr::new(127, 0, 0, 2))));
+    let shared = Arc::new(computer(usb(), Arc::clone(&peer)));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = spawn_port_query(listener, PORT, shared);
+    let mut other = TcpStream::connect(address).await.unwrap();
+    let wait = Duration::from_secs(2);
+    assert!(is_closed(&mut other, wait).await, "wrong peer");
+
+    peer.store(u32::from(Ipv4Addr::LOCALHOST), Ordering::Release);
+    let mut invalid = TcpStream::connect(address).await.unwrap();
+    invalid
+        .write_all(&[0; dbserver::PORT_QUERY.len()])
+        .await
+        .unwrap();
+    assert!(is_closed(&mut invalid, wait).await, "wrong query");
+
+    let mut client = TcpStream::connect(address).await.unwrap();
+    client.write_all(&dbserver::PORT_QUERY[..8]).await.unwrap();
+    let mut byte = [0];
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), client.read(&mut byte))
+            .await
+            .is_err(),
+        "a partial query must wait for the remaining bytes"
+    );
+    client.write_all(&dbserver::PORT_QUERY[8..]).await.unwrap();
+    let mut answer = Vec::new();
+    read_exactly(&mut client, &mut answer, 2).await;
+    assert_eq!(answer, dbserver::encode_port_reply(PORT));
+
+    let mut pending = TcpStream::connect(address).await.unwrap();
+    pending.write_all(&dbserver::PORT_QUERY[..8]).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), pending.read(&mut byte))
+            .await
+            .is_err()
+    );
+    peer.store(0, Ordering::Release);
+    assert!(
+        is_closed(&mut pending, wait).await,
+        "revoked during a query"
     );
     task.abort();
 }

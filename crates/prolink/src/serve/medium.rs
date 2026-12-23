@@ -318,7 +318,7 @@ impl Medium {
             "validating the local Windows export folder",
         ))?;
         if volume.join(Self::PDB_PATH).is_file() {
-            Self::from_volume(volume, slot)
+            Self::load_classic(volume, slot)
         } else {
             Self::from_folders(volume, slot)
         }
@@ -330,10 +330,28 @@ impl Medium {
     /// would put an empty library on the network, and a deck told a medium has
     /// no tracks has no reason to offer it (F24).
     pub fn from_volume(volume: &Path, slot: ServedSlot) -> crate::Result<Self> {
-        let pdb = std::fs::read(volume.join(Self::PDB_PATH))
-            .map_err(crate::Error::io("reading export.pdb"))?;
+        #[cfg(windows)]
+        prolink_win_net::require_local_export(volume).map_err(crate::Error::io(
+            "validating the local Windows export folder",
+        ))?;
+        Self::load_classic(volume, slot)
+    }
+
+    // Both entry points validate Windows paths before probing the volume.
+    // Read the resolved target, so a linked catalog cannot select a file
+    // outside the export even if the caller bypasses the CLI.
+    fn load_classic(volume: &Path, slot: ServedSlot) -> crate::Result<Self> {
+        let root = volume
+            .canonicalize()
+            .map_err(crate::Error::io("resolving the classic export root"))?;
+        let path = local_asset(&root, Self::PDB_PATH).ok_or_else(|| {
+            crate::Error::io("reading export.pdb")(std::io::Error::other(
+                "Choose a classic export with PIONEER/rekordbox/export.pdb inside the volume. OneLibrary alone is unsupported.",
+            ))
+        })?;
+        let pdb = std::fs::read(path).map_err(crate::Error::io("reading export.pdb"))?;
         let library = Library::parse(&pdb)?;
-        let settings = Self::read_settings(volume);
+        let settings = Self::read_settings(&root);
 
         let volume_name = volume
             .file_name()
@@ -344,7 +362,7 @@ impl Medium {
             slot,
             library,
             folders: None,
-            root: Some(volume.to_path_buf()),
+            root: Some(root),
             volume_name,
             created: String::new(),
             settings,
@@ -434,8 +452,7 @@ impl Medium {
     fn read_settings(volume: &Path) -> Vec<u8> {
         // A medium with no saved settings is ordinary, so a missing file is not
         // an error.
-        std::fs::read(volume.join(Self::SETTINGS_PATH))
-            .ok()
+        read_local_asset(volume, Self::SETTINGS_PATH)
             .and_then(|raw| prolink_rekordbox::SettingsFile::parse(&raw).ok())
             .map(|file| file.wire_settings().to_vec())
             .unwrap_or_default()
@@ -752,6 +769,43 @@ impl Medium {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_classic_export_cannot_import_a_linked_catalog_or_settings_from_outside() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let parent = plain_stick("containment", 0, 4);
+        let volume = parent.join("export");
+        let catalog = volume.join(Medium::PDB_PATH);
+        fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        let outside = parent.join("cover.jpg");
+        symlink(&outside, &catalog).unwrap();
+        symlink(&outside, volume.join(Medium::SETTINGS_PATH)).unwrap();
+        for result in [
+            Medium::open(&volume, ServedSlot::USB),
+            Medium::from_volume(&volume, ServedSlot::USB),
+        ] {
+            assert!(matches!(
+                result,
+                Err(crate::Error::Io {
+                    context: "reading export.pdb",
+                    ..
+                })
+            ));
+        }
+        assert!(read_local_asset(&volume, Medium::SETTINGS_PATH).is_none());
+
+        // An ordinary file reaches the parser, which rejects this fake catalog.
+        fs::remove_file(&catalog).unwrap();
+        fs::write(&catalog, b"invalid").unwrap();
+        assert!(matches!(
+            Medium::from_volume(&volume, ServedSlot::USB),
+            Err(crate::Error::Medium(_))
+        ));
+        fs::remove_dir_all(parent).unwrap();
+    }
 
     #[test]
     fn only_sd_and_usb_can_be_served() {
