@@ -69,6 +69,11 @@ jobs:
           --target ${{ matrix.target }}
           --mode ${{ matrix.mode }}
           --out dist
+      - name: Test Virtual CDJ against a synthetic desktop peer
+        if: runner.os == 'Linux'
+        env:
+          PROLINK_CLI: ${{ runner.temp }}/prolink-package-target/${{ matrix.target }}/release/prolink
+        run: python tools/virtual_cdj_check.py "$PROLINK_CLI"
       - name: Upload executable, source and checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

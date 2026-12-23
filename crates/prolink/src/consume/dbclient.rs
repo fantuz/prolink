@@ -1764,6 +1764,21 @@ mod tests {
     // -- menus ------------------------------------------------------------
 
     #[tokio::test]
+    async fn an_excessive_menu_count_is_refused_before_rendering() {
+        let player = player(Library {
+            force_count: Some(MAX_MENU_ROWS + 1),
+            ..Library::default()
+        })
+        .await;
+        let mut client = connect(&player).await;
+        assert!(matches!(
+            client.tracks(Slot::USB, SortOrder::DEFAULT).await,
+            Err(Error::Refused { .. })
+        ));
+        assert!(player.of_kind(MessageKind::RENDER_MENU).is_empty());
+    }
+
+    #[tokio::test]
     async fn a_menu_larger_than_one_render_is_paged() {
         let player = player(Library {
             force_count: Some(150),
