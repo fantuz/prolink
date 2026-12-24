@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use prolink::serve::{Medium, ServedSlot, Vfs};
 use prolink_cli::BoxedError;
 use prolink_cli::test_deck::{Request, probe};
 use prolink_rekordbox::Library;
@@ -125,6 +126,60 @@ async fn response_sizes(root: &Path) -> Result<(u64, u64), BoxedError> {
         bytes("cue_response_bytes")?,
         bytes("beat_grid_response_bytes")?,
     ))
+}
+
+#[tokio::test]
+async fn only_the_selected_local_recording_gets_a_file_handle() -> Result<(), BoxedError> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/export.pdb");
+    if !source.try_exists()? {
+        // The packaged source archive omits the upstream hardware fixture.
+        return Ok(());
+    }
+    let export = Export::new()?;
+    let root = &export.0;
+    fs::create_dir_all(root.join("PIONEER/rekordbox"))?;
+    fs::copy(source, root.join(Medium::PDB_PATH))?;
+    let medium = Medium::from_volume(root, ServedSlot::USB)?;
+    assert!(Vfs::for_track(&medium, 1).is_err(), "audio is missing");
+    let audio = root.join(AUDIO);
+    let parent = audio.parent().ok_or("missing audio directory")?;
+    fs::create_dir_all(parent)?;
+    fs::write(parent.join("private.mp3"), b"other recording")?;
+    fs::File::create_new(&audio)?.set_len(SIZE)?;
+    let tree = Vfs::for_track(&medium, 1)?;
+    let handle = Vfs::handle_for(&format!("/C/{AUDIO}"));
+    assert_eq!(tree.read(handle, 0, 4), Some(vec![0; 4]));
+    let folder = Vfs::handle_for(&format!(
+        "/C/{}",
+        AUDIO.rsplit_once('/').ok_or("missing folder")?.0
+    ));
+    assert!(
+        tree.lookup(folder, "private.mp3").is_none(),
+        "sibling hidden"
+    );
+    assert!(
+        tree.resolve(Vfs::handle_for("/C/PIONEER/rekordbox/export.pdb"))
+            .is_none(),
+        "catalog hidden"
+    );
+    assert_eq!(response_sizes(root).await?, (0, 0));
+    #[cfg(unix)]
+    {
+        let other = Export::new()?;
+        let outside = other.0.join("outside.mp3");
+        fs::File::create_new(&outside)?.set_len(SIZE)?;
+        fs::remove_file(&audio)?;
+        std::os::unix::fs::symlink(outside, &audio)?;
+        assert!(
+            tree.read(handle, 0, 4).is_none(),
+            "old handle cannot follow a replacement link"
+        );
+        assert!(
+            response_sizes(root).await.is_err(),
+            "new loads reject outside audio"
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

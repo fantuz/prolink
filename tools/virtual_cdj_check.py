@@ -88,9 +88,8 @@ def root_session(query, server, compact):
         assert conn.recv(1) == b""
 
 
-def trial(cli, check, supervised, compact=True):
+def trial(cli, query, check, supervised, compact=True):
     with ExitStack() as stack:
-        query = bind(stack, socket.SOCK_STREAM, 12523)
         server = bind(stack, socket.SOCK_STREAM, 0)
         discovery = bind(stack, socket.SOCK_DGRAM, 50000)
         status = bind(stack, socket.SOCK_DGRAM, 50002)
@@ -148,7 +147,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     executable = parser.parse_args().cli.resolve(strict=True)
-    trial(executable, check=False, supervised=False)
-    trial(executable, check=True, supervised=True)
-    trial(executable, check=True, supervised=False, compact=False)
-    trial(executable, check=False, supervised=True)
+    # Keep one exclusive listener across trials. A completed query can
+    # leave the fixed TCP port in TIME_WAIT before the next trial starts.
+    with ExitStack() as sockets:
+        listener = bind(sockets, socket.SOCK_STREAM, 12523)
+        trial(executable, listener, check=False, supervised=False)
+        trial(executable, listener, check=True, supervised=True)
+        trial(executable, listener, check=True, supervised=False, compact=False)
+        trial(executable, listener, check=False, supervised=True)
