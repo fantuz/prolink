@@ -11,7 +11,7 @@ the alternative in the PR.
 Prolink decodes and serves DJ LINK traffic, inspects exports and supplies
 CLI and desktop tooling. A passive observer, an announcing monitor, a
 virtual player and a browsable source have different network effects.
-Make the mode, interface, address and player number visible before sending.
+Show the mode, interface, address and applicable device number before sending.
 
 - Follow [the protocol conventions](../CONVENTIONS.md). Keep pure wire types
   in `prolink-proto`, file interpretation in `prolink-rekordbox`, and clocks,
@@ -25,8 +25,9 @@ Make the mode, interface, address and player number visible before sending.
 - Track players independently when two decks share an address. Exercise
   duplicate numbers, reordered status, expiry and restart. Follow the
   [numbering rules](LINK-RELIABILITY.md). Recognize players 5 and 6 where
-  supported. Claim only a free browsable number from 1 through 4 when sharing.
-  Passive observation must stay silent.
+  supported. In the virtual player role, `serve` claims a free browsable
+  number from 1 through 4. In the RX3 computer role, `link-export` negotiates
+  computer number 17 or 18. Passive observation must stay silent.
 - Check a stable, disposable [export](EXPORT-INTEGRITY.md) read-only.
   Refuse paths escaping its root. Keep [RX3 USB Link Export](RX3-USB-LINK-EXPORT.md)
   on the selected USB network interface with the expected peer. On adapter
@@ -41,6 +42,7 @@ dependencies. Check the number of tests run before claiming coverage.
 
 ```sh
 cargo test --locked --offline -p prolink-proto -p prolink --lib -- xdj_ nothing_is_sent_without_the_matching_usb_peer
+cargo test --locked --offline -p prolink --lib -- a_late_announcement_cannot_revive computer_port_query_requires
 cargo test --locked --offline -p prolink-proto -p prolink --lib -- cdj_2000_ cdj_3000_ cdj_3000x_
 cargo test --locked -p prolink-proto -p prolink --lib -- long_uptimes_saturate edited_grids_keep_the_raw_records
 cargo fmt --all --check

@@ -54,8 +54,6 @@ jobs:
               for marker in markers:
                   if marker not in body:
                       errors.append(f"{name} is missing {marker}")
-              if name not in (guide, "AGENTS.md", ".github/copilot-instructions.md"):
-                  continue
               for url in re.findall(r"\]\(([^)\s]+)\)", body):
                   if url.startswith(("https://", "#")):
                       continue
