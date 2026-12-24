@@ -29,6 +29,11 @@ by [`work_log/`](work_log/README.md).
 - The Virtual CDJ check keeps the same local query listener for all four
   simulated sessions, including the desktop owner's two stop checks.
 
+### Capture tools
+
+- The capture library and emudump now use `etherparse` 0.21.2. CI audits both
+  lockfiles. See [#71](https://github.com/fantuz/prolink/pull/71).
+
 ## 0.8.3 (fantuz fork)
 
 ### On the wire

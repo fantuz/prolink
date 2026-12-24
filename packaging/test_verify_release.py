@@ -21,7 +21,7 @@ class TestingGuideTests(unittest.TestCase):
     def test_testing_links_work_on_the_release_page(self):
         # The publisher copies the notes verbatim to a page outside the source tree.
         headings = (self.root / "docs/TESTING.md").read_text(encoding="utf-8").splitlines()
-        for tag in ("v0.8.1", "v0.8.2", "v0.8.3"):
+        for tag in ("v0.8.1", "v0.8.2", "v0.8.3", "v0.8.4"):
             notes = (self.root / f"releases/{tag}.md").read_text(encoding="utf-8")
             guide = f"https://github.com/fantuz/prolink/blob/{tag}/docs/TESTING.md"
             if tag == "v0.8.3":
