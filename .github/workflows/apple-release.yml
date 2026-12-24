@@ -34,7 +34,8 @@ jobs:
       (inputs.target == 'x86_64-apple-darwin' || inputs.target == 'aarch64-apple-darwin')
     environment: apple-signing
     runs-on: ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
-    timeout-minutes: 65
+    # Up to 45 minutes each for the ZIP pair and its separate disk image.
+    timeout-minutes: 115
     outputs:
       artifact: ${{ steps.signed.outputs.artifact-id }}
     steps:
@@ -57,7 +58,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq "map(select(.ref == \"refs/tags/$tag\")) | length")" = 0
           gh run download "$PACKAGE_RUN" --name "prolink-$TARGET-live-$RELEASE_SHA" --dir cli
           gh run download "$PACKAGE_RUN" --name "prolink-desktop-$TARGET-$RELEASE_SHA" --dir desktop-in
-      - name: Require Developer ID, Apple acceptance and a stapled Desktop ticket
+      - name: Require Developer ID, Apple acceptance and stapled Desktop and DMG tickets
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -102,5 +103,5 @@ jobs:
           artifact-ids: ${{ needs.sign.outputs.artifact }}
           path: signed
           merge-multiple: true
-      - name: Verify tickets and test the signed CLI and relocated Finder app
+      - name: Test the signed CLI, relocated Finder app and read-only disk image
         run: python3 -B packaging/apple_release.py qualify "$TARGET" "$RELEASE_SHA"

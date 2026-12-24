@@ -109,7 +109,7 @@ jobs:
         run: >
           python packaging/desktop/package_desktop.py
           --target ${{ matrix.target }} --cli-dir dist --out desktop-dist
-      - name: Validate both Apple signing inputs without credentials
+      - name: Validate both Apple signing inputs and mount a test DMG without credentials
         if: runner.os == 'macOS'
         run: python -B packaging/apple_release.py preflight ${{ matrix.target }} "$GITHUB_SHA"
       - name: Build and exercise per-user Windows Setup

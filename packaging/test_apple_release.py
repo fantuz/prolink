@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise the publication gate with synthetic packages, never a signing identity."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,7 +15,7 @@ import zipfile
 import apple_release as apple
 from desktop import package_desktop as desktop
 import test_verify_release as fixtures
-from verify_release import prepare, digest
+from verify_release import prepare, digest, verify_assets
 
 
 def member(bundle, name, contents, mode=stat.S_IFREG | 0o755):
@@ -23,10 +25,12 @@ def member(bundle, name, contents, mode=stat.S_IFREG | 0o755):
     bundle.writestr(info, contents)
 
 
-class MacReleaseTests(unittest.TestCase):
+class MacReleaseFixture(unittest.TestCase):
+    tag = "v0.8.4"
+
     def setUp(self):
         self.matrix = fixtures.ReleaseTests()
-        self.matrix.tag = "v0.8.4"
+        self.matrix.tag = self.tag
         self.addCleanup(self.matrix.doCleanups)
         self.matrix.setUp()
         self.matrix.desktop_artifacts()
@@ -60,12 +64,19 @@ class MacReleaseTests(unittest.TestCase):
             "helper_sha256": digest(helper),
             "input_sha256": {p.name: digest(p) for p in (original, original_app)},
         }
+        if self.tag != "v0.8.4":
+            image = app.with_suffix(".dmg")
+            image.write_bytes(f"Stapled image {target}".encode())
+            evidence["dmg"] = {"id": str(uuid.uuid4()), "status": "Accepted",
+                               "stapled": image.name, "sha256": digest(image)}
         (out / apple.RECEIPT).write_text(json.dumps(evidence))
 
     def publish(self):
         prepare(self.sha, self.matrix.tag, self.matrix.incoming,
                 self.matrix.outgoing, desktop=True, signed=self.signed)
 
+
+class MacReleaseTests(MacReleaseFixture):
     def test_only_qualified_pairs_and_their_exact_aliases_are_published(self):
         self.publish()
         out = self.matrix.outgoing
@@ -166,7 +177,153 @@ class MacReleaseTests(unittest.TestCase):
             apple.check_bundle_paths(archive)
 
 
+class DiskImageTests(MacReleaseFixture):
+    tag = "v0.8.5"  # Synthetic next release. Never change the ZIP-only v0.8.4 fixture.
+
+    def test_native_qualification_cannot_skip_the_disk_image(self):
+        folder = self.signed / self.arm
+        work = Path("qualification")
+        work.mkdir()
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(desktop, "verify_developer_id", return_value="ABCDEFGHIJ"), \
+                patch.object(apple.package_cli, "check_archive"), \
+                patch.object(desktop, "qualify_macos_archive", return_value=work / desktop.MAC_APP), \
+                patch.object(apple, "verify_image", side_effect=ValueError("bad image")) as verify:
+            with self.assertRaisesRegex(ValueError, "bad image"):
+                apple.qualify(self.arm, self.sha, self.version, work, folder)
+            verify.assert_called_once_with(next(folder.glob("*.dmg")), work / desktop.MAC_APP, work,
+                                           "arm64", self.version, {"prolink": digest(work / "prolink")},
+                                           team="ABCDEFGHIJ")
+
+    def test_mac_downloads_include_the_signed_zip_and_both_disk_image_names(self):
+        self.publish()
+        out = self.matrix.outgoing
+        report = json.loads((out / "release-manifest.json").read_bytes())
+        notes = (out / "NOTES.md").read_text(encoding="utf-8")
+        sums = out / "SHA256SUMS"
+        for package in report["desktop_packages"]:
+            target = package["target"]
+            self.assertIn(package["url"], notes)
+            if target not in apple.TARGETS:
+                self.assertNotIn("disk_image", package)
+                continue
+            image = package["disk_image"]
+            self.assertEqual(image["asset"], f"Prolink-Desktop-{self.version}-{target}.dmg")
+            self.assertEqual(image["stable_asset"], f"Prolink-Desktop-{target}.dmg")
+            self.assertEqual(image["sha256"], package["apple_notarization"]["dmg"]["sha256"])
+            self.assertEqual(image["size_bytes"], (out / image["asset"]).stat().st_size)
+            self.assertIn(f'[macOS DMG]({image["url"]})', notes)
+            for name in (image["asset"], image["stable_asset"]):
+                self.assertEqual(digest(out / name), image["sha256"])
+                self.assertIn(f'{image["sha256"]}  {name}', sums.read_text().splitlines())
+        response = Path("release.json")
+        assets = [{"name": p.name, "digest": "sha256:" + digest(p), "state": "uploaded"}
+                  for p in out.iterdir() if p.name != "NOTES.md"]
+        self.assertEqual(len(assets), 30)
+        response.write_text(json.dumps({"assets": assets}))
+        verify_assets(response, sums)
+        next(a for a in assets if a["name"].endswith(".dmg"))["digest"] = "sha256:" + "0" * 64
+        response.write_text(json.dumps({"assets": assets}))
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            verify_assets(response, sums)
+
+    def test_missing_changed_or_unaccepted_disk_image_blocks_release(self):
+        folder = self.signed / self.intel
+        receipt = folder / apple.RECEIPT
+        data = json.loads(receipt.read_bytes())
+        ticket = data.pop("dmg")
+        for bad in ({}, {"id": data["id"]}, {"id": "invalid"}, {"status": "In Progress"},
+                    {"stapled": desktop.MAC_APP}, {"sha256": "0" * 64}):
+            with self.subTest(bad=bad):
+                record = {**data, "dmg": {**ticket, **bad}} if bad else data
+                receipt.write_text(json.dumps(record))
+                with self.assertRaises(ValueError):
+                    apple.verify_pair(folder, self.sha, self.version, self.intel)
+        receipt.write_text(json.dumps({**data, "dmg": ticket}))
+        image = folder / ticket["stapled"]
+        image.write_bytes(b"Modified")
+        with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+            apple.verify_pair(folder, self.sha, self.version, self.intel)
+        image.unlink()
+        with self.assertRaisesRegex(ValueError, "Unexpected signed"):
+            self.publish()
+
+    def test_all_four_apple_submissions_are_distinct(self):
+        arm = self.signed / self.arm / apple.RECEIPT
+        intel = self.signed / self.intel / apple.RECEIPT
+        record = json.loads(arm.read_bytes())
+        record["dmg"]["id"] = json.loads(intel.read_bytes())["id"]
+        arm.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "Duplicate Apple"):
+            self.publish()
+
+
 class SigningTests(unittest.TestCase):
+    def test_disk_image_itself_is_submitted_and_hash_covers_the_final_staple(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(apple, "build_image"), \
+                patch.object(apple, "sign") as sign, patch.object(apple, "notarize") as submit, \
+                patch.object(desktop, "run") as run:
+            work = Path(directory)
+            image = work / "release.dmg"
+            image.write_bytes(b"unsigned")
+            submit.return_value = str(uuid.uuid4())
+            run.side_effect = lambda *cmd: image.write_bytes(b"stapled") if "staple" in cmd else None
+            ticket = apple.sign_image(work / desktop.MAC_APP, image, work)
+            sign.assert_called_once_with(image, identifier=desktop.MAC_BUNDLE_ID + ".dmg", disk_image=True)
+            submit.assert_called_once_with(image)
+            self.assertEqual(ticket["sha256"], digest(image))
+            self.assertEqual([call.args[2] for call in run.call_args_list], ["staple", "validate"])
+
+    def test_read_only_mount_detaches_on_failure_and_retries_busy_volumes(self):
+        for readonly in (True, False):
+            with self.subTest(readonly=readonly), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(apple.os.path, "ismount", side_effect=[True, True, True, False]), \
+                    patch.object(apple.os, "statvfs", create=True) as statvfs, \
+                    patch.object(apple.os, "ST_RDONLY", 1, create=True), patch.object(desktop, "run") as run:
+                statvfs.return_value.f_flag = int(readonly)
+                run.side_effect = [None, subprocess.CalledProcessError(1, "detach"), None]
+                with self.assertRaisesRegex(ValueError, "bad app" if readonly else "read-only"):
+                    with apple.mounted_image(Path("archive.dmg"), Path(directory)):
+                        raise ValueError("bad app")
+                attach, detach, retry = [call.args for call in run.call_args_list]
+                self.assertIn("-readonly", attach)
+                self.assertIn("-nobrowse", attach)
+                self.assertEqual(detach[1:], ("detach", Path(directory) / "Mounted"))
+                self.assertEqual(retry[1:], ("detach", "-force", Path(directory) / "Mounted"))
+
+    def test_mounted_app_must_match_zip_and_pass_both_gatekeeper_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image, reference, mount = root / "release.dmg", root / "verified", root / "mount"
+            app, shortcut = mount / desktop.MAC_APP, mount / "Applications"
+            for path in (app, reference):
+                (path / apple.PROVENANCE).parent.mkdir(parents=True)
+                (path / apple.PROVENANCE).write_text("same source")
+            shortcut.touch()
+            with patch.object(apple, "mounted_image", side_effect=lambda *_: nullcontext(mount)), \
+                    patch.object(desktop, "run") as run, patch.object(desktop, "verify_developer_id") as identity, \
+                    patch.object(desktop, "verify_macos_bundle") as bundle, \
+                    patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == shortcut), \
+                    patch.object(os, "readlink", return_value="/Applications") as link:
+                def inspect():
+                    apple.verify_image(image, reference, root, "arm64", "0.8.5", {}, team="ABCDEFGHIJ")
+
+                inspect()
+                identity.assert_called_once_with(image, "ABCDEFGHIJ", disk_image=True)
+                bundle.assert_called_once_with(app, "arm64", "0.8.5", {}, team="ABCDEFGHIJ")
+                commands = [call.args for call in run.call_args_list]
+                self.assertIn(("/usr/sbin/spctl", "--assess", "--type", "open", "--context",
+                               "context:primary-signature", image), commands)
+                self.assertIn(("/usr/sbin/spctl", "--assess", "--type", "execute", app), commands)
+                for path in (image, app):
+                    self.assertIn(("/usr/bin/xcrun", "stapler", "validate", path), commands)
+                (app / apple.PROVENANCE).write_text("another source")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    inspect()
+                link.return_value = "/tmp"
+                with self.assertRaisesRegex(ValueError, "layout"):
+                    inspect()
+
     def test_apple_must_report_acceptance_and_a_real_submission_id(self):
         with patch.dict(os.environ, {"APPLE_KEYCHAIN": "/private/test"}), \
                 patch.object(desktop, "run"), patch("apple_release.subprocess.check_output") as run:
@@ -204,6 +361,14 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(desktop.verify_developer_id(Path("app"), signer), signer)
             with self.assertRaises(ValueError):
                 desktop.verify_developer_id(Path("app"), "BADTEAM123")
+            # Disk images carry a Developer ID signature, but cannot run code.
+            with self.assertRaises(ValueError):
+                desktop.verify_developer_id(Path("app.dmg"), signer, disk_image=True)
+            flags[-1] = "Identifier=" + desktop.MAC_BUNDLE_ID + ".dmg"
+            display.return_value.stderr = ("\n" + "\n".join(flags) + "\n").encode()
+            self.assertEqual(desktop.verify_developer_id(Path("app.dmg"), signer, disk_image=True), signer)
+            with self.assertRaises(ValueError):
+                desktop.verify_developer_id(Path("app"), signer)
 
 
 if __name__ == "__main__":

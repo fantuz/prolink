@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Sign the two tested ZIPs for one Mac CPU. Only the separate qualify job runs them."""
+"""Sign one Mac CPU's ZIPs and disk image. Only the separate qualify job runs them."""
 
 import argparse
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -41,6 +42,23 @@ def provenance(sha, version, target, helper_hash):
 
 def names(sha, version, target):
     return f"prolink-{target}-live-{sha[:12]}.zip", desktop.asset_name(version, target)
+
+
+def requires_dmg(version):
+    # Preserve the original v0.8.4 ZIP-only receipt format.
+    return tuple(map(int, version.split("."))) > (0, 8, 4)
+
+
+def submission_id(value):
+    token = uuid.UUID(str(value))
+    require(token.int and str(token) == value, "Invalid Apple submission ID")
+    return value
+
+
+def image_receipt(image, identifier):
+    require(image.stat().st_size > 0, "Empty Mac disk image")
+    return {"id": submission_id(identifier), "status": "Accepted", "stapled": image.name,
+            "sha256": desktop.digest(image)}
 
 
 def check_bundle_paths(archive):
@@ -116,14 +134,17 @@ def check_sources(original, signed):
 def verify_pair(folder, sha, version, target, originals=None):
     """Read the Apple job's immutable artifact without executing anything."""
     cli_name, app_name = names(sha, version, target)
+    files = {cli_name, app_name, RECEIPT}
+    image = (folder / app_name).with_suffix(".dmg")
+    if requires_dmg(version):
+        files.add(image.name)
     require(not folder.is_symlink() and folder.is_dir()
-            and {p.name for p in folder.iterdir()} == {cli_name, app_name, RECEIPT}
+            and {p.name for p in folder.iterdir()} == files
             and all(p.is_file() and not p.is_symlink() for p in folder.iterdir()),
             "Unexpected signed Mac files")
     cli, app = folder / cli_name, folder / app_name
     evidence = json.loads((folder / RECEIPT).read_bytes())
-    submission = uuid.UUID(evidence["id"])
-    require(submission.int and str(submission) == evidence["id"], "Invalid submission ID")
+    submission = submission_id(evidence["id"])
     inputs = evidence["input_sha256"]
     require(isinstance(inputs, dict) and set(inputs) == {cli_name, app_name}
             and all(re.fullmatch("[0-9a-f]{64}", value) for value in inputs.values()),
@@ -137,11 +158,16 @@ def verify_pair(folder, sha, version, target, originals=None):
         require(json.loads(bundle.read(prefix + PROVENANCE)) == provenance(sha, version, target, helper),
                 "Signed app provenance mismatch")
     expected = {
-        "source_commit": sha, "version": version, "target": target, "id": str(submission),
+        "source_commit": sha, "version": version, "target": target, "id": submission,
         "status": "Accepted", "signing": "Developer ID Application", "stapled": desktop.MAC_APP,
         "cli_sha256": desktop.digest(cli), "desktop_sha256": desktop.digest(app), "helper_sha256": helper,
         "input_sha256": evidence["input_sha256"],
     }
+    if requires_dmg(version):
+        ticket = evidence.get("dmg")
+        require(isinstance(ticket, dict) and ticket.get("id") != submission,
+                "Expected a separate disk image submission")
+        expected["dmg"] = image_receipt(image, ticket.get("id"))
     require(evidence == expected, "Apple receipt mismatch")
     require(inputs[cli_name] != evidence["cli_sha256"] and inputs[app_name] != evidence["desktop_sha256"],
             "Signing did not replace both ad-hoc inputs")
@@ -152,13 +178,15 @@ def verify_pair(folder, sha, version, target, originals=None):
     return evidence
 
 
-def sign(path, *, identifier=None):
+def sign(path, *, identifier=None, disk_image=False):
     args = ["/usr/bin/codesign", "--force", "--sign", os.environ["APPLE_SIGN_ID"],
-            "--keychain", os.environ["APPLE_KEYCHAIN"], "--options", "runtime", "--timestamp"]
+            "--keychain", os.environ["APPLE_KEYCHAIN"], "--timestamp"]
+    if not disk_image:
+        args.extend(["--options", "runtime"])
     if identifier:
         args.extend(["--identifier", identifier])
     desktop.run(*args, path)
-    desktop.verify_developer_id(path, os.environ["APPLE_TEAM_ID"])
+    desktop.verify_developer_id(path, os.environ["APPLE_TEAM_ID"], disk_image=disk_image)
 
 
 def sign_runtime(app):
@@ -184,6 +212,11 @@ def sign_runtime(app):
 def submit(submission, work):
     archive = work / "submission.zip"
     desktop.run("/usr/bin/ditto", "-c", "-k", "--keepParent", submission, archive)
+    return notarize(archive)
+
+
+def notarize(archive):
+    # Submit the signed DMG directly. Only the app and CLI use a transport ZIP.
     result = json.loads(subprocess.check_output([
         "/usr/bin/xcrun", "notarytool", "submit", archive, "--keychain-profile", "prolink-notary",
         "--keychain", os.environ["APPLE_KEYCHAIN"], "--wait", "--timeout", "45m",
@@ -194,6 +227,68 @@ def submit(submission, work):
             f"Apple did not accept submission {identifier}")
     print("Apple accepted submission", identifier)
     return str(identifier)
+
+
+def build_image(app, image, work):
+    stage = work / "Image"
+    stage.mkdir()
+    desktop.run("/usr/bin/ditto", app, stage / desktop.MAC_APP)
+    (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
+    desktop.run("/usr/bin/hdiutil", "create", "-srcfolder", stage, "-volname", desktop.INSTALL_NAME,
+                "-fs", "HFS+", "-format", "UDZO", image, timeout=180)
+
+
+def sign_image(app, image, work):
+    build_image(app, image, work)
+    sign(image, identifier=desktop.MAC_BUNDLE_ID + ".dmg", disk_image=True)
+    identifier = notarize(image)
+    desktop.run("/usr/bin/xcrun", "stapler", "staple", image)
+    desktop.run("/usr/bin/xcrun", "stapler", "validate", image)
+    return image_receipt(image, identifier)
+
+
+@contextmanager
+def mounted_image(image, work):
+    mount = work / "Mounted"
+    mount.mkdir()
+    try:
+        desktop.run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                    "-mountpoint", mount, image, timeout=180)
+        require(os.path.ismount(mount) and os.statvfs(mount).f_flag & os.ST_RDONLY,
+                "Expected a read-only disk image mount")
+        yield mount
+    finally:
+        # Also clean up if attach mounted the volume but then timed out.
+        if os.path.ismount(mount):
+            try:
+                desktop.run("/usr/bin/hdiutil", "detach", mount, timeout=30)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if os.path.ismount(mount):
+                    desktop.run("/usr/bin/hdiutil", "detach", "-force", mount, timeout=30)
+            require(not os.path.ismount(mount), "Disk image did not detach")
+
+
+def verify_image(image, reference, work, arch, version, helpers, *, team=None):
+    """Exercise the same mount and tree comparison on PRs, without signing secrets."""
+    desktop.run("/usr/bin/hdiutil", "verify", image, timeout=180)
+    if team is not None:
+        desktop.verify_developer_id(image, team, disk_image=True)
+        desktop.run("/usr/bin/xcrun", "stapler", "validate", image)
+        desktop.run("/usr/sbin/spctl", "--assess", "--type", "open",
+                    "--context", "context:primary-signature", image)
+    with mounted_image(image, work) as mount:
+        app, link = mount / desktop.MAC_APP, mount / "Applications"
+        require({p.name for p in mount.iterdir() if not p.name.startswith(".")} == {app.name, link.name}
+                and app.is_dir() and not app.is_symlink() and link.is_symlink()
+                and os.readlink(link) == "/Applications", "Unexpected disk image layout")
+        # The ZIP reference has already passed the source, version and helper
+        # checks. Match every file, file mode and link, including BUILD.json.
+        require(desktop.bundle_tree(app) == desktop.bundle_tree(reference),
+                "Disk image differs from the verified Desktop ZIP")
+        desktop.verify_macos_bundle(app, arch, version, helpers, team=team)
+        if team is not None:
+            desktop.run("/usr/bin/xcrun", "stapler", "validate", app)
+            desktop.run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
 
 
 def prepare_inputs(target, sha, version, work, cli_dir, desktop_dir):
@@ -247,6 +342,8 @@ def sign_release(target, sha, version, work, out):
         "helper_sha256": hashes["prolink"],
         "input_sha256": {p.name: desktop.digest(p) for p in (original_cli, original_app)},
     }
+    if requires_dmg(version):
+        evidence["dmg"] = sign_image(reopened, signed_app.with_suffix(".dmg"), work)
     (out / RECEIPT).write_text(json.dumps(evidence, indent=2) + "\n", encoding="ascii")
     verify_pair(out, sha, version, target, (original_cli, original_app))
 
@@ -261,8 +358,11 @@ def qualify(target, sha, version, work, folder):
     team = desktop.verify_developer_id(helper)
     # Only this job, on a new Mac without the protected environment, runs code.
     package_cli.check_archive(folder / cli_name, work, [(helper, False)], wired=False)
-    desktop.qualify_macos_archive(folder / app_name, work, desktop.TARGETS[target][0], version,
-                                  {"prolink": evidence["helper_sha256"]}, team=team)
+    arch = desktop.TARGETS[target][0]
+    helpers = {"prolink": evidence["helper_sha256"]}
+    app = desktop.qualify_macos_archive(folder / app_name, work, arch, version, helpers, team=team)
+    if requires_dmg(version):
+        verify_image((folder / app_name).with_suffix(".dmg"), app, work, arch, version, helpers, team=team)
 
 
 def main():
@@ -279,7 +379,12 @@ def main():
             "Unexpected release revision")
     with tempfile.TemporaryDirectory(prefix="prolink-apple-") as path:
         if args.operation == "preflight":
-            prepare_inputs(args.target, args.sha, version, Path(path), Path("dist"), Path("desktop-dist"))
+            work = Path(path)
+            _, _, app, helper = prepare_inputs(args.target, args.sha, version, work, Path("dist"), Path("desktop-dist"))
+            image = work / "preflight.dmg"
+            build_image(app, image, work)
+            verify_image(image, app, work, desktop.TARGETS[args.target][0], version,
+                         {"prolink": desktop.digest(helper)})
             return
         operation = sign_release if args.operation == "sign" else qualify
         operation(args.target, args.sha, version, Path(path), Path("signed").resolve())
