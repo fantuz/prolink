@@ -46,18 +46,19 @@ class ReleaseTests(unittest.TestCase):
         Path("releases").mkdir()
         Path("releases", self.tag + ".md").write_text("Curated notes.\n")
         self.incoming, self.outgoing = Path("incoming"), Path("outgoing")
+        version = self.tag[1:]
         for _, target, mode in MATRIX:
             folder = self.incoming / f"prolink-{target}-{mode}-{self.sha}"
             folder.mkdir(parents=True)
             archive = folder / f"prolink-{target}-{mode}-{self.sha[:12]}.zip"
             binary = "prolink.exe" if mode == "wired" else "prolink"
-            binaries = {binary: "prolink 0.5.0"}
+            binaries = {binary: f"prolink {version}"}
             if mode == "wired":
-                binaries["prolink-offline.exe"] = "prolink-offline 0.5.0"
+                binaries["prolink-offline.exe"] = f"prolink-offline {version}"
             with zipfile.ZipFile(archive, "w") as package:
                 for entry in (*[f"bin/{name}" for name in binaries], "LICENSE", "source/Cargo.lock", "source/vendor/a/LICENSE"):
                     package.writestr(entry, "fixture")
-                package.writestr("source/VERSION", "0.5.0\n")
+                package.writestr("source/VERSION", version + "\n")
                 package.writestr(f"source/releases/{self.tag}.md", "Curated notes.\r\n")
                 package.writestr("BUILD.json", json.dumps({
                     "source_commit": self.sha, "target": target, "mode": mode,
@@ -69,11 +70,11 @@ class ReleaseTests(unittest.TestCase):
         for _, target, mode in MATRIX:
             folder = self.incoming / f"prolink-desktop-{target}-{self.sha}"
             folder.mkdir()
-            filename = desktop_filename("0.5.0", target)
+            filename = desktop_filename(self.tag[1:], target)
             app = folder / filename
             app.write_bytes(b"tested desktop payload")
             build = {
-                "schema_version": 1, "source_commit": self.sha, "version": "0.5.0",
+                "schema_version": 1, "source_commit": self.sha, "version": self.tag[1:],
                 "target": target, "asset": filename, "sha256": digest(app), "size_bytes": app.stat().st_size,
                 "helpers": {name: hashlib.sha256(b"fixture").hexdigest() for name in
                             (("prolink.exe", "prolink-offline.exe") if mode == "wired" else ("prolink",))},

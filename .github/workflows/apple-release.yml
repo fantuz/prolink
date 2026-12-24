@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Sign and qualify a Prolink Mac release
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+    outputs:
+      artifact:
+        description: Immutable ID of the signed archives that passed native qualification
+        value: ${{ jobs.sign.outputs.artifact }}
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+  PACKAGE_RUN: ${{ github.event.workflow_run.id }}
+  TARGET: ${{ inputs.target }}
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'fantuz/prolink' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.path == '.github/workflows/package-cli.yml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_sha == github.sha &&
+      (inputs.target == 'x86_64-apple-darwin' || inputs.target == 'aarch64-apple-darwin')
+    environment: apple-signing
+    runs-on: ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 65
+    outputs:
+      artifact: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.10'
+      - name: Recheck the release tip and fetch only the tested package pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          tag="v$(cat VERSION)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq "map(select(.ref == \"refs/tags/$tag\")) | length")" = 0
+          gh run download "$PACKAGE_RUN" --name "prolink-$TARGET-live-$RELEASE_SHA" --dir cli
+          gh run download "$PACKAGE_RUN" --name "prolink-desktop-$TARGET-$RELEASE_SHA" --dir desktop-in
+      - name: Require Developer ID, Apple acceptance and a stapled Desktop ticket
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash packaging/apple-keychain.sh python3 -B packaging/apple_release.py sign "$TARGET" "$RELEASE_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: signed
+        with:
+          name: signed-${{ inputs.target }}-${{ github.run_attempt }}
+          path: signed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # Never run downloaded code on the runner with signing credentials.
+  qualify:
+    needs: sign
+    runs-on: ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      ARTIFACT_ID: ${{ needs.sign.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.10'
+      - name: Check immutable artifact ID and source
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          path: signed
+          merge-multiple: true
+      - name: Verify tickets and test the signed CLI and relocated Finder app
+        run: python3 -B packaging/apple_release.py qualify "$TARGET" "$RELEASE_SHA"

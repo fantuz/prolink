@@ -9,31 +9,32 @@ on:
 
 permissions: {}
 
+env:
+  RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+  PACKAGE_RUN: ${{ github.event.workflow_run.id }}
+  GH_REPO: ${{ github.repository }}
+
 concurrency:
   group: prolink-release-main
   cancel-in-progress: false
 
 jobs:
-  publish:
+  plan:
     if: >-
       github.repository == 'fantuz/prolink' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.path == '.github/workflows/package-cli.yml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 80
     permissions:
-      # write: start the Homebrew and installer workflows after publishing
-      actions: write
-      contents: write
-      # Sigstore-backed build provenance for every published file
-      # (verify with `gh attestation verify <file> -R fantuz/prolink`).
-      id-token: write
-      attestations: write
-    env:
-      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-      PACKAGE_RUN: ${{ github.event.workflow_run.id }}
-      GH_REPO: ${{ github.repository }}
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +46,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test "$GITHUB_SHA" = "$RELEASE_SHA"
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
           if [[ ! -f VERSION ]]; then exit 0; fi
@@ -75,17 +77,70 @@ jobs:
             done
             test "$row" = "completed:success"
           done
+
+  intel:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/apple-release.yml
+    with:
+      target: x86_64-apple-darwin
+
+  arm:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/apple-release.yml
+    with:
+      target: aarch64-apple-darwin
+
+  publish:
+    needs: [plan, intel, arm]
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Require both qualified Mac artifact IDs
+        env:
+          INTEL_ID: ${{ needs.intel.outputs.artifact }}
+          ARM_ID: ${{ needs.arm.outputs.artifact }}
+        run: |
+          [[ "$INTEL_ID" =~ ^[1-9][0-9]*$ && "$ARM_ID" =~ ^[1-9][0-9]*$ && "$INTEL_ID" != "$ARM_ID" ]]
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "v$(cat VERSION)" = "$RELEASE_TAG"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.intel.outputs.artifact }}
+          path: signed/x86_64-apple-darwin
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.arm.outputs.artifact }}
+          path: signed/aarch64-apple-darwin
+          merge-multiple: true
       - name: Download and verify the CLI and Desktop matrix
-        if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
           gh run download "$PACKAGE_RUN" --pattern "prolink-*-$RELEASE_SHA" --dir incoming
-          python3 packaging/verify_release.py --desktop "$RELEASE_SHA" "$RELEASE_TAG" incoming outgoing
+          python3 packaging/verify_release.py --desktop "$RELEASE_SHA" "$RELEASE_TAG" incoming outgoing signed
       - name: Attest build provenance for the verified downloads
-        if: steps.release.outputs.tag != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -95,10 +150,8 @@ jobs:
             outgoing/SHA256SUMS
             outgoing/release-manifest.json
       - name: Stage and verify downloads before publishing
-        if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
@@ -118,10 +171,8 @@ jobs:
       # other workflows, so start the follow-ups explicitly (workflow_dispatch
       # is the one event GITHUB_TOKEN may raise).
       - name: Start the Homebrew pin and installer checks
-        if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
           gh workflow run homebrew.yml -R "$GH_REPO" --ref main -f tag="$RELEASE_TAG"

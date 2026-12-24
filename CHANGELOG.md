@@ -9,6 +9,17 @@ by [`work_log/`](work_log/README.md).
 
 ## Unreleased
 
+## 0.8.4 (fantuz fork)
+
+### Mac downloads
+
+- Prolink Desktop and the command-line tool now use Developer ID signing and
+  Apple notarization on Intel and Apple Silicon. Desktop carries a stapled
+  ticket for offline checks. The release verifies the signed helper against
+  the standalone CLI before publishing the downloads and their checksums.
+
+### On the wire and local exports
+
 - XDJ-RX3 USB Link Export rejects late announcements after timeout and
   closes idle database connections when sharing stops. Pending file reads
   recheck access before replying. See the [Recordbox companion guide](docs/RX3-USB-LINK-EXPORT.md#companion-application).
