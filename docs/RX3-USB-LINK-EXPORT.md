@@ -16,9 +16,18 @@ does not send a framebuffer, mix live software decks or write to a database.
   `PIONEER/rekordbox/export.pdb`, its audio, analysis and artwork. Use only
   material you intend to share. Never select a home directory or a live music
   collection. The device name and IPv4 address are filters, not authentication.
-- Use the RX3 option in [Recordbox](https://github.com/fantuz/recordbox/pull/229)
-  for normal testing. The parent handles the USB MIDI activation and provides
-  a private snapshot. Close other DJ software using the same ports.
+- Keep the export unchanged while sharing. The helper rejects a catalog
+  outside the export and skips external settings, artwork and analysis.
+  Close other DJ software using the same ports.
+
+## Companion application
+
+[Recordbox](https://github.com/fantuz/recordbox) can prepare a private snapshot,
+supervise the helper and handle USB MIDI activation. In **PRO DJ LINK**, select
+**Share a test export**, then **XDJ-RX3 USB Link Export (experimental)**.
+Review the adapter and snapshot before starting. See the
+[Recordbox RX3 guide](https://github.com/fantuz/recordbox/blob/main/docs/PRO-DJ-LINK-LIBRARY.md#xdj-rx3-usb-link-export)
+for the companion workflow.
 
 ## Network helper
 
@@ -33,7 +42,9 @@ does not send MIDI and readiness does not establish hardware compatibility.
 The computer waits for an RX3 announcement before transmitting. It probes
 computer numbers and uses 17 or 18. It never takes a player number or
 becomes tempo master. A rejected join, missing RX3 for 45 seconds, or
-eight seconds without another RX3 announcement ends the session.
+eight seconds without another RX3 announcement ends the session. An
+announcement arriving at or after the deadline cannot resume sharing.
+Restart explicitly after checking the connection.
 
 The selected adapter carries UDP discovery and status on 50000 and 50002.
 TCP 12523 returns the browse port. UDP 50111 returns mount and NFS ports.

@@ -550,9 +550,8 @@ fn local_port(listener: &TcpListener) -> Result<u16> {
 
 /// Answer the fixed nineteen-byte port query with the port we are serving on.
 ///
-/// The reply does not depend on the query's contents, and the query is short
-/// enough to arrive in one segment; reading it at all is politeness towards a
-/// peer that expects its bytes to be consumed.
+/// The player role accepts any nonempty query. The computer role requires
+/// the complete request from the joined RX3, even across TCP segments.
 fn spawn_port_query(listener: TcpListener, port: u16, shared: Arc<Shared>) -> JoinHandle<()> {
     // Never marked idle, so never evicted: a lookup is answered or abandoned
     // within one I/O deadline anyway.
@@ -727,12 +726,32 @@ where
                         );
                     }
                     let activity = Arc::new(Activity::default());
-                    let task = clients.spawn(handle(stream, peer, Arc::clone(&activity)));
+                    let connection = handle(stream, peer, Arc::clone(&activity));
+                    let task = if let Some(shared) = access.as_ref().filter(|s| s.computer()) {
+                        clients.spawn(while_joined(Arc::clone(shared), peer, connection))
+                    } else {
+                        clients.spawn(connection)
+                    };
                     sessions.push(Tracked { peer, task, activity });
                 }
             }
         }
     })
+}
+
+// The listeners can outlive a borrowed Link Export run. Close even an idle
+// session or a partial port query without waiting for the next request.
+async fn while_joined(shared: Arc<Shared>, peer: SocketAddr, connection: impl Future<Output = ()>) {
+    let revoked = async {
+        while shared.device.allows(peer) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = revoked => {}
+        () = connection => {}
+    }
 }
 
 async fn bounded_io<T>(
@@ -818,7 +837,9 @@ async fn serve(
                 // only remedy is to drop the connection. The deck reconnects.
                 Err(error) => {
                     buffer.drain(..consumed);
-                    flush(&mut stream, &mut out).await?;
+                    if shared.device.allows(peer) {
+                        flush(&mut stream, &mut out).await?;
+                    }
                     return Err(error.into());
                 }
             }

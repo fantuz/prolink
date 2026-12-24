@@ -58,9 +58,6 @@ impl LinkExport {
                 "select the dedicated RX3 USB adapter with a 169.254.x.x/16 address",
             ));
         }
-        #[cfg(windows)]
-        prolink_win_net::require_local_export(export)
-            .map_err(Error::io("validating the Windows export folder"))?;
         let medium = Arc::new(Medium::from_volume(export, ServedSlot::USB)?);
         let catalog = wire::Catalog {
             tracks: u32::try_from(medium.track_count()).unwrap_or(u32::MAX),
@@ -192,6 +189,7 @@ impl Transport {
                     }
                 }
                 (len, from) = socket::recv_from(&self.status, &mut requests, "USB status") => {
+                    self.join.check_deadline(Instant::now())?;
                     if let Some((peer, number)) = self.join.joined()
                         && from.ip() == peer
                         && let Some(data) = requests.get(..len)
