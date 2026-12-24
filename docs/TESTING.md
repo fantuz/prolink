@@ -166,6 +166,25 @@ betting a session on.
 **Verify with unicast, never with broadcast.** Seeing keep-alives proves only
 that the cable is live. The check that matters is `tcp port 1051`.
 
+## Test the loopback commands
+
+Close rekordbox and other programs using UDP 50000, UDP 50002 or TCP 12523.
+The following checks run on this computer with generated media and a
+synthetic desktop peer. Leave `--interface` off both local commands.
+
+```sh
+cargo build --locked -p prolink-cli --bin prolink
+target/debug/prolink test-deck --demo --track 2
+python3 tools/virtual_cdj_check.py target/debug/prolink
+```
+
+Test Deck reads the beginning, middle and end of the selected track.
+Browsing starts no file server. During a load, other local processes
+could read the selected file, so use only a trusted test export and keep
+it unchanged. The Virtual CDJ check runs four sessions through one local
+query listener and covers compact and padded replies, idle announcements
+and shutdown when the desktop owner closes its pipe.
+
 ## Automated tests that need no deck
 
 | What | Where | Runs |

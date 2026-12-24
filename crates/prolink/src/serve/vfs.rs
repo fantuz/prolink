@@ -132,7 +132,7 @@ struct Entry {
 #[derive(Debug, Default)]
 pub struct Vfs {
     entries: BTreeMap<FileHandleKey, Entry>,
-    /// Link Export serves a fixed allow-list of canonical disk paths.
+    /// Link Export and Test Deck serve a fixed list of canonical disk paths.
     indexed: bool,
     /// Names a directory answers a `LOOKUP` for without listing them:
     /// `(directory, the name's bytes as they arrive)` → the path each stands
@@ -329,6 +329,48 @@ impl Vfs {
         Ok(mounted)
     }
 
+    /// Build the Test Deck tree for one catalogued recording. Its virtual
+    /// slot prefix matches the normal player role. No directory walk is needed.
+    pub fn for_track(medium: &crate::serve::Medium, id: u32) -> std::io::Result<Self> {
+        let directory = medium
+            .root()
+            .ok_or_else(|| std::io::Error::other("Expected a mounted classic export."))?;
+        let track = medium
+            .library()
+            .tracks
+            .get(&id)
+            .ok_or_else(|| std::io::Error::other("Unknown track ID."))?;
+        let name = &track.file_path;
+        let mounted = format!("/{}{name}", medium.slot().vfs_prefix());
+        let mut tree = Self::new();
+        tree.indexed = true;
+        tree.index_audio(directory, name, &mounted)
+            .ok_or_else(|| std::io::Error::other("Expected an audio file inside the export."))?;
+        Ok(tree)
+    }
+
+    // Check the catalog path and the resolved file before issuing a handle.
+    // Only the virtual path differs between computer and player mode.
+    fn index_audio(&mut self, root: &Path, name: &str, mounted: &str) -> Option<()> {
+        let (parent, leaf) = split(mounted)?;
+        if !name.starts_with('/')
+            || name.contains("//")
+            || name.contains("/./")
+            || !audio_file(Path::new(&leaf))
+        {
+            return None;
+        }
+        let path = super::medium::local_asset(root, name)?;
+        if !audio_file(&path) {
+            return None;
+        }
+        let size = path.metadata().ok()?.len();
+        self.ensure_parents(mounted);
+        self.insert(mounted, Node::Disk { path, size });
+        self.add_child(&parent, &leaf);
+        Some(())
+    }
+
     /// A computer advertises a single virtual filesystem rooted at `/`. Match
     /// the absolute paths sent by GET_TRACK_INFO on every host, including
     /// Windows. Never walk or export the host's root, siblings or database.
@@ -341,36 +383,9 @@ impl Vfs {
         tree.indexed = true;
         let mut skipped = 0usize;
         for name in tracks {
-            skipped += 1;
-            let Some((parent, leaf)) = split(name) else {
-                continue;
-            };
-            if !name.starts_with('/')
-                || name.contains("//")
-                || name.contains("/./")
-                || !audio_file(Path::new(&leaf))
-            {
-                continue;
+            if tree.index_audio(&root, name, name).is_none() {
+                skipped += 1;
             }
-            let Some(path) = super::medium::local_asset(&root, name) else {
-                continue;
-            };
-            if !audio_file(&path) {
-                continue;
-            }
-            let Ok(meta) = path.metadata() else {
-                continue;
-            };
-            tree.ensure_parents(name);
-            tree.insert(
-                name,
-                Node::Disk {
-                    path,
-                    size: meta.len(),
-                },
-            );
-            tree.add_child(&parent, &leaf);
-            skipped -= 1;
         }
         if skipped != 0 {
             tracing::warn!(
