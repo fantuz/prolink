@@ -75,6 +75,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked
 
+      # emudump has its own workspace and resolves the local capture crate.
+      - name: Check the standalone capture reader
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo check --locked --manifest-path emu-captures/tools/emudump/Cargo.toml
+
       # The real-helper share test is skipped here: it panics under CI unless
       # PROLINK_TEST_SERVE_INTERFACE is set, and it runs on its own below so
       # that nothing else in the suite sees the system changes it needs.
@@ -156,6 +161,7 @@ jobs:
         with:
           tool: cargo-audit@0.23.0
       - run: cargo audit --file Cargo.lock
+      - run: cargo audit --file emu-captures/tools/emudump/Cargo.lock
 
   licences:
     name: dependency licences
