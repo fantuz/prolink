@@ -137,7 +137,9 @@ version-free name, so scripts can fetch
   account from the release's Desktop column. Setup adds a Start menu shortcut
   and uninstall entry. It does not add a system service or modify firewall rules.
 - **macOS Intel or Apple Silicon:** extract the matching ZIP, then open
-  **Prolink Desktop.app**. The application is ad-hoc signed, not notarized.
+  **Prolink Desktop.app**. Starting with v0.8.4, both the release app and
+  the standalone CLI require Developer ID signing and Apple notarization.
+  See [Mac download verification](packaging/README.md#verify-a-mac-release).
 - **Linux x64 or Arm64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the
   extracted folder. An X11/XWayland graphical session is required.
 

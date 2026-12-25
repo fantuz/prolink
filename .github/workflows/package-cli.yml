@@ -17,6 +17,7 @@ on:
       - 'VERSION'
       - 'releases/**'
       - '.github/workflows/publish-cli.yml'
+      - '.github/workflows/apple-release.yml'
   pull_request:
     paths: *package_paths
 
@@ -59,7 +60,9 @@ jobs:
           key: package-${{ matrix.target }}
           workspaces: ". -> ${{ runner.temp }}/prolink-package-target"
       - name: Test release verification with synthetic archives
-        run: python -m unittest discover -s packaging -p test_verify_release.py
+        run: |
+          python -m unittest discover -s packaging -p test_verify_release.py
+          python -m unittest discover -s packaging -p test_apple_release.py
       - name: Build, smoke-test and archive from the checked-out source
         env:
           PROLINK_PACKAGE_TARGET_DIR: ${{ runner.temp }}/prolink-package-target
@@ -101,11 +104,14 @@ jobs:
         run: >
           xvfb-run -a python packaging/desktop/package_desktop.py
           --target ${{ matrix.target }} --cli-dir dist --out desktop-dist
-      - name: Build and smoke-test signed macOS app archive
+      - name: Build and smoke-test ad-hoc signed macOS app archive
         if: runner.os == 'macOS'
         run: >
           python packaging/desktop/package_desktop.py
           --target ${{ matrix.target }} --cli-dir dist --out desktop-dist
+      - name: Validate both Apple signing inputs without credentials
+        if: runner.os == 'macOS'
+        run: python -B packaging/apple_release.py preflight ${{ matrix.target }} "$GITHUB_SHA"
       - name: Build and exercise per-user Windows Setup
         if: runner.os == 'Windows'
         shell: pwsh

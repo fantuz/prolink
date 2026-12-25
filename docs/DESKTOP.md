@@ -229,8 +229,8 @@ What it adds or changes compared with Tk:
   playlists, open / test load).
 
 **Packages** are named `Prolink-Desktop-<version>-<target>`: a Windows
-`-setup.exe` (per-user NSIS, static CRT), a macOS `.dmg` (ad-hoc signed, not
-notarized; the project buys no signing), and a Linux `.deb` and `.tar.gz`. The
+`-setup.exe` (per-user NSIS, static CRT), an ad-hoc signed macOS preview
+`.dmg` and a Linux `.deb` and `.tar.gz`. The
 Apple Silicon DMG is built only on a manual run of the workflow. The Windows
 Setup installs as **Prolink Desktop Preview** in its own folder with its own
 uninstall entry and a Start Menu shortcut "Prolink Desktop (preview)", so it
@@ -263,8 +263,10 @@ Design and plan:
 The release tests check native package startup, the offline checker and, on
 Windows, setup, an upgrade rehearsal and uninstall. The macOS package test
 also launches a relocated app via Launch Services (the same launch mechanism
-Finder uses) and confirms its ad-hoc signature. That is not a Gatekeeper or
-notarization approval. These checks do not exercise physical
+Finder uses) and confirms its ad-hoc signature. From v0.8.4 the public
+Desktop ZIP goes through a separate [Developer ID and notarization gate](../packaging/README.md#verify-a-mac-release)
+and repeats the launch checks on a fresh Mac. The native preview DMG remains
+a CI artifact with an ad-hoc signature. These checks do not exercise physical
 decks. On a real rig, verify discovery, browse and load, disconnect/reconnect
 and eject using [the deck qualification checklist](DECK-QUALIFICATION.md).
 

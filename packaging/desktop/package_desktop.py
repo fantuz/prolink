@@ -166,7 +166,22 @@ def bundle_tree(bundle):
     return rows
 
 
-def verify_macos_bundle(app, arch, version, helpers):
+def verify_developer_id(path, team=None):
+    """Require the release team, secure timestamp and hardened runtime."""
+    run("/usr/bin/codesign", "--verify", "--strict", path)
+    signature = subprocess.run(
+        ["/usr/bin/codesign", "--display", "--verbose=4", str(path)],
+        capture_output=True, check=True, timeout=30,
+    ).stderr.decode("utf-8")
+    signer = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", signature, re.MULTILINE)
+    if (not signer or (team is not None and signer[1] != team)
+            or "\nAuthority=Developer ID Application:" not in signature
+            or "\nTimestamp=" not in signature or "(runtime)" not in signature):
+        raise ValueError(f"Expected timestamped Developer ID and hardened runtime for {path.name}")
+    return signer[1]
+
+
+def verify_macos_bundle(app, arch, version, helpers, *, team=None):
     plist = app / "Contents" / "Info.plist"
     run("/usr/bin/plutil", "-lint", plist)
     with plist.open("rb") as stream:
@@ -199,9 +214,13 @@ def verify_macos_bundle(app, arch, version, helpers):
         ["/usr/bin/codesign", "--display", "--verbose=4", str(app)],
         capture_output=True, check=True, timeout=30,
     ).stderr.decode("utf-8")
-    if (f"Identifier={MAC_BUNDLE_ID}\n" not in signature or "Signature=adhoc" not in signature
+    if (f"Identifier={MAC_BUNDLE_ID}\n" not in signature or (team is None and "Signature=adhoc" not in signature)
             or "Sealed Resources version=" not in signature):
-        raise ValueError(f"Unexpected Finder bundle signature metadata:\n{signature}")
+        raise ValueError("Unexpected Finder bundle signature metadata")
+    if team is not None:
+        verify_developer_id(app, team)
+        for name in helpers:
+            verify_developer_id(helper_dir / name, team)
     return launcher
 
 
@@ -220,28 +239,30 @@ def finder_smoke(app, result):
         raise RuntimeError(f"Finder did not complete desktop smoke: {stderr.read_text(errors='replace')[-4000:]}")
 
 
-def qualify_macos_archive(release, stage, arch, version, helpers):
+def qualify_macos_archive(release, stage, arch, version, helpers, *, team=None):
     # Drag-install semantics without modifying the real Applications folder.
     extracted = stage / "Relocated Applications Folder"
     run("/usr/bin/ditto", "-x", "-k", release, extracted)
     alias = stage / "Current Applications"
     alias.symlink_to(extracted, target_is_directory=True)
     app = alias / MAC_APP
-    launcher = verify_macos_bundle(app, arch, version, helpers)
+    launcher = verify_macos_bundle(app, arch, version, helpers, team=team)
+    if team is not None:
+        run("/usr/bin/xcrun", "stapler", "validate", app)
+        run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
     before = bundle_tree(app)
     smoke(launcher)
     finder_smoke(app, stage / "Finder Launch Evidence" / "completion.txt")
     if bundle_tree(app) != before:
         raise ValueError("The app bundle changed during direct or Finder launch")
-    verify_macos_bundle(app, arch, version, helpers)
-    # Download quarantine must not break the code seal. Do not try to bypass
-    # Gatekeeper: this is an ad-hoc build, not a notarized browser download.
+    verify_macos_bundle(app, arch, version, helpers, team=team)
+    # Download quarantine must not break the code seal.
     quarantined = stage / "Quarantined Copy" / MAC_APP
     quarantined.parent.mkdir()
     run("/usr/bin/ditto", app, quarantined)
     run("/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Prolink CI;", quarantined)
     run("/usr/bin/xattr", "-p", "com.apple.quarantine", quarantined)
-    verify_macos_bundle(quarantined, arch, version, helpers)
+    verify_macos_bundle(quarantined, arch, version, helpers, team=team)
     # Negative control on the test copy only: a changed bundled data file
     # must invalidate the resource seal; never re-sign the changed copy.
     version_resource = quarantined / "Contents" / "Resources" / "VERSION"

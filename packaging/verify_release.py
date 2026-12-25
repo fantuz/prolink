@@ -74,7 +74,7 @@ def verify_desktop(folder, sha, version, target, helpers):
     return archive, line, sha256, size
 
 
-def prepare(sha, tag, incoming, outgoing, *, desktop=False):
+def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "Invalid commit SHA")
     require(re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag), "Invalid tag")
     folders = {f"prolink-{target}-{mode}-{sha}" for _, target, mode in MATRIX}
@@ -82,6 +82,14 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False):
         folders.update(f"prolink-desktop-{target}-{sha}" for _, target, _ in MATRIX)
     require({entry.name for entry in incoming.iterdir()} == folders, "Unexpected artifact set")
     version = tag.removeprefix("v")
+    if tuple(map(int, version.split("."))) >= (0, 8, 4):
+        require(desktop and signed is not None, "Both signed Mac packages are required")
+    submissions = set()
+    if signed is not None:
+        from apple_release import TARGETS, verify_pair
+        require(desktop and signed.is_dir() and not signed.is_symlink()
+                and {p.name for p in signed.iterdir()} == set(TARGETS),
+                "Expected exactly two signed Mac artifact directories")
     notes_path = Path("releases", f"{tag}.md")
     notes = notes_path.read_text(encoding="utf-8")
     require(bool(notes.strip()), "Missing curated release notes")
@@ -133,6 +141,24 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False):
                 for name in binaries:
                     with package.open(f"bin/{name}") as stream:
                         helper_hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        receipt = None
+        if desktop:
+            folder = incoming / f"prolink-desktop-{target}-{sha}"
+            desktop_asset, desktop_line, desktop_hash, size = verify_desktop(
+                folder, sha, version, target, helper_hashes)
+            if signed is not None and target in TARGETS:
+                # Use only the pair that passed the credential-free native job.
+                # Keep the original package set intact for cross-checks and retries.
+                folder = signed / target
+                receipt = verify_pair(folder, sha, version, target, (archive, desktop_asset))
+                require(receipt["id"] not in submissions, "Duplicate Apple submission")
+                submissions.add(receipt["id"])
+                archive, desktop_asset = folder / filename, folder / desktop_asset.name
+                sha256, desktop_hash = receipt["cli_sha256"], receipt["desktop_sha256"]
+                size = desktop_asset.stat().st_size
+                line = f"{sha256}  {filename}\n"
+                desktop_line = f"{desktop_hash}  {desktop_asset.name}\n"
+                helper_hashes = {"prolink": receipt["helper_sha256"]}
         shutil.copyfile(archive, outgoing / filename)
         entries.append(line)
         alias = stable_cli_filename(target)
@@ -152,12 +178,9 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False):
         })
         cli_link = f"| {label} | [{mode} ZIP]({url}) |"
         if desktop:
-            folder = incoming / f"prolink-desktop-{target}-{sha}"
-            desktop_asset, line, desktop_hash, size = verify_desktop(
-                folder, sha, version, target, helper_hashes)
             desktop_url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{desktop_asset.name}"
             shutil.copyfile(desktop_asset, outgoing / desktop_asset.name)
-            entries.append(line)
+            entries.append(desktop_line)
             desktop_alias = stable_desktop_filename(target)
             shutil.copyfile(desktop_asset, outgoing / desktop_alias)
             entries.append(f"{desktop_hash}  {desktop_alias}\n")
@@ -166,9 +189,12 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False):
                 "platform": label, "target": target, "asset": desktop_asset.name,
                 "stable_asset": desktop_alias, "url": desktop_url,
                 "sha256": desktop_hash, "size_bytes": size, "helpers": helper_hashes,
+                **({"apple_notarization": receipt} if receipt else {}),
             })
             cli_link += f" [{kind}]({desktop_url}) |"
         links.append(cli_link)
+    if signed is not None:
+        require(len(submissions) == 2, "Expected two distinct Apple submissions")
     manifest = outgoing / "release-manifest.json"
     manifest.write_text(json.dumps({
         "schema_version": 1,
@@ -203,5 +229,7 @@ if __name__ == "__main__":
     else:
         args = sys.argv[1:]
         desktop = args[:1] == ["--desktop"]
-        sha, tag, incoming, outgoing = args[1:] if desktop else args
-        prepare(sha, tag, Path(incoming), Path(outgoing), desktop=desktop)
+        sha, tag, incoming, outgoing, *signed = args[1:] if desktop else args
+        require(len(signed) <= 1, "Expected at most one signed package root")
+        prepare(sha, tag, Path(incoming), Path(outgoing), desktop=desktop,
+                signed=Path(signed[0]) if signed else None)

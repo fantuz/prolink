@@ -11,8 +11,8 @@ Each artifact contains one platform ZIP and `SHA256SUMS`. The ZIP includes
 the native executable(s), GPL-3.0-only license, the precise source revision,
 target and build arguments in `BUILD.json`, and a `source/` copy with
 `VERSION`, curated notes and locked, vendored dependencies. Hardware captures
-are omitted, and the executables are not signed. A package job alone creates
-no tag or release.
+are omitted. The Mac package job uses ad-hoc signatures for local tests.
+A package job alone creates no tag or release.
 
 The release publisher checks all six packages and exact-commit CI before
 creating a stable tag and release. The public `release-manifest.json` uses
@@ -81,8 +81,62 @@ with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).
   and every URL against the release. `.github/workflows/homebrew.yml` runs it
   when the release publisher starts it (or by hand, with the tag), installs and tests the formula with `brew` on
   macOS Intel, Apple Silicon and Linux, and opens a pull request with the pin.
-- Executables are not code-signed or notarized (macOS Desktop is ad-hoc
-  signed). Verify checksums or provenance attestations instead.
+
+## Verify a Mac release
+
+Starting with v0.8.4 the Intel and Apple Silicon release ZIPs contain a
+Developer ID signed CLI and a notarized **Prolink Desktop.app**. Each CPU
+has one Apple submission covering the app and the standalone CLI. The app
+includes its stapled ticket. The standalone executable relies on macOS
+looking up its notarization online. Older releases and ordinary CI builds
+retain their original signing status.
+
+Download the matching ZIPs and `SHA256SUMS` from the same release. Compare
+their hashes with the listed values. After extraction, run these checks
+from the folder containing the app and the CLI's `bin/` directory.
+
+```sh
+codesign --verify --deep --strict "Prolink Desktop.app"
+xcrun stapler validate "Prolink Desktop.app"
+spctl --assess --type execute "Prolink Desktop.app"
+codesign --verify --strict bin/prolink
+cmp bin/prolink "Prolink Desktop.app/Contents/Resources/helpers/prolink"
+```
+
+The manifest records each Mac pair under
+`desktop_packages[].apple_notarization`. Both the CLI and Desktop digests
+must match the signed downloads. The submission ID for Intel differs from
+the one for Apple Silicon. Stable file names carry exactly the same bytes
+as the corresponding versioned files.
+
+### Release process
+
+The [publisher](../.github/workflows/publish-cli.yml) accepts a successful
+push build of the current `fantuz/prolink` main commit and an unused
+version. Review the exact SHA, six native packages, source checks and
+curated notes before approving [Apple signing](../.github/workflows/apple-release.yml)
+for the two architectures. Restrict the `apple-signing` environment to the
+`main` branch, require a reviewer and keep the following secrets there.
+
+| Secret | Contents |
+| --- | --- |
+| `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD` | Base64 password-protected Developer ID Application identity and its password |
+| `APPLE_SIGN_ID`, `APPLE_TEAM_ID` | Signing certificate SHA-1 fingerprint and Apple team ID |
+| `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, `APPLE_API_KEY_P8` | App Store Connect issuer, key ID and Base64 private key |
+
+Only the signing step on each protected runner receives these values.
+It uses a temporary keychain, signs the CLI once and installs those same
+bytes in the app. It signs the nested Python and Tk code before the app,
+requires Apple acceptance and verifies the ticket after extraction. A
+fresh runner without signing credentials tests that artifact's CLI,
+Gatekeeper assessment, relocated Finder launch and tamper rejection.
+Publication checks the original builds and both qualified artifact IDs
+before producing the final manifest, aliases, checksums and attestations.
+
+If a runner never starts, retry only that job. If a submission times out,
+check its status with Apple before submitting again. A missing ticket,
+failed launch, changed input digest or missing CPU blocks both uploads.
+Keep the current release in place until the complete new set passes.
 
 ## Native Prolink Desktop packages (preview, CI artifacts only)
 
