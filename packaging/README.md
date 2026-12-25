@@ -124,6 +124,12 @@ for the two architectures. Restrict the `apple-signing` environment to the
 | `APPLE_SIGN_ID`, `APPLE_TEAM_ID` | Signing certificate SHA-1 fingerprint and Apple team ID |
 | `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, `APPLE_API_KEY_P8` | App Store Connect issuer, key ID and Base64 private key |
 
+Both publisher jobs forward the seven secret names explicitly. The
+[reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
+requires each name. Keep the values in the protected environment. A missing
+grant fails workflow validation, and the keychain script also rejects empty
+values before importing an identity.
+
 Only the signing step on each protected runner receives these values.
 It uses a temporary keychain, signs the CLI once and installs those same
 bytes in the app. It signs the nested Python and Tk code before the app,
