@@ -7,6 +7,14 @@ on:
       target:
         required: true
         type: string
+    secrets:
+      APPLE_CERTIFICATE_P12: {required: true}
+      APPLE_CERTIFICATE_PASSWORD: {required: true}
+      APPLE_SIGN_ID: {required: true}
+      APPLE_TEAM_ID: {required: true}
+      APPLE_API_ISSUER: {required: true}
+      APPLE_API_KEY_ID: {required: true}
+      APPLE_API_KEY_P8: {required: true}
     outputs:
       artifact:
         description: Immutable ID of the signed archives that passed native qualification

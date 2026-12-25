@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
@@ -23,6 +24,27 @@ def member(bundle, name, contents, mode=stat.S_IFREG | 0o755):
     info.create_system = 3
     info.external_attr = mode << 16
     bundle.writestr(info, contents)
+
+
+class SigningWorkflowTests(unittest.TestCase):
+    def test_both_callers_forward_only_the_required_environment_secrets(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        caller = (workflows / "publish-cli.yml").read_text(encoding="utf-8")
+        worker = (workflows / "apple-release.yml").read_text(encoding="utf-8")
+        intel = caller.split("\n  intel:\n", 1)[1].split("\n  arm:\n", 1)[0]
+        arm = caller.split("\n  arm:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        required = set(re.findall(r"^      (APPLE_\w+): \{required: true\}$", worker, re.M))
+        consumed = set(re.findall(r"secrets\.(APPLE_\w+)", worker))
+        self.assertEqual(len(consumed), 7)
+        self.assertEqual(required, consumed)
+        self.assertIn("    environment: apple-signing\n", worker)
+        # Environment approval alone does not forward a reusable workflow's secrets.
+        for name, job in (("intel", intel), ("arm", arm)):
+            with self.subTest(job=name):
+                self.assertIn("    uses: ./.github/workflows/apple-release.yml\n", job)
+                self.assertIn("    secrets:\n", job)
+                forwarded = re.findall(r"^      (\w+): \$\{\{ secrets\.(\w+) \}\}$", job, re.M)
+                self.assertCountEqual(forwarded, [(key, key) for key in required])
 
 
 class MacReleaseFixture(unittest.TestCase):
