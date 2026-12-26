@@ -76,7 +76,8 @@ class MacReleaseFixture(unittest.TestCase):
         with zipfile.ZipFile(app, "w") as bundle:
             member(bundle, "Contents/MacOS/ProlinkDesktop", b"Launcher")
             member(bundle, apple.HELPER, helper_override or helper.read_bytes())
-            member(bundle, "Contents/Frameworks/helpers", b"../Resources/helpers", stat.S_IFLNK | 0o755)
+            if self.tag == "v0.8.4":
+                member(bundle, "Contents/Frameworks/helpers", b"../Resources/helpers", stat.S_IFLNK | 0o755)
             member(bundle, apple.PROVENANCE, json.dumps(
                 apple.provenance(self.sha, self.version, target, digest(helper))))
         evidence = {
@@ -359,16 +360,28 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(apple.submit(Path("stage"), Path("work")), identifier)
             self.assertIn("--wait", run.call_args.args[0])
 
-    def test_nested_native_code_precedes_its_framework(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(apple, "sign") as sign:
+    def test_native_mac_app_rejects_an_embedded_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            framework = root / "Contents/Frameworks/Python.framework"
-            lib = framework / "Versions/3.14/Python"
-            lib.parent.mkdir(parents=True)
-            lib.write_bytes(b"\xcf\xfa\xed\xfe")
-            (lib.parent / "data").write_bytes(b"data")
-            apple.sign_runtime(root)
-            self.assertEqual([call.args[0] for call in sign.call_args_list], [lib, framework])
+            desktop.check_macos_runtime(root)
+            (root / "Contents/Frameworks/Python.framework").mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "bundled runtime"):
+                desktop.check_macos_runtime(root)
+
+    def test_mac_binaries_accept_system_libraries_and_reject_external_paths(self):
+        system = b"Launcher:\n\t/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI (x)\n"
+        system += b"\t@rpath/libswiftCore.dylib (x)\n\t/usr/lib/libSystem.B.dylib (x)\n"
+        paths = b"  path /usr/lib/swift (offset 12)\n"
+        with patch.object(desktop, "run", side_effect=[system, paths]):
+            desktop.check_macos_dependencies("launcher")
+        for library in [b"/opt/homebrew/lib/brew.dylib", b"/usr/local/lib/tk.dylib",
+                        b"@rpath/libpython.dylib", b"/usr/lib/../local/lib/libfoo.dylib"]:
+            with self.subTest(library=library), patch.object(desktop, "run", return_value=system + library):
+                with self.assertRaisesRegex(ValueError, "Unexpected Mac library"):
+                    desktop.check_macos_dependencies("helper")
+        with patch.object(desktop, "run", side_effect=[system, paths + b"  path /usr/local/lib (offset 12)\n"]):
+            with self.assertRaisesRegex(ValueError, "search path"):
+                desktop.check_macos_dependencies("launcher")
 
     def test_signature_requires_team_runtime_and_secure_timestamp(self):
         signer = "ABCDEFGHIJ"

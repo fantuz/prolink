@@ -63,6 +63,13 @@ jobs:
         run: |
           python -m unittest discover -s packaging -p test_verify_release.py
           python -m unittest discover -s packaging -p test_apple_release.py
+      - name: Check SwiftUI and run offline Mac desktop tests
+        if: runner.os == 'macOS'
+        run: |
+          xcrun swiftc -swift-version 5 -parse-as-library -typecheck desktop/macos/*.swift
+          xcrun swiftc -swift-version 5 -parse-as-library desktop/macos/{Reports,Runner,Helper}.swift \
+            desktop/macos/tests/Checks.swift -o "$RUNNER_TEMP/desktop-checks"
+          "$RUNNER_TEMP/desktop-checks"
       - name: Build, smoke-test and archive from the checked-out source
         env:
           PROLINK_PACKAGE_TARGET_DIR: ${{ runner.temp }}/prolink-package-target
@@ -92,12 +99,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth tk
+      - name: Check desktop packaging rules
+        run: python -m unittest discover -s packaging/desktop -p test_package_desktop.py
       - name: Install the frozen desktop build tool
+        if: runner.os != 'macOS'
         run: python -m pip install --disable-pip-version-check PyInstaller==6.22.3
-      - name: Check Tk and desktop packaging rules
+      - name: Check Tk and desktop roles
+        if: runner.os != 'macOS'
         run: |
           python -c "import tkinter; print(tkinter.TclVersion, tkinter.TkVersion)"
-          python -m unittest discover -s packaging/desktop -p test_package_desktop.py
           python -m unittest discover -s desktop
       - name: Build and smoke-test desktop Linux archive
         if: runner.os == 'Linux'
