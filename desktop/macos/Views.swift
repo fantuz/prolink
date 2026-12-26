@@ -3,35 +3,19 @@ import SwiftUI
 
 struct Workspace: View {
     @ObservedObject var model: Session
-    @State private var validated = false
-    @State private var startupError: String?
 
     var body: some View {
         ZStack {
-            if let startupError {
+            if let startupError = model.startupError {
                 ContentUnavailableView("Unable to start Prolink", systemImage: "exclamationmark.triangle",
                                        description: Text(startupError))
-            } else if validated {
+            } else if model.validated {
                 console
             } else {
                 ProgressView("Checking the bundled Prolink helper…")
             }
         }
         .frame(minWidth: 780, minHeight: 520)
-        .task {
-            guard !validated, startupError == nil else { return }
-            do {
-                try await Task.detached {
-                    try Helper(Control()).validate()
-                }.value
-                model.navigate(Launcher.options.initial)
-                validated = true
-                if Launcher.options.smoke { try await smokeTest(model) }
-            } catch {
-                if Launcher.options.smoke { Launcher.fail(error) }
-                startupError = error.localizedDescription
-            }
-        }
     }
 
     private var console: some View {

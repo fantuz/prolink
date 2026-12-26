@@ -283,10 +283,14 @@ def finder_smoke(app, result):
     stderr = result.parent / "finder.stderr"
     stdout.touch(mode=0o600)
     stderr.touch(mode=0o600)
-    subprocess.run([
-        "/usr/bin/open", "-n", "-W", "--stdout", str(stdout), "--stderr", str(stderr),
-        "-a", str(app), "--args", "--smoke-test", "--smoke-result", str(result),
-    ], check=True, timeout=45)
+    try:
+        subprocess.run([
+            "/usr/bin/open", "-n", "-W", "--stdout", str(stdout), "--stderr", str(stderr),
+            "-a", str(app), "--args", "--smoke-test", "--smoke-result", str(result),
+        ], check=True, timeout=45)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        detail = stderr.read_text(errors="replace")[-4000:]
+        raise RuntimeError(f"Finder launch failed ({type(error).__name__}): {detail}") from error
     if result.is_symlink() or not result.is_file() or result.read_bytes() != MAC_SMOKE_RESULT:
         raise RuntimeError(f"Finder did not complete desktop smoke: {stderr.read_text(errors='replace')[-4000:]}")
 
@@ -303,8 +307,13 @@ def qualify_macos_archive(release, stage, arch, version, helpers, *, team=None):
         run("/usr/bin/xcrun", "stapler", "validate", app)
         run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
     before = bundle_tree(app)
-    smoke(launcher)
+    # Test Launch Services before a direct launch can register another instance
+    # with the same bundle ID. Require separate proof for both invocations.
     finder_smoke(app, stage / "Finder Launch Evidence" / "completion.txt")
+    direct = stage / "direct-completion.txt"
+    run(launcher, "--smoke-test", "--smoke-result", direct, cwd=launcher.parent, timeout=35)
+    if direct.is_symlink() or not direct.is_file() or direct.read_bytes() != MAC_SMOKE_RESULT:
+        raise RuntimeError("Direct launch did not complete the desktop smoke test")
     if bundle_tree(app) != before:
         raise ValueError("The app bundle changed during direct or Finder launch")
     verify_macos_bundle(app, arch, version, helpers, team=team)

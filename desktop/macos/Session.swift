@@ -22,6 +22,8 @@ enum Pane: String, CaseIterable, Identifiable {
 @MainActor
 final class Session: ObservableObject {
     @Published var pane: Pane = .welcome
+    @Published var validated = false
+    @Published var startupError: String?
     @Published private(set) var busy = false
     @Published private(set) var stopping = false
     @Published private(set) var status = "Ready. No LINK service is running."

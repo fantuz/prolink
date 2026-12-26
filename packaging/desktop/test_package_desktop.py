@@ -3,6 +3,7 @@ import json
 import plistlib
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -150,6 +151,19 @@ class PackageDesktopTest(unittest.TestCase):
         self.assertEqual(arguments[:3], ["/usr/bin/open", "-n", "-W"])
         self.assertIn(str(app), arguments)
         self.assertEqual(arguments[-4:], ["--args", "--smoke-test", "--smoke-result", str(result)])
+
+    def test_finder_timeout_includes_last_step_and_never_accepts_a_hung_process(self):
+        app = self.base / "Prolink Desktop.app"
+        result = self.base / "Evidence" / "completion.txt"
+
+        def timeout(command, **kwargs):
+            (result.parent / "finder.stderr").write_text("Prolink smoke: helper validated")
+            result.write_bytes(MAC_SMOKE_RESULT)
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with patch("package_desktop.subprocess.run", side_effect=timeout):
+            with self.assertRaisesRegex(RuntimeError, "TimeoutExpired.*helper validated"):
+                finder_smoke(app, result)
 
     def test_launchservices_accepts_only_exact_app_evidence(self):
         app = self.base / "Prolink Desktop.app"

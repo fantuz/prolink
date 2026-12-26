@@ -58,6 +58,7 @@ enum Launcher {
                 try Helper(Control()).validate()
                 return
             }
+            if options.smoke { smokeProgress("starting app") }
             DesktopApp.main()
         } catch { fail(error) }
     }
@@ -66,6 +67,34 @@ enum Launcher {
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate {
     let session = Session()
+
+    // A view task can disappear during state restoration. Keep validation and
+    // the launch check alive for the application lifetime on both launch paths.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let options = Launcher.options!
+        if options.smoke {
+            smokeProgress("application launched")
+            NSApplication.shared.activate()
+        }
+        Task {
+            do {
+                try await Task.detached {
+                    try Helper(Control()).validate()
+                }.value
+                session.navigate(options.initial)
+                session.validated = true
+                if options.smoke {
+                    smokeProgress("helper validated")
+                    try await smokeTest(session)
+                    smokeProgress("complete")
+                    NSApp.terminate(nil)
+                }
+            } catch {
+                if options.smoke { Launcher.fail(error) }
+                session.startupError = error.localizedDescription
+            }
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -85,7 +114,13 @@ private struct DesktopApp: App {
         }
         .defaultSize(width: 955, height: 680)
         .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.presented)
+        .restorationBehavior(Launcher.options.smoke ? .disabled : .automatic)
     }
+}
+
+private func smokeProgress(_ step: String) {
+    FileHandle.standardError.write(Data("Prolink smoke: \(step)\n".utf8))
 }
 
 // Used only when explicitly launched by packaging. Exercise the production
@@ -106,22 +141,26 @@ func smokeTest(_ model: Session) async throws {
         try await Task.sleep(for: .milliseconds(40))
     }
     try check(NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }, "No visible desktop window.")
+    smokeProgress("visible window")
     for pane in Pane.allCases {
         model.navigate(pane)
         try await Task.sleep(for: .milliseconds(80))
         try check(model.pane == pane && !model.busy && !model.countCategories &&
                   model.confirmation == nil && model.selected == nil && !model.loaded, "Unexpected startup activity.")
     }
+    smokeProgress("idle roles")
     model.navigate(.test)
     model.useLibrary(nil)
     try await waitForResult()
     try check(model.demo && model.tracks.count == 3, "Demo did not load. \(model.status)")
+    smokeProgress("demo tracks")
     model.row = 0
     guard let selection = model.selectedEntry?.selection else { throw DesktopError("Missing demo track.") }
     model.browse(selection)
     try await waitForResult()
     try check(model.details.contains("NFS reads"), "No demo audio reads. \(model.status)")
 
+    smokeProgress("demo audio")
     let files = FileManager.default
     let root = files.temporaryDirectory.appendingPathComponent("Prolink smoke \(UUID())", isDirectory: true)
     try files.createDirectory(at: root, withIntermediateDirectories: false)
@@ -138,12 +177,13 @@ func smokeTest(_ model: Session) async throws {
         data[8] = 1
         try data.write(to: catalog.appendingPathComponent("export.pdb"), options: .withoutOverwriting)
     }.value
+    smokeProgress("offline export check")
     model.useLibrary(root)
     try await waitForResult()
     try check(!model.demo && model.tracks.isEmpty && model.row == nil && !model.failed,
               "Unexpected synthetic library result. \(model.status)")
+    smokeProgress("empty synthetic export")
     if let file = Launcher.options.result {
         try Data("PROLINK DESKTOP SMOKE OK\n".utf8).write(to: file, options: .withoutOverwriting)
     }
-    NSApp.terminate(nil)
 }
