@@ -10,6 +10,12 @@
   <a href="https://github.com/fantuz/prolink/stargazers"><img src="https://img.shields.io/github/stars/fantuz/prolink?style=flat" alt="Stars on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/forks"><img src="https://img.shields.io/github/forks/fantuz/prolink?style=flat" alt="Forks of this repository" height="20"></a>
   <br>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/offline-cli.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/offline-cli.yml/badge.svg?branch=main" alt="Offline CLI checks on main" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/windows-link-experiment.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/windows-link-experiment.yml/badge.svg?branch=main" alt="Windows LINK interface checks on main" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/fuzz.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/fuzz.yml/badge.svg?branch=main" alt="Parser fuzzing: every parser change and weekly" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/installers.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/installers.yml/badge.svg?branch=main" alt="Install scripts tested against the published release" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/actions/workflows/homebrew.yml?query=branch%3Amain"><img src="https://github.com/fantuz/prolink/actions/workflows/homebrew.yml/badge.svg?branch=main" alt="Homebrew formula tests" height="20"></a>
+  <br>
   <a href="#download-and-run"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20Arm64-0078d4" alt="Windows x64 and Arm64 packages" height="20"></a>
   <a href="#download-and-run"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-333333" alt="macOS packages for Apple Silicon and Intel" height="20"></a>
   <a href="#download-and-run"><img src="https://img.shields.io/badge/Linux-x86--64%20%7C%20Arm64-6e5719" alt="Linux x86-64 and Arm64 packages" height="20"></a>
@@ -31,6 +37,22 @@
   <a href="https://github.com/fantuz/prolink/commits/main"><img src="https://img.shields.io/github/last-commit/fantuz/prolink/main" alt="Last commit on the fork’s main branch" height="20"></a>
   <a href="https://github.com/fantuz/prolink/issues"><img src="https://img.shields.io/github/issues/fantuz/prolink" alt="Open issues on the fork" height="20"></a>
   <a href="https://github.com/fantuz/prolink/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/prolink" alt="Open pull requests on the fork" height="20"></a>
+  <br>
+  <a href="docs/DECK-QUALIFICATION.md"><img src="https://img.shields.io/badge/upstream_deck_tests-CDJ--2000NXS_firmware_1.44-507269" alt="The upstream project reports tests on two CDJ-2000NXS on firmware 1.44" height="20"></a>
+  <a href="#testing"><img src="https://img.shields.io/badge/tests-replay_of_real_captures-507269" alt="Tests replay network captures of real decks" height="20"></a>
+  <a href="docs/PROTOCOL.md"><img src="https://img.shields.io/badge/protocol-documented-507269" alt="PRO DJ LINK protocol notes" height="20"></a>
+  <a href="docs/EXPORT-INTEGRITY.md"><img src="https://img.shields.io/badge/USB_export-offline_check-507269" alt="Offline check of a rekordbox USB export" height="20"></a>
+  <a href="docs/DESKTOP.md"><img src="https://img.shields.io/badge/Prolink_Desktop-graphical_app-365aa2" alt="Prolink Desktop graphical app" height="20"></a>
+  <br>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust_edition-2024-555555?logo=rust&amp;logoColor=white" alt="Rust edition 2024" height="20"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe_Rust-forbidden_in_core_crates-2E7D32?logo=rust&amp;logoColor=white" alt="Unsafe Rust is forbidden in the core crates" height="20"></a>
+  <a href="crates/prolink-cxx"><img src="https://img.shields.io/badge/C%2B%2B-binding-00599c?logo=cplusplus&amp;logoColor=white" alt="C++ binding" height="20"></a>
+  <a href=".github/dependabot.yml"><img src="https://img.shields.io/badge/Dependabot-weekly-025E8C?logo=dependabot&amp;logoColor=white" alt="Weekly Dependabot updates" height="20"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/changelog-on--the--wire_changes-507269" alt="Changelog, with the changes on the wire listed separately" height="20"></a>
+  <br>
+  <a href="https://fantuz.github.io/prolink/"><img src="https://img.shields.io/website?url=https%3A%2F%2Ffantuz.github.io%2Fprolink%2F&amp;label=website&amp;logo=github&amp;logoColor=white" alt="Project website" height="20"></a>
+  <a href="https://github.com/fantuz/prolink/graphs/commit-activity"><img src="https://img.shields.io/github/commit-activity/m/fantuz/prolink" alt="Commit activity on the fork" height="20"></a>
+  <a href="https://github.com/usr-ein/prolink"><img src="https://img.shields.io/badge/fork_of-usr--ein%2Fprolink-6e7781" alt="Fork of usr-ein/prolink" height="20"></a>
 </p>
 <!-- project-badges:end -->
 
