@@ -161,16 +161,19 @@ version-free name, so scripts can fetch
 - **Windows x64 or Arm64:** run the matching Prolink Desktop Setup for your
   account from the release's Desktop column. Setup adds a Start menu shortcut
   and uninstall entry. It does not add a system service or modify firewall rules.
-- **macOS Intel or Apple Silicon:** open the matching DMG and drag
-  **Prolink Desktop.app** to **Applications**, then eject the image. You can
-  also extract the ZIP. Starting with v0.8.4, both the release app and
+- **macOS 15+ on Intel or Apple Silicon** uses SwiftUI from v0.8.5. Open the
+  matching DMG and drag **Prolink Desktop.app** to **Applications**, then
+  eject the image. The ZIP contains the same app. Desktop runs without
+  Homebrew, Python or Tcl/Tk. The Homebrew formula is optional for CLI users.
+  Starting with v0.8.4, both the release app and
   the standalone CLI require Developer ID signing and Apple notarization.
   See [Mac download verification](packaging/README.md#verify-a-mac-release).
 - **Linux x64 or Arm64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the
   extracted folder. An X11/XWayland graphical session is required.
 
 Opening the app is offline. Select an active wired adapter, then click
-**Scan once** or **Monitor decks** to listen without announcing.
+**Scan once** or **Monitor decks** to listen without announcing. On Mac,
+use **Scan for 12 seconds** or **Listen continuously**.
 **Check USB export** runs locally
 and can save a JSON report. **Share export** requires explicit confirmation and
 serves only the selected classic export, not your entire desktop library.
@@ -448,7 +451,7 @@ Outside the crates:
 | Path | What |
 |---|---|
 | [`fuzz/`](fuzz) | cargo-fuzz targets for every network and file parser ([`docs/FUZZING.md`](docs/FUZZING.md)). Its own workspace, built with nightly. |
-| [`desktop/`](desktop) | Prolink Desktop, the released Python/Tk GUI that drives the CLI ([`docs/DESKTOP.md`](docs/DESKTOP.md)). |
+| [`desktop/`](desktop) | Prolink Desktop, the SwiftUI Mac and Python/Tk Windows and Linux front ends for the CLI ([`docs/DESKTOP.md`](docs/DESKTOP.md)). |
 | [`packaging/`](packaging) | Reproducible CLI and Desktop packaging, release verification and the Homebrew formula generator. |
 | [`install.sh`](install.sh), [`install.ps1`](install.ps1), [`Formula/`](Formula) | Verified installers and the Homebrew tap. |
 | [`captures/`](captures), [`emu-captures/`](emu-captures) | Committed pcap corpus of real CDJ traffic that the tests replay. |

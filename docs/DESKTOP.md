@@ -1,11 +1,32 @@
 # Prolink Desktop
 
-This guide describes the released Python/Tk application. A native preview is described in [Native Prolink Desktop (preview)](#native-prolink-desktop-preview).
+Starting with v0.8.5, the Intel and Apple Silicon builds for macOS 15 or
+later use SwiftUI. Windows and Linux keep the Python/Tk interface. The
+[Rust desktop preview](#native-prolink-desktop-preview) remains a separate CI artifact.
 
 Download the Desktop build for your OS and architecture from
 [Prolink Releases](https://github.com/fantuz/prolink/releases/latest). Verify its
 SHA-256 using the published `SHA256SUMS`. The application uses the same Rust CLI
 build as the portable ZIP for its platform; it does not download a helper.
+
+## Getting started on Mac
+
+Open the DMG for your processor, drag **Prolink Desktop** to **Applications**
+and eject the image. You can also extract the ZIP. Keep the app intact.
+It includes the Rust helper and needs no Homebrew, Python or Tcl/Tk setup.
+
+Choose **Share / Monitor**, **Test Deck** or **Virtual CDJ** on the overview.
+Use the sidebar to change roles. The status bar shows the active operation
+and keeps **Stop** available while it runs. Quit requests the same shutdown.
+Opening a role does not start LINK. Launch options still work, for example
+`open -a "Prolink Desktop" --args --role test-deck` with the app closed.
+
+| Task | macOS | Windows and Linux |
+| --- | --- | --- |
+| Passive discovery | Scan for 12 seconds or Listen continuously | Scan once or Monitor decks |
+| Review the wired source | Share export → Review sharing… | Share export → Start sharing |
+| Browse test data | Load demo | Try demo |
+| Open a folder or read a track | Open selection or Test track load | Open / test load |
 
 ## Check an export offline
 
@@ -146,7 +167,7 @@ depends on the service answering on your computer.
    loopback. **Stop**, window close and timeout end the simulated player.
    They do not control the LINK switch in rekordbox.
 
-The default is 45 seconds. The native app and full CLI accept 5–120
+The default is 45 seconds. SwiftUI, the Rust preview and the full CLI accept 5–120
 seconds. In the terminal, use Ctrl+C to stop early. The second command
 below opts into the database check and fails if it receives no root menu.
 
@@ -183,12 +204,10 @@ local deck mode. The Windows `prolink-offline.exe` provides file checks only.
 
 ## Native Prolink Desktop (preview)
 
-A native rewrite of this application, `crates/prolink-desktop` (Rust, eframe/egui
-with the glow renderer), is being prepared **beside** the Tk app. The released
-Desktop on the Releases page is still the Tk app described in the rest of this
-guide. The native preview is published only as **CI artifacts** of the
-`Desktop native` workflow (`.github/workflows/desktop-native.yml`), never as a
-release asset, and replacing the Tk app is a separate, later change.
+The Rust preview in `crates/prolink-desktop` (eframe/egui with the glow
+renderer) is available only as a **CI artifact** of the `Desktop native`
+workflow (`.github/workflows/desktop-native.yml`). It is separate from the
+SwiftUI Mac app and the Windows and Linux releases.
 
 Choose **Share / Monitor** (tabs **Find decks**, **Check USB export** and
 **Share export**), **Test Deck** or **Virtual CDJ** at launch. To skip the
@@ -266,14 +285,28 @@ also launches a relocated app via Launch Services (the same launch mechanism
 Finder uses) and confirms its ad-hoc signature. From v0.8.4 the public
 Desktop ZIP goes through a separate [Developer ID and notarization gate](../packaging/README.md#verify-a-mac-release)
 and repeats the launch checks on a fresh Mac. Releases after v0.8.4 also
-offer the same Tk app in a separately notarized DMG. Open the disk image,
+offer the same SwiftUI app in a separately notarized DMG. Open the disk image,
 drag the app to **Applications** and eject the volume before launching it.
 The native Rust preview DMG remains a CI artifact with an ad-hoc signature.
 These checks do not exercise physical
 decks. On a real rig, verify discovery, browse and load, disconnect/reconnect
 and eject using [the deck qualification checklist](DECK-QUALIFICATION.md).
 
-For development, with Python 3 and Tk installed, build the helper with
+For SwiftUI development on a Mac with Xcode command-line tools, run
+these checks from the repository root. The executable tests use synthetic
+reports and a local subprocess. They do not send network traffic.
+
+```sh
+xcrun swiftc -swift-version 5 -parse-as-library -typecheck desktop/macos/*.swift
+xcrun swiftc -swift-version 5 -parse-as-library desktop/macos/{Reports,Runner,Helper}.swift \
+  desktop/macos/tests/Checks.swift -o "$TMPDIR/prolink-desktop-checks"
+"$TMPDIR/prolink-desktop-checks"
+```
+
+For an end-to-end test, follow the [native Mac build steps](../packaging/README.md#build-the-swiftui-desktop).
+The installed app accepts only its own version-matched helper.
+
+For Windows and Linux development with Python 3 and Tk, build the helper with
 `cargo build --locked --release -p prolink-cli --bins`, then run
 `python desktop/prolink_desktop.py`. Source checkouts can point at a different
 build directory with `--helper-dir`. Only version-matched helpers are accepted.

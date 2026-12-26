@@ -2078,7 +2078,7 @@ mod tests {
     fn a_cdj_3000x_can_be_on_air_and_tempo_master_after_the_track_ends() {
         let raw: Vec<_> = include_str!("monitor/cdj-3000x-status.hex")
             .lines()
-            .flat_map(|line| line.as_bytes().chunks_exact(2))
+            .flat_map(|line| line.as_bytes().as_chunks::<2>().0)
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(raw.len(), 0x480);
@@ -2236,10 +2236,12 @@ mod tests {
         // The 700 reports the nominal interval even with pitch applied.
         let mut beat = literature_packet(0x28, "XDJ-700", 2, 0x60);
         for (field, ms) in beat[0x24..0x3c]
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip([480u32, 960, 1440, 1920, 3360, 3840])
         {
-            field.copy_from_slice(&ms.to_be_bytes());
+            *field = ms.to_be_bytes();
         }
         beat[0x3c..0x54].fill(0xff);
         beat[0x54..0x58].copy_from_slice(&follower_pitch.0.to_be_bytes());

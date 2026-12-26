@@ -9,6 +9,23 @@ by [`work_log/`](work_log/README.md).
 
 ## Unreleased
 
+## 0.8.5 (fantuz fork)
+
+### Desktop and installation
+
+- The macOS 15+ app uses SwiftUI for Share / Monitor, Test Deck and
+  Virtual CDJ. Each native build ships the same Rust CLI as its standalone
+  download. The release workflow verifies a separate notarized DMG for
+  Intel and Apple Silicon alongside the ZIPs.
+- Windows C++ bridge builds keep media selection explicit. A drive letter
+  cannot become an automatic mount identity. Unix device IDs are unchanged.
+
+### Protocol compatibility
+
+- The codec now reads complete words and records in typed chunks. Partial
+  VBR words still round-trip and truncated beat records add no marker.
+  The wire format is unchanged.
+
 ## 0.8.4 (fantuz fork)
 
 ### Mac downloads

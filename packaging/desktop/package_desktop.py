@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Freeze and test Prolink Desktop with helpers from the exact native CLI ZIP."""
+"""Build and test Prolink Desktop with helpers from the exact native CLI ZIP."""
 
 import argparse
 import ctypes
@@ -145,8 +145,8 @@ def compile_setup(compiler, stage, version, arch, destination):
 
 def smoke(executable):
     # PyInstaller --windowed applications have no stdout/stderr on Windows.
-    # The app's exit status is the actual result of creating a Tk window and
-    # invoking the bundled helper versions, with no network.
+    # Both front ends must create a window and exercise the bundled helper
+    # without sending packets to a deck.
     run(executable, "--smoke-test", cwd=executable.parent, timeout=35)
 
 
@@ -183,33 +183,83 @@ def verify_developer_id(path, team=None, *, disk_image=False):
     return signer[1]
 
 
+def mac_identity(version):
+    return {
+        "CFBundleIdentifier": MAC_BUNDLE_ID,
+        "CFBundleExecutable": APP_NAME,
+        "CFBundlePackageType": "APPL",
+        "CFBundleName": INSTALL_NAME,
+        "CFBundleDisplayName": INSTALL_NAME,
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "LSMinimumSystemVersion": "15.0",
+        "NSHighResolutionCapable": True,
+        "NSLocalNetworkUsageDescription": (
+            "Listen for DJ decks or share an export on the wired network you select."
+        ),
+    }
+
+
+def build_macos_bundle(app, arch, version, helpers, metadata):
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    (contents / "MacOS").mkdir(parents=True)
+    with (contents / "Info.plist").open("xb") as stream:
+        plistlib.dump(mac_identity(version), stream)
+    sources = sorted((ROOT / "desktop" / "macos").glob("*.swift"))
+    run("/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
+        "-target", f"{arch}-apple-macosx15.0", *sources, "-o", contents / "MacOS" / APP_NAME,
+        timeout=240)
+    # Never modify the CLI bytes when preparing the ad-hoc archive.
+    shutil.copytree(helpers, resources / "helpers")
+    shutil.copytree(metadata, resources / "provenance")
+    shutil.copy2(metadata / "VERSION", resources / "VERSION")
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
+
+
+def check_macos_runtime(app):
+    """The SwiftUI launcher and the Rust helper are the only shipped code."""
+    contents = app / "Contents"
+    allowed = {contents / "MacOS" / APP_NAME, contents / "Resources" / "helpers" / "prolink"}
+    if (contents / "Frameworks").exists():
+        raise ValueError("Unexpected bundled runtime")
+    for item in app.rglob("*"):
+        if item.is_symlink() or (item.is_file() and item.stat().st_mode & 0o111 and item not in allowed):
+            raise ValueError(f"Unexpected executable or link in app: {item}")
+
+
+def check_macos_dependencies(executable):
+    libraries = run("/usr/bin/otool", "-L", executable, capture=True).decode().splitlines()[1:]
+    if not libraries:
+        raise ValueError("Missing Mac dependency information")
+    for line in libraries:
+        path = line.strip().split(" (", 1)[0]
+        if (".." in Path(path).parts or not (path.startswith(("/System/Library/", "/usr/lib/"))
+                or re.fullmatch(r"@rpath/libswift[A-Za-z0-9_]+\.dylib", path))):
+            raise ValueError(f"Unexpected Mac library: {path}")
+    commands = run("/usr/bin/otool", "-l", executable, capture=True).decode()
+    for path in re.findall(r"^\s+path (.+?) \(offset \d+\)$", commands, re.MULTILINE):
+        if path.rstrip("/") not in {"/usr/lib/swift", "@executable_path/../Frameworks"}:
+            raise ValueError(f"Unexpected Mac runtime search path: {path}")
+
+
 def verify_macos_bundle(app, arch, version, helpers, *, team=None):
     plist = app / "Contents" / "Info.plist"
     run("/usr/bin/plutil", "-lint", plist)
     with plist.open("rb") as stream:
         info = plistlib.load(stream)
-    expected = {
-        "CFBundleIdentifier": MAC_BUNDLE_ID,
-        "CFBundleExecutable": APP_NAME,
-        "CFBundlePackageType": "APPL",
-        "CFBundleName": "Prolink Desktop",
-        "CFBundleDisplayName": "Prolink Desktop",
-        "CFBundleShortVersionString": version,
-        "CFBundleVersion": version,
-    }
-    if any(info.get(key) != value for key, value in expected.items()):
+    if any(info.get(key) != value for key, value in mac_identity(version).items()):
         raise ValueError("Unexpected Finder bundle identity or version")
+    check_macos_runtime(app)
     launcher = app / "Contents" / "MacOS" / APP_NAME
     helper_dir = app / "Contents" / "Resources" / "helpers"
-    helper_link = app / "Contents" / "Frameworks" / "helpers"
-    if not helper_link.is_symlink() or helper_link.resolve(strict=True) != helper_dir.resolve(strict=True):
-        raise ValueError("Unexpected Finder helper link")
     check_helper_bytes(helper_dir, helpers)
     for executable in (launcher, *(helper_dir / name for name in helpers)):
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise ValueError(f"Missing Finder executable: {executable}")
         if run("/usr/bin/lipo", "-archs", executable, capture=True).decode().split() != [arch]:
             raise ValueError(f"Wrong native architecture: {executable}")
+        check_macos_dependencies(executable)
         run("/usr/bin/codesign", "--verify", "--strict", executable)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     signature = subprocess.run(
@@ -233,10 +283,14 @@ def finder_smoke(app, result):
     stderr = result.parent / "finder.stderr"
     stdout.touch(mode=0o600)
     stderr.touch(mode=0o600)
-    subprocess.run([
-        "/usr/bin/open", "-n", "-W", "--stdout", str(stdout), "--stderr", str(stderr),
-        "-a", str(app), "--args", "--smoke-test", "--smoke-result", str(result),
-    ], check=True, timeout=45)
+    try:
+        subprocess.run([
+            "/usr/bin/open", "-n", "-W", "--stdout", str(stdout), "--stderr", str(stderr),
+            "-a", str(app), "--args", "--smoke-test", "--smoke-result", str(result),
+        ], check=True, timeout=45)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        detail = stderr.read_text(errors="replace")[-4000:]
+        raise RuntimeError(f"Finder launch failed ({type(error).__name__}): {detail}") from error
     if result.is_symlink() or not result.is_file() or result.read_bytes() != MAC_SMOKE_RESULT:
         raise RuntimeError(f"Finder did not complete desktop smoke: {stderr.read_text(errors='replace')[-4000:]}")
 
@@ -253,8 +307,13 @@ def qualify_macos_archive(release, stage, arch, version, helpers, *, team=None):
         run("/usr/bin/xcrun", "stapler", "validate", app)
         run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
     before = bundle_tree(app)
-    smoke(launcher)
+    # Test Launch Services before a direct launch can register another instance
+    # with the same bundle ID. Require separate proof for both invocations.
     finder_smoke(app, stage / "Finder Launch Evidence" / "completion.txt")
+    direct = stage / "direct-completion.txt"
+    run(launcher, "--smoke-test", "--smoke-result", direct, cwd=launcher.parent, timeout=35)
+    if direct.is_symlink() or not direct.is_file() or direct.read_bytes() != MAC_SMOKE_RESULT:
+        raise RuntimeError("Direct launch did not complete the desktop smoke test")
     if bundle_tree(app) != before:
         raise ValueError("The app bundle changed during direct or Finder launch")
     verify_macos_bundle(app, arch, version, helpers, team=team)
@@ -430,7 +489,7 @@ def build(target, cli_dir, out, compiler):
         hashes = get_helpers(cli_dir, metadata / "LICENSE", target, version, sha, helpers)
         (metadata / "VERSION").write_text(version + "\n", encoding="ascii")
         shutil.copy2(notes, metadata / "RELEASE-NOTES.md")
-        shutil.copytree(ROOT / "packaging" / "desktop" / "licenses", metadata / "licenses")
+
         (metadata / "SOURCE.txt").write_text(
             f"Source commit: {sha}\nhttps://github.com/fantuz/prolink/tree/{sha}\n"
             f"Matching release and vendored CLI build source: "
@@ -440,44 +499,24 @@ def build(target, cli_dir, out, compiler):
             "schema_version": SCHEMA_VERSION, "source_commit": sha, "version": version,
             "target": target, "helpers": hashes,
         }, indent=2) + "\n", encoding="utf-8")
-        args = [
-            sys.executable, "-m", "PyInstaller", "--noconfirm", "--noupx",
-            "--onedir", "--name", APP_NAME,
-            "--add-data", f"{metadata / 'VERSION'}:.",
-            "--add-data", f"{metadata}:provenance",
-        ]
-        if sys.platform == "darwin":
-            args += ["--windowed", "--target-arch", arch,
-                     "--osx-bundle-identifier", MAC_BUNDLE_ID]
-        elif sys.platform == "win32":
-            args += ["--windowed"]
-        run(*args, ROOT / "desktop" / "prolink_desktop.py", cwd=stage, timeout=300)
         release = stage / published_name
         if suffix == ".zip":
-            app = stage / "dist" / f"{APP_NAME}.app"
-            app.rename(stage / "dist" / MAC_APP)
             app = stage / "dist" / MAC_APP
-            # PyInstaller auto-detects and modifies executable add-data
-            # inputs on macOS. Install the exact CLI bytes afterwards and
-            # sign the outer bundle without re-signing nested executables.
-            shutil.copytree(helpers, app / "Contents" / "Resources" / "helpers")
-            (app / "Contents" / "Frameworks" / "helpers").symlink_to("../Resources/helpers", target_is_directory=True)
-            plist = app / "Contents" / "Info.plist"
-            with plist.open("rb") as stream:
-                info = plistlib.load(stream)
-            info.update({
-                "CFBundleName": "Prolink Desktop",
-                "CFBundleDisplayName": "Prolink Desktop",
-                "CFBundleShortVersionString": version,
-                "CFBundleVersion": version,
-            })
-            with plist.open("wb") as stream:
-                plistlib.dump(info, stream)
-            run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
+            build_macos_bundle(app, arch, version, helpers, metadata)
             verify_macos_bundle(app, arch, version, hashes)
             run("/usr/bin/ditto", "-c", "-k", "--keepParent", app, release)
             qualify_macos_archive(release, stage, arch, version, hashes)
         else:
+            shutil.copytree(ROOT / "packaging" / "desktop" / "licenses", metadata / "licenses")
+            args = [
+                sys.executable, "-m", "PyInstaller", "--noconfirm", "--noupx",
+                "--onedir", "--name", APP_NAME,
+                "--add-data", f"{metadata / 'VERSION'}:.",
+                "--add-data", f"{metadata}:provenance",
+            ]
+            if sys.platform == "win32":
+                args += ["--windowed"]
+            run(*args, ROOT / "desktop" / "prolink_desktop.py", cwd=stage, timeout=300)
             app = stage / "dist" / APP_NAME
             shutil.copytree(helpers, app / "_internal" / "helpers")
             if suffix == "-setup.exe":

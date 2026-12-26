@@ -270,13 +270,11 @@ fn utf16be_at(raw: &[u8], offset: usize, len: usize) -> String {
         return String::new();
     };
     let units: Vec<u16> = field
-        .chunks_exact(2)
-        .map(|pair| {
-            u16::from_be_bytes([
-                pair.first().copied().unwrap_or(0),
-                pair.get(1).copied().unwrap_or(0),
-            ])
-        })
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_be_bytes)
         .take_while(|&unit| unit != 0)
         .collect();
     String::from_utf16_lossy(&units)
@@ -1639,10 +1637,12 @@ impl MediaResponseBuilder {
         ) {
             field.fill(0);
             for (pair, unit) in field
-                .chunks_exact_mut(2)
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
                 .zip(self.volume_name.encode_utf16())
             {
-                pair.copy_from_slice(&unit.to_be_bytes());
+                *pair = unit.to_be_bytes();
             }
         }
         MediaResponse { raw }

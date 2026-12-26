@@ -189,26 +189,6 @@ def sign(path, *, identifier=None, disk_image=False):
     desktop.verify_developer_id(path, os.environ["APPLE_TEAM_ID"], disk_image=disk_image)
 
 
-def sign_runtime(app):
-    """Sign native Tk, extensions and dylibs inside-out, then Python.framework."""
-    frameworks = app / "Contents/Frameworks"
-    require(frameworks.is_dir() and not frameworks.is_symlink(), "Missing PyInstaller frameworks")
-    bundles = []
-    for path in sorted(frameworks.rglob("*")):
-        # In particular, Frameworks/helpers links to the already signed CLI.
-        if path.is_symlink():
-            continue
-        if path.is_dir() and path.suffix == ".framework":
-            bundles.append(path)
-        if path.is_file():
-            with path.open("rb") as stream:
-                magic = stream.read(4)
-            if magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
-                sign(path)
-    for bundle in sorted(bundles, key=lambda p: len(p.parts), reverse=True):
-        sign(bundle)
-
-
 def submit(submission, work):
     archive = work / "submission.zip"
     desktop.run("/usr/bin/ditto", "-c", "-k", "--keepParent", submission, archive)
@@ -321,7 +301,8 @@ def sign_release(target, sha, version, work, out):
     hashes = {"prolink": desktop.digest(helper)}
     shutil.copy2(helper, app / HELPER)
     (app / PROVENANCE).write_text(json.dumps(provenance(sha, version, target, hashes["prolink"]), indent=2) + "\n")
-    sign_runtime(app)
+    # The native bundle contains only the signed CLI and the SwiftUI launcher.
+    desktop.check_macos_runtime(app)
     sign(app)
     team = os.environ["APPLE_TEAM_ID"]
     desktop.verify_macos_bundle(app, arch, version, hashes, team=team)

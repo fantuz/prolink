@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import json
+import plistlib
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 from package_desktop import (
-    MAC_SMOKE_RESULT, asset_name, bundle_tree, digest, finder_smoke, get_helpers,
+    MAC_APP, MAC_SMOKE_RESULT, asset_name, build_macos_bundle, bundle_tree, digest, finder_smoke, get_helpers,
     windows_machine, windows_setup_step, write_windows_includes,
 )
 
@@ -44,6 +46,31 @@ class PackageDesktopTest(unittest.TestCase):
                 archive.writestr(extra, "unexpected")
         (self.directory / "SHA256SUMS").write_bytes(f"{digest(self.cli)}  {self.cli.name}\n".encode())
         return names
+
+    def test_swiftui_build_uses_native_target_and_unchanged_cli_bytes(self):
+        metadata = self.base / "metadata"
+        metadata.mkdir()
+        (metadata / "VERSION").write_bytes(b"0.8.5\n")
+        helpers = self.base / "helpers"
+        helpers.mkdir()
+        (helpers / "prolink").write_bytes(b"rust")
+        for arch in ("x86_64", "arm64"):
+            app = self.base / arch / MAC_APP
+            with self.subTest(arch=arch), patch("package_desktop.run") as run:
+                build_macos_bundle(app, arch, "0.8.5", helpers, metadata)
+                compile_command, sign = run.call_args_list
+                self.assertIn(f"{arch}-apple-macosx15.0", compile_command.args)
+                swift = {x.name for x in compile_command.args if isinstance(x, Path) and x.suffix == ".swift"}
+                self.assertTrue({"Views.swift", "Entry.swift", "Helper.swift"}.issubset(swift))
+                self.assertNotIn("Checks.swift", swift)
+                self.assertEqual(sign.args[-1], app)
+                contents = app / "Contents"
+                info = plistlib.loads((contents / "Info.plist").read_bytes())
+                self.assertEqual(info["CFBundleShortVersionString"], "0.8.5")
+                self.assertEqual(info["LSMinimumSystemVersion"], "15.0")
+                self.assertIn("NSLocalNetworkUsageDescription", info)
+                self.assertFalse((contents / "Frameworks").exists())
+                self.assertEqual((contents / "Resources/helpers/prolink").read_bytes(), b"rust")
 
     def test_source_and_two_native_helper_hashes(self):
         names = self.fixture()
@@ -124,6 +151,19 @@ class PackageDesktopTest(unittest.TestCase):
         self.assertEqual(arguments[:3], ["/usr/bin/open", "-n", "-W"])
         self.assertIn(str(app), arguments)
         self.assertEqual(arguments[-4:], ["--args", "--smoke-test", "--smoke-result", str(result)])
+
+    def test_finder_timeout_includes_last_step_and_never_accepts_a_hung_process(self):
+        app = self.base / "Prolink Desktop.app"
+        result = self.base / "Evidence" / "completion.txt"
+
+        def timeout(command, **kwargs):
+            (result.parent / "finder.stderr").write_text("Prolink smoke: helper validated")
+            result.write_bytes(MAC_SMOKE_RESULT)
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with patch("package_desktop.subprocess.run", side_effect=timeout):
+            with self.assertRaisesRegex(RuntimeError, "TimeoutExpired.*helper validated"):
+                finder_smoke(app, result)
 
     def test_launchservices_accepts_only_exact_app_evidence(self):
         app = self.base / "Prolink Desktop.app"

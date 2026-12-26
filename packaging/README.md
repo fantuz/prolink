@@ -82,6 +82,29 @@ with the [wired qualification plan](../docs/DECK-QUALIFICATION.md).
   when the release publisher starts it (or by hand, with the tag), installs and tests the formula with `brew` on
   macOS Intel, Apple Silicon and Linux, and opens a pull request with the pin.
 
+## Build the SwiftUI desktop
+
+Use a committed checkout on macOS 15+ with Xcode command-line tools,
+Python 3.12+ for packaging and rustup. Use fresh output directories for
+each build. Select the native target for the current Mac.
+
+```sh
+case "$(uname -m)" in
+  arm64) target=aarch64-apple-darwin ;;
+  x86_64) target=x86_64-apple-darwin ;;
+  *) exit 1 ;;
+esac
+python3 packaging/package_cli.py --install-toolchain --target "$target" --mode live --out dist
+python3 packaging/desktop/package_desktop.py --target "$target" --cli-dir dist --out desktop-dist
+python3 -B packaging/apple_release.py preflight "$target" "$(git rev-parse HEAD)"
+```
+
+The desktop build compiles `desktop/macos` with the system Swift compiler,
+checks the architecture and linked libraries of both executables and
+rejects external runtime paths. The app has no Homebrew, Python or Tk
+runtime. The preflight mounts a temporary disk image and compares the
+app with the ZIP. Neither command submits code to Apple.
+
 ## Verify a Mac release
 
 Starting with v0.8.4 the Intel and Apple Silicon release ZIPs contain a
@@ -153,7 +176,7 @@ values before importing an identity.
 
 Only the signing step on each protected runner receives these values.
 It uses a temporary keychain, signs the CLI once and installs those same
-bytes in the app. It signs the nested Python and Tk code before the app,
+bytes in the app. It checks the SwiftUI bundle and signs the outer app,
 requires Apple acceptance and verifies the ticket after extraction.
 For each DMG the job copies that extracted app, adds the Applications link,
 signs the image with Developer ID and submits the image itself to Apple.
@@ -183,7 +206,7 @@ and `verify-windows-static-crt.ps1`. Files are named
 `Prolink-Desktop-<version>-<target>{-setup.exe,.dmg,.tar.gz,.deb}`. The
 workflow runs on pull requests (macOS Intel only; Apple Silicon on manual
 runs) and by hand, uploads workflow artifacts and publishes no release assets.
-The Tk desktop and its installers are unchanged. Windows binaries use the
+The preview leaves the release installers unchanged. Windows binaries use the
 static CRT, set by `RUSTFLAGS` in this workflow only. Smoke tests: `--version`,
 a headless window launch (`--smoke-exit`, a hidden flag that closes the window
 after one frame; Xvfb and Mesa on Linux), `dpkg-deb` content checks, DMG mount
