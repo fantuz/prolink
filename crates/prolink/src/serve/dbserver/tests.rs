@@ -390,7 +390,9 @@ fn hex(text: &str) -> Vec<u8> {
         "hex literal has an odd length"
     );
     digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let text: String = pair.iter().collect();
             u8::from_str_radix(&text, 16).expect("valid hex")

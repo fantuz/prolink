@@ -126,7 +126,9 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
             );
             let bytes = hex
                 .as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| {
                     u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16)
                         .unwrap_or_else(|_| panic!("{label} is not hex: {pair:?}"))
