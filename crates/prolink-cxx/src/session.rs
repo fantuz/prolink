@@ -2185,9 +2185,25 @@ impl PassedOver {
 }
 
 /// The device a path is on, which a remount changes.
+#[cfg(unix)]
 fn device_of(path: &str) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).ok().map(|metadata| metadata.dev())
+}
+
+/// Windows accepts explicitly selected exports only. A path or drive letter
+/// cannot identify a medium for the automatic mount cache.
+#[cfg(windows)]
+fn device_of(_path: &str) -> Option<u64> {
+    None
+}
+
+#[test]
+fn automatic_mount_identity_is_only_available_on_unix() {
+    #[cfg(unix)]
+    assert!(device_of(".").is_some());
+    #[cfg(windows)]
+    assert_eq!(device_of("."), None);
 }
 
 /// The slots a local stick may be offered in, in the order they are filled.
