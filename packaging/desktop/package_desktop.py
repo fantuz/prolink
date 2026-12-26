@@ -166,8 +166,8 @@ def bundle_tree(bundle):
     return rows
 
 
-def verify_developer_id(path, team=None):
-    """Require the release team, secure timestamp and hardened runtime."""
+def verify_developer_id(path, team=None, *, disk_image=False):
+    """Require the release team and timestamp, plus hardened runtime on executable code."""
     run("/usr/bin/codesign", "--verify", "--strict", path)
     signature = subprocess.run(
         ["/usr/bin/codesign", "--display", "--verbose=4", str(path)],
@@ -176,8 +176,10 @@ def verify_developer_id(path, team=None):
     signer = re.search(r"^TeamIdentifier=([A-Z0-9]{10})$", signature, re.MULTILINE)
     if (not signer or (team is not None and signer[1] != team)
             or "\nAuthority=Developer ID Application:" not in signature
-            or "\nTimestamp=" not in signature or "(runtime)" not in signature):
-        raise ValueError(f"Expected timestamped Developer ID and hardened runtime for {path.name}")
+            or "\nTimestamp=" not in signature
+            or (disk_image and f"\nIdentifier={MAC_BUNDLE_ID}.dmg\n" not in signature)
+            or (not disk_image and "(runtime)" not in signature)):
+        raise ValueError(f"Unexpected Developer ID signature for {path.name}")
     return signer[1]
 
 
@@ -277,6 +279,7 @@ def qualify_macos_archive(release, stage, arch, version, helpers, *, team=None):
     if result.returncode == 0:
         raise ValueError("macOS accepted a modified sealed resource")
     print(f"{arch}: relocated Finder launch completed; signature and sealed content unchanged")
+    return app
 
 
 def check_helper_bytes(directory, helpers):

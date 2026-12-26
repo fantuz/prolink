@@ -46,6 +46,9 @@ Choose **Prolink Desktop** for a graphical app. These links download the latest 
 | macOS | [Intel ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-apple-darwin.zip) | [Apple silicon ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-apple-darwin.zip) |
 | Linux | [x86-64 tar.gz](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-unknown-linux-gnu.tar.gz) | [Arm64 tar.gz](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-unknown-linux-gnu.tar.gz) |
 
+For Macs, the [latest release table](https://github.com/fantuz/prolink/releases/latest)
+also lists **macOS DMG** when available. Both formats contain the same Desktop app.
+
 For terminal use, choose a **portable CLI ZIP** under [Releases → Assets](https://github.com/fantuz/prolink/releases). Check the download against `SHA256SUMS`. GitHub's **Source code** archives are for developers.
 
 <p align="center">
@@ -136,8 +139,9 @@ version-free name, so scripts can fetch
 - **Windows x64 or Arm64:** run the matching Prolink Desktop Setup for your
   account from the release's Desktop column. Setup adds a Start menu shortcut
   and uninstall entry. It does not add a system service or modify firewall rules.
-- **macOS Intel or Apple Silicon:** extract the matching ZIP, then open
-  **Prolink Desktop.app**. Starting with v0.8.4, both the release app and
+- **macOS Intel or Apple Silicon:** open the matching DMG and drag
+  **Prolink Desktop.app** to **Applications**, then eject the image. You can
+  also extract the ZIP. Starting with v0.8.4, both the release app and
   the standalone CLI require Developer ID signing and Apple notarization.
   See [Mac download verification](packaging/README.md#verify-a-mac-release).
 - **Linux x64 or Arm64:** extract the Desktop TAR.GZ and open `ProlinkDesktop` from the

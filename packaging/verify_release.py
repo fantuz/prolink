@@ -86,7 +86,7 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
         require(desktop and signed is not None, "Both signed Mac packages are required")
     submissions = set()
     if signed is not None:
-        from apple_release import TARGETS, verify_pair
+        from apple_release import TARGETS, requires_dmg, verify_pair
         require(desktop and signed.is_dir() and not signed.is_symlink()
                 and {p.name for p in signed.iterdir()} == set(TARGETS),
                 "Expected exactly two signed Mac artifact directories")
@@ -147,12 +147,13 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
             desktop_asset, desktop_line, desktop_hash, size = verify_desktop(
                 folder, sha, version, target, helper_hashes)
             if signed is not None and target in TARGETS:
-                # Use only the pair that passed the credential-free native job.
+                # Use only downloads that passed the credential-free native job.
                 # Keep the original package set intact for cross-checks and retries.
                 folder = signed / target
                 receipt = verify_pair(folder, sha, version, target, (archive, desktop_asset))
-                require(receipt["id"] not in submissions, "Duplicate Apple submission")
-                submissions.add(receipt["id"])
+                for ticket in [receipt] + ([receipt["dmg"]] if "dmg" in receipt else []):
+                    require(ticket["id"] not in submissions, "Duplicate Apple submission")
+                    submissions.add(ticket["id"])
                 archive, desktop_asset = folder / filename, folder / desktop_asset.name
                 sha256, desktop_hash = receipt["cli_sha256"], receipt["desktop_sha256"]
                 size = desktop_asset.stat().st_size
@@ -191,10 +192,25 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
                 "sha256": desktop_hash, "size_bytes": size, "helpers": helper_hashes,
                 **({"apple_notarization": receipt} if receipt else {}),
             })
-            cli_link += f" [{kind}]({desktop_url}) |"
+            desktop_links = f"[{kind}]({desktop_url})"
+            if receipt and "dmg" in receipt:
+                image = desktop_asset.with_suffix(".dmg")
+                image_alias = Path(desktop_alias).with_suffix(".dmg").name
+                image_url = f"https://github.com/fantuz/prolink/releases/download/{tag}/{image.name}"
+                image_hash = receipt["dmg"]["sha256"]
+                for name in (image.name, image_alias):
+                    shutil.copyfile(image, outgoing / name)
+                    entries.append(f"{image_hash}  {name}\n")
+                desktops[-1]["disk_image"] = {
+                    "asset": image.name, "stable_asset": image_alias, "url": image_url,
+                    "sha256": image_hash, "size_bytes": image.stat().st_size,
+                }
+                desktop_links = f"[macOS DMG]({image_url}) · {desktop_links}"
+            cli_link += f" {desktop_links} |"
         links.append(cli_link)
     if signed is not None:
-        require(len(submissions) == 2, "Expected two distinct Apple submissions")
+        require(len(submissions) == len(TARGETS) * (2 if requires_dmg(version) else 1),
+                "Expected distinct Apple submissions for every archive set")
     manifest = outgoing / "release-manifest.json"
     manifest.write_text(json.dumps({
         "schema_version": 1,

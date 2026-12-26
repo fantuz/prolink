@@ -265,8 +265,11 @@ Windows, setup, an upgrade rehearsal and uninstall. The macOS package test
 also launches a relocated app via Launch Services (the same launch mechanism
 Finder uses) and confirms its ad-hoc signature. From v0.8.4 the public
 Desktop ZIP goes through a separate [Developer ID and notarization gate](../packaging/README.md#verify-a-mac-release)
-and repeats the launch checks on a fresh Mac. The native preview DMG remains
-a CI artifact with an ad-hoc signature. These checks do not exercise physical
+and repeats the launch checks on a fresh Mac. Releases after v0.8.4 also
+offer the same Tk app in a separately notarized DMG. Open the disk image,
+drag the app to **Applications** and eject the volume before launching it.
+The native Rust preview DMG remains a CI artifact with an ad-hoc signature.
+These checks do not exercise physical
 decks. On a real rig, verify discovery, browse and load, disconnect/reconnect
 and eject using [the deck qualification checklist](DECK-QUALIFICATION.md).
 

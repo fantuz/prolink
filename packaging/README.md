@@ -91,6 +91,24 @@ includes its stapled ticket. The standalone executable relies on macOS
 looking up its notarization online. Older releases and ordinary CI builds
 retain their original signing status.
 
+Releases after v0.8.4 also provide a compressed, read-only disk image for
+each CPU. Choose **macOS DMG** in the release table for Intel
+(`x86_64-apple-darwin`) or Apple Silicon (`aarch64-apple-darwin`). The DMG
+contains the same stapled app as the Desktop ZIP. Verify its SHA-256 against
+the same release's `SHA256SUMS`. To check the signed image before opening it,
+set `image` to the downloaded filename, for example the Intel stable alias.
+
+```sh
+image=Prolink-Desktop-x86_64-apple-darwin.dmg
+shasum -a 256 "$image"
+codesign --verify --strict "$image"
+xcrun stapler validate "$image"
+spctl --assess --type open --context context:primary-signature "$image"
+```
+
+Open the image, drag **Prolink Desktop.app** to the **Applications** shortcut
+and eject the volume. The standalone CLI ZIP remains available separately.
+
 Download the matching ZIPs and `SHA256SUMS` from the same release. Compare
 their hashes with the listed values. After extraction, run these checks
 from the folder containing the app and the CLI's `bin/` directory.
@@ -107,7 +125,10 @@ The manifest records each Mac pair under
 `desktop_packages[].apple_notarization`. Both the CLI and Desktop digests
 must match the signed downloads. The submission ID for Intel differs from
 the one for Apple Silicon. Stable file names carry exactly the same bytes
-as the corresponding versioned files.
+as the corresponding versioned files. Each Mac entry with a DMG adds
+`disk_image` for its URL, file names, size and SHA-256. The separate
+`apple_notarization.dmg` ticket records its submission ID, acceptance,
+stapled filename and final digest.
 
 ### Release process
 
@@ -133,9 +154,17 @@ values before importing an identity.
 Only the signing step on each protected runner receives these values.
 It uses a temporary keychain, signs the CLI once and installs those same
 bytes in the app. It signs the nested Python and Tk code before the app,
-requires Apple acceptance and verifies the ticket after extraction. A
-fresh runner without signing credentials tests that artifact's CLI,
+requires Apple acceptance and verifies the ticket after extraction.
+For each DMG the job copies that extracted app, adds the Applications link,
+signs the image with Developer ID and submits the image itself to Apple.
+Only after acceptance does the job staple the image and record its digest.
+
+A fresh runner without signing credentials tests that artifact's CLI,
 Gatekeeper assessment, relocated Finder launch and tamper rejection.
+It validates both tickets and checks Gatekeeper on the DMG and the app on
+the read-only volume. All app files, helper hashes, build provenance and
+symlink targets must match the ZIP. Pull request CI exercises image creation,
+mount, tree comparison and detach using the test app without credentials.
 Publication checks the original builds and both qualified artifact IDs
 before producing the final manifest, aliases, checksums and attestations.
 
