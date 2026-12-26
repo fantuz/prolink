@@ -82,7 +82,7 @@ pub use error::{Error, Result};
 /// so the reasoning is written down once instead of at every call site.
 pub(crate) fn to_bytes<T>(value: &T) -> Vec<u8>
 where
-    T: binrw::BinWrite + for<'a> binrw::meta::WriteEndian,
+    T: binrw::BinWrite + binrw::meta::WriteEndian,
     for<'a> <T as binrw::BinWrite>::Args<'a>: Default,
 {
     let mut out = std::io::Cursor::new(Vec::new());

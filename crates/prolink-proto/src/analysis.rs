@@ -122,17 +122,13 @@ const WIRE_BEAT_LEN: usize = 16;
 /// `pqtz_payload` is the `PQTZ` tag's payload: the entries alone, with the
 /// tag's own header already stripped.
 pub fn beat_grid(pqtz_payload: &[u8], prefix: PrefixWord) -> Vec<u8> {
-    let count = pqtz_payload.len() / FILE_BEAT_LEN;
+    let (beats, _) = pqtz_payload.as_chunks::<FILE_BEAT_LEN>();
+    let count = beats.len();
     let mut entries = Vec::with_capacity(count * WIRE_BEAT_LEN);
-    for entry in pqtz_payload.chunks_exact(FILE_BEAT_LEN) {
-        // A slice pattern rather than indexing: `chunks_exact` guarantees the
-        // width, and this way the compiler knows it too.
-        let [beat_hi, beat_lo, tempo_hi, tempo_lo, time @ ..] = entry else {
-            continue;
-        };
-        let beat = u16::from_be_bytes([*beat_hi, *beat_lo]);
-        let tempo = u16::from_be_bytes([*tempo_hi, *tempo_lo]);
-        let time = u32::from_be_bytes(time.try_into().unwrap_or_default());
+    for &[beat_hi, beat_lo, tempo_hi, tempo_lo, time @ ..] in beats {
+        let beat = u16::from_be_bytes([beat_hi, beat_lo]);
+        let tempo = u16::from_be_bytes([tempo_hi, tempo_lo]);
+        let time = u32::from_be_bytes(time);
         entries.extend_from_slice(&beat.to_le_bytes());
         entries.extend_from_slice(&tempo.to_le_bytes());
         entries.extend_from_slice(&time.to_le_bytes());
@@ -277,12 +273,12 @@ pub fn cue_points(cues: &[Cue]) -> CueBlobs {
 /// little-endian. Applied whole-payload where the layout is otherwise
 /// unchanged. A trailing partial word is carried over untouched.
 fn swap_u32_words(payload: &[u8]) -> Vec<u8> {
-    let whole = payload.len() - payload.len() % 4;
+    let (words, tail) = payload.as_chunks::<4>();
     let mut out = Vec::with_capacity(payload.len());
-    for word in payload.chunks_exact(4) {
+    for word in words {
         out.extend(word.iter().rev().copied());
     }
-    out.extend_from_slice(payload.get(whole..).unwrap_or_default());
+    out.extend_from_slice(tail);
     out
 }
 
@@ -349,6 +345,19 @@ mod tests {
         assert_eq!(
             vbr_index(&payload),
             vec![0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12]
+        );
+    }
+
+    #[test]
+    fn partial_vbr_words_survive_but_incomplete_beats_do_not_add_markers() {
+        let payload = [0, 1, 0x33, 0x90, 0, 0, 1, 0xf4, 0xaa, 0xbb, 0xcc];
+        assert_eq!(
+            vbr_index(&payload),
+            [0x90, 0x33, 1, 0, 0xf4, 1, 0, 0, 0xaa, 0xbb, 0xcc]
+        );
+        assert_eq!(
+            beat_grid(&payload, prefix()),
+            beat_grid(&payload[..FILE_BEAT_LEN], prefix())
         );
     }
 
