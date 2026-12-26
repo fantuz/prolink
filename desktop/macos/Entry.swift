@@ -59,7 +59,11 @@ enum Launcher {
                 return
             }
             if options.smoke { smokeProgress("starting app") }
-            DesktopApp.main()
+            let app = NSApplication.shared
+            let delegate = Delegate()
+            app.delegate = delegate
+            app.setActivationPolicy(.regular)
+            withExtendedLifetime(delegate) { app.run() }
         } catch { fail(error) }
     }
 }
@@ -68,14 +72,27 @@ enum Launcher {
 final class Delegate: NSObject, NSApplicationDelegate {
     let session = Session()
 
-    // A view task can disappear during state restoration. Keep validation and
-    // the launch check alive for the application lifetime on both launch paths.
+    private var mainWindow: NSWindow?
+
+    // Launch Services can finish launching the process without restoring a
+    // SwiftUI scene. Own exactly one window, including on a fresh Finder launch.
     func applicationDidFinishLaunching(_ notification: Notification) {
         let options = Launcher.options!
-        if options.smoke {
-            smokeProgress("application launched")
-            NSApplication.shared.activate()
-        }
+        if options.smoke { smokeProgress("application launched") }
+        installMenus()
+        let controller = NSHostingController(rootView: Workspace(model: session))
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.title = "Prolink Desktop"
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 780, height: 520)
+        window.setContentSize(NSSize(width: 955, height: 680))
+        window.center()
+        if !options.smoke { window.setFrameAutosaveName("ProlinkDesktop") }
+        mainWindow = window
+        present(window)
+
         Task {
             do {
                 try await Task.detached {
@@ -85,7 +102,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 session.validated = true
                 if options.smoke {
                     smokeProgress("helper validated")
-                    try await smokeTest(session)
+                    try await smokeTest(session, window: window)
                     smokeProgress("complete")
                     NSApp.terminate(nil)
                 }
@@ -94,6 +111,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 session.startupError = error.localizedDescription
             }
         }
+    }
+
+    private func present(_ window: NSWindow) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        if !window.isVisible { window.orderFrontRegardless() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let mainWindow, !flag { present(mainWindow) }
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -106,17 +135,35 @@ final class Delegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor
-private struct DesktopApp: App {
-    @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
-    var body: some Scene {
-        Window("Prolink Desktop", id: "desktop") {
-            Workspace(model: delegate.session)
-        }
-        .defaultSize(width: 955, height: 680)
-        .windowResizability(.contentMinSize)
-        .defaultLaunchBehavior(.presented)
-        .restorationBehavior(Launcher.options.smoke ? .disabled : .automatic)
+private func installMenus() {
+    let bar = NSMenu()
+    @MainActor func section(_ title: String) -> NSMenu {
+        let item = NSMenuItem()
+        bar.addItem(item)
+        let menu = NSMenu(title: title)
+        item.submenu = menu
+        return menu
     }
+    let app = section("Prolink Desktop")
+    app.addItem(withTitle: "About Prolink Desktop", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    app.addItem(.separator())
+    app.addItem(withTitle: "Hide Prolink Desktop", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+    hideOthers.keyEquivalentModifierMask = [.command, .option]
+    app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+    app.addItem(.separator())
+    app.addItem(withTitle: "Quit Prolink Desktop", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let edit = section("Edit")
+    for (name, key) in [("Undo", "z"), ("Redo", "Z"), ("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a")] {
+        let selector = name == "Select All" ? "selectAll:" : name.lowercased() + ":"
+        edit.addItem(withTitle: name, action: NSSelectorFromString(selector), keyEquivalent: key)
+    }
+    let windows = section("Window")
+    windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    NSApp.mainMenu = bar
+    NSApp.windowsMenu = windows
 }
 
 private func smokeProgress(_ step: String) {
@@ -126,7 +173,7 @@ private func smokeProgress(_ step: String) {
 // Used only when explicitly launched by packaging. Exercise the production
 // view model with the real CLI, a loopback demo and an empty classic export.
 @MainActor
-func smokeTest(_ model: Session) async throws {
+func smokeTest(_ model: Session, window: NSWindow) async throws {
     func waitForResult() async throws {
         for _ in 0..<300 {
             if !model.busy { return }
@@ -136,11 +183,15 @@ func smokeTest(_ model: Session) async throws {
         throw DesktopError("Offline smoke test timed out.")
     }
 
+    @MainActor func visible() -> Bool {
+        window.isVisible && window.canBecomeMain && !window.isMiniaturized &&
+            window.contentViewController?.view.window === window
+    }
     for _ in 0..<125 {
-        if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { break }
+        if visible() { break }
         try await Task.sleep(for: .milliseconds(40))
     }
-    try check(NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }, "No visible desktop window.")
+    try check(visible(), "Main window visibility failed (visible \(window.isVisible), eligible \(window.canBecomeMain)).")
     smokeProgress("visible window")
     for pane in Pane.allCases {
         model.navigate(pane)
@@ -183,6 +234,7 @@ func smokeTest(_ model: Session) async throws {
     try check(!model.demo && model.tracks.isEmpty && model.row == nil && !model.failed,
               "Unexpected synthetic library result. \(model.status)")
     smokeProgress("empty synthetic export")
+    try check(visible(), "The desktop window disappeared during the smoke test.")
     if let file = Launcher.options.result {
         try Data("PROLINK DESKTOP SMOKE OK\n".utf8).write(to: file, options: .withoutOverwriting)
     }
