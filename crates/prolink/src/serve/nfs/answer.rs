@@ -747,7 +747,9 @@ mod tests {
             "an even number of hex digits"
         );
         digits
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let byte: String = pair.iter().collect();
                 u8::from_str_radix(&byte, 16).expect("a hex literal must be hex")
