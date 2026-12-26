@@ -151,18 +151,12 @@ impl Utf16LeString {
     /// `/C/` export names is the difference between evidence and our reading
     /// of it.
     pub fn to_string_lossy(&self) -> String {
-        let mut units = Vec::with_capacity(self.0.len() / 2);
-        let mut chunks = self.0.chunks_exact(2);
-        for pair in chunks.by_ref() {
-            let (Some(&low), Some(&high)) = (pair.first(), pair.get(1)) else {
-                continue;
-            };
-            units.push(u16::from_le_bytes([low, high]));
-        }
+        let (pairs, tail) = self.0.as_chunks::<2>();
+        let units = pairs.iter().copied().map(u16::from_le_bytes);
         let mut text: String = char::decode_utf16(units)
             .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect();
-        if !chunks.remainder().is_empty() {
+        if !tail.is_empty() {
             // An odd byte count cannot be UTF-16 at all. Mark the dangling
             // byte rather than dropping it, so the mismatch is visible.
             text.push(char::REPLACEMENT_CHARACTER);

@@ -287,8 +287,10 @@ fn decode_utf16_or_isrc(body: &[u8]) -> DeviceSqlString {
         };
     }
     let units: Vec<u16> = body
-        .chunks_exact(2)
-        .filter_map(|pair| pair.try_into().ok())
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
         .map(u16::from_le_bytes)
         .collect();
     let mut text = String::from_utf16_lossy(&units);

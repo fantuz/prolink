@@ -358,13 +358,11 @@ pub fn label_bytes(text: &str) -> u32 {
 /// [`write_string`], and it is not academic — see [`Field::Text`].
 fn decode_string_body(bytes: &[u8]) -> (String, Option<u16>) {
     let mut units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| {
-            u16::from_be_bytes([
-                pair.first().copied().unwrap_or(0),
-                pair.get(1).copied().unwrap_or(0),
-            ])
-        })
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_be_bytes)
         .collect();
     let terminator = units.pop();
     (String::from_utf16_lossy(&units), terminator)
@@ -4010,8 +4008,13 @@ fn put_utf16le(out: &mut [u8], offset: usize, width: usize, text: &str) {
     let Some(field) = out.get_mut(offset..offset.saturating_add(width)) else {
         return;
     };
-    for (pair, unit) in field.chunks_exact_mut(2).zip(text.encode_utf16()) {
-        pair.copy_from_slice(&unit.to_le_bytes());
+    for (pair, unit) in field
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(text.encode_utf16())
+    {
+        *pair = unit.to_le_bytes();
     }
 }
 
@@ -4026,8 +4029,10 @@ fn utf16le(body: &[u8], offset: usize, width: usize) -> String {
         return String::new();
     };
     let units: Vec<u16> = field
-        .chunks_exact(2)
-        .filter_map(|pair| <[u8; 2]>::try_from(pair).ok())
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
         .map(u16::from_le_bytes)
         .take_while(|&unit| unit != 0)
         .collect();
