@@ -41,11 +41,15 @@ answered as before.
   signed edits and cleared mirrors.
 - `virtual-cdj` sends bounded idle announcements to a local rekordbox.
   The client now reads compact introduction and root menu replies alongside
-  padded player replies. See [the local checks](docs/TESTING.md#same-computer-checks).
+  padded player replies. A supervising process can read JSON events and
+  close stdin to end the session. See [the local checks](docs/TESTING.md#same-computer-checks).
 - `link-export` offers a classic library to one RX3 on a named USB Ethernet
   adapter. It uses a separate computer role and revokes database and audio
   access when the session stops. [Hardware checks](docs/RX3-USB-LINK-EXPORT.md)
   remain open.
+- Classic exports resolve their catalog inside the selected volume. The
+  C++ bridge retains automatic mount identity on Unix and uses explicit
+  export selection on Windows.
 
 ## 0.5.0
 

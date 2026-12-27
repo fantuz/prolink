@@ -35,6 +35,8 @@ With rekordbox closed, run
 loopback UDP 50000 and 50002 and TCP 12523 free. The script pretends to be
 the desktop peer and tests idle announcements, compact and padded menu
 replies, disconnection and the absence of menu labels in verbose output.
+It also checks that a supervising process can close the input pipe to end
+the session, with the count-only JSON events and without a new packet after exit.
 
 To try a real local peer, use an isolated network and a disposable library.
 Start rekordbox in EXPORT mode. Run `prolink virtual-cdj` to send idle
@@ -48,6 +50,13 @@ asks once for the root menu, reports the server number and category count,
 and disconnects its database session. It opens no playlist or track.
 **Disconnect LINK in rekordbox separately.** Its own listeners can be
 reachable over other network interfaces even after the command exits.
+
+For a supervised check, keep a pipe open to
+`prolink virtual-cdj --stop-on-stdin-eof`. Read JSON Lines from stdout.
+The helper reports a `started` event with `schema_version` set to 1. With
+`--root-count`, the `linked` event also carries the server number in
+`server` and the number of root categories in `categories`. Close the pipe
+to stop before the deadline.
 
 For physical tests of the separate computer role, see
 [RX3 USB Link Export](RX3-USB-LINK-EXPORT.md). The port 111 requirement

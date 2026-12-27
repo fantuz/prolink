@@ -68,6 +68,10 @@ enum Command {
         /// Count top-level categories once. No playlists or tracks are opened.
         #[arg(long)]
         root_count: bool,
+
+        /// Emit JSON Lines and stop when the supervising process closes stdin.
+        #[arg(long)]
+        stop_on_stdin_eof: bool,
     },
 
     /// Experimental XDJ-RX3 computer source on a dedicated USB Ethernet adapter.
@@ -348,12 +352,35 @@ fn init_tracing(verbosity: u8) {
 
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 
-async fn virtual_cdj(seconds: u16, root_count: bool) -> Result<(), BoxedError> {
+async fn virtual_cdj(seconds: u16, root_count: bool, supervised: bool) -> Result<(), BoxedError> {
+    use prolink::local_cdj::Event;
+
+    let owner = stdin_owner(supervised)?;
     eprintln!(
         "If you enable LINK, disconnect it manually in rekordbox. LINK may share the collection on your network."
     );
+    let (failed, mut errors) = tokio::sync::mpsc::channel(1);
+    let report = |event| {
+        let mut output = std::io::stdout().lock();
+        // The machine-readable events contain only fixed labels and numbers.
+        let write = match (supervised, event) {
+            (true, Event::Started) => {
+                writeln!(output, r#"{{"schema_version":1,"event":"started"}}"#)
+            }
+            (true, Event::Linked { server, categories }) => writeln!(
+                output,
+                r#"{{"schema_version":1,"event":"linked","server":{server},"categories":{categories}}}"#
+            ),
+            (false, event) => writeln!(output, "{event}"),
+        };
+        if let Err(error) = write.and_then(|()| output.flush()) {
+            let _ = failed.try_send(error);
+        }
+    };
     tokio::select! {
-        result = prolink::local_cdj::run(seconds, root_count, |event| println!("{event}")) => {
+        () = wait_for_owner(owner) => {},
+        Some(error) = errors.recv() => return Err(error.into()),
+        result = prolink::local_cdj::run(seconds, root_count, report) => {
             result?;
         }
         stop = tokio::signal::ctrl_c() => stop?,
@@ -381,7 +408,8 @@ async fn dispatch(command: Command, adapter: Option<&str>) -> Result<(), BoxedEr
         Command::VirtualCdj {
             seconds,
             root_count,
-        } => virtual_cdj(seconds, root_count).await,
+            stop_on_stdin_eof,
+        } => virtual_cdj(seconds, root_count, stop_on_stdin_eof).await,
         Command::LinkExport {
             usb,
             stop_on_stdin_eof,
@@ -1396,6 +1424,7 @@ mod local_diagnostics {
             Command::VirtualCdj {
                 seconds: 45,
                 root_count: false,
+                stop_on_stdin_eof: false,
             }
         ));
         for (value, expected) in [("5", 5), ("120", 120)] {
@@ -1404,7 +1433,7 @@ mod local_diagnostics {
                     .unwrap();
             assert!(matches!(
                 options.command,
-                Command::VirtualCdj { seconds, root_count: true } if seconds == expected
+                Command::VirtualCdj { seconds, root_count: true, .. } if seconds == expected
             ));
         }
     }

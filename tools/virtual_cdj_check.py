@@ -6,6 +6,7 @@ It never reads a library. Run with Python 3.10+ and a path to the full CLI.
 """
 
 import argparse
+import json
 import os
 import select
 import socket
@@ -87,14 +88,16 @@ def root_session(query, server, compact):
         assert conn.recv(1) == b""
 
 
-def trial(cli, query, check, compact=True):
+def trial(cli, query, check, supervised, compact=True):
     with ExitStack() as stack:
         server = bind(stack, socket.SOCK_STREAM, 0)
         discovery = bind(stack, socket.SOCK_DGRAM, 50000)
         status = bind(stack, socket.SOCK_DGRAM, 50002)
-        command = [cli, "-vvv", "virtual-cdj", "--seconds", "5"]
+        command = [cli, "-vvv", "virtual-cdj", "--seconds", "45" if supervised else "5"]
         if check:
             command.append("--root-count")
+        if supervised:
+            command.append("--stop-on-stdin-eof")
         start = time.monotonic()
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env=dict(os.environ, RUST_LOG="trace")) as child:
@@ -105,6 +108,10 @@ def trial(cli, query, check, compact=True):
                 assert b"Prolink Test Deck" in announce and b"Prolink Test Deck" in state
                 if check:
                     root_session(query, server, compact)
+                if supervised:
+                    # The Tk owner pipe is closed by communicate(). Let the
+                    # final event reach stdout before asking the helper to stop.
+                    time.sleep(0.35)
                 out, errors = child.communicate(timeout=7)
                 assert child.returncode == 0, errors
             finally:
@@ -112,10 +119,16 @@ def trial(cli, query, check, compact=True):
                     child.kill()
                     child.wait()
         elapsed = time.monotonic() - start
-        assert 4.8 <= elapsed <= 12
+        assert elapsed < 10 if supervised else 4.8 <= elapsed <= 12
         assert not select.select([query, server], [], [], 0)[0], "unexpected database call"
         assert LABEL.encode() not in out + errors, "reported menu contents"
-        if check:
+        if supervised:
+            events = [json.loads(line) for line in out.splitlines()]
+            expected = [{"schema_version": 1, "event": "started"}]
+            if check:
+                expected.append({"schema_version": 1, "event": "linked", "server": 17, "categories": 8})
+            assert events == expected, events
+        elif check:
             assert b"Server 17 returned 8 top-level categories" in out, out
         else:
             assert b"categories" not in out, out
@@ -125,7 +138,7 @@ def trial(cli, query, check, compact=True):
                 sock.recvfrom(2048)
         assert not select.select([status, discovery], [], [], 0.45)[0], "traffic after exit"
         mode = ("compact" if compact else "padded") if check else "no database"
-        print(f"PASS {mode}, {elapsed:.2f} s")
+        print(f"PASS {mode}, {'owner stop' if supervised else 'timeout'}, {elapsed:.2f} s")
 
 
 if __name__ == "__main__":
@@ -134,10 +147,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     executable = parser.parse_args().cli.resolve(strict=True)
-    # One exclusive listener throughout. The port query side closes first
-    # and can leave a connection in TIME_WAIT between the two root checks.
+    # Keep one exclusive listener across trials. A completed query can
+    # leave the fixed TCP port in TIME_WAIT before the next trial starts.
     with ExitStack() as sockets:
         listener = bind(sockets, socket.SOCK_STREAM, 12523)
-        trial(executable, listener, check=False)
-        trial(executable, listener, check=True)
-        trial(executable, listener, check=True, compact=False)
+        trial(executable, listener, check=False, supervised=False)
+        trial(executable, listener, check=True, supervised=True)
+        trial(executable, listener, check=True, supervised=False, compact=False)
+        trial(executable, listener, check=False, supervised=True)
