@@ -63,6 +63,9 @@ jobs:
         run: |
           python -m unittest discover -s packaging -p test_verify_release.py
           python -m unittest discover -s packaging -p test_apple_release.py
+          # The Apple keychain step against stand-in tools; on the two Macs
+          # also its helpers against the real system tools. Skipped on Windows.
+          python -m unittest discover -s packaging -p test_apple_keychain.py
       - name: Check SwiftUI and run offline Mac desktop tests
         if: runner.os == 'macOS'
         run: |

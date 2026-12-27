@@ -164,15 +164,35 @@ for the two architectures. Restrict the `apple-signing` environment to the
 
 | Secret | Contents |
 | --- | --- |
-| `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD` | Base64 password-protected Developer ID Application identity and its password |
+| `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD` | Base64 of the binary, password-protected `.p12` with the Developer ID Application identity, and its password |
 | `APPLE_SIGN_ID`, `APPLE_TEAM_ID` | Signing certificate SHA-1 fingerprint and Apple team ID |
-| `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, `APPLE_API_KEY_P8` | App Store Connect issuer, key ID and Base64 private key |
+| `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, `APPLE_API_KEY_P8` | App Store Connect issuer, key ID and the private key: Base64 of the `.p8` file, or its PEM text |
 
 Both publisher jobs forward the seven secret names explicitly. The
 [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
 requires each name. Keep the values in the protected environment. A missing
 grant fails workflow validation, and the keychain script also rejects empty
 values before importing an identity.
+
+[`apple-keychain.sh`](apple-keychain.sh) checks both encodings before it
+creates a keychain or contacts any host: the `.p12` value must decode to a
+PKCS#12 file, and the `.p8` value must be, or decode to, a PEM private key
+that parses. A raw PEM key is never Base64-decoded, and a refusal names the
+secret, never a value. The step adds its temporary keychain in front of the
+keychain search list and restores the list when it ends, whether it succeeded
+or failed. [`test_apple_keychain.py`](test_apple_keychain.py) runs the step
+against stand-in tools, and its helpers against the real tools on both Mac
+package jobs.
+
+The Developer ID Application certificate identifies the team, not this app.
+The one that signed v0.8.4 belongs to team `Z5RR42UDV5`, has SHA-256
+`63416FCDCF2FA177AA346A85DDF8E0CA7B1090569EEE332D472C4EC0E5DFD633` and is
+valid until 23 January 2028. Releases signed before then keep working. Signing
+after that date needs a new certificate, with `APPLE_CERTIFICATE_P12`,
+`APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGN_ID` updated. Do not revoke the old
+certificate as part of a renewal: Apple stops software signed with a revoked
+Developer ID certificate from being installed or launched. A team can hold
+five Developer ID Application certificates.
 
 Only the signing step on each protected runner receives these values.
 It uses a temporary keychain, signs the CLI once and installs those same
