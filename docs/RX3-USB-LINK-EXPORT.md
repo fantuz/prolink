@@ -17,7 +17,8 @@ does not send a framebuffer, mix live software decks or write to a database.
   material you intend to share. Never select a home directory or a live music
   collection. Device names and IP addresses cannot authenticate a peer.
 - Close other DJ software using the same ports. Keep the export unchanged
-  while sharing. The network service reads the files directly.
+  while sharing. The network service reads the files directly and resolves
+  the catalog, settings, artwork and analysis inside the selected volume.
 
 ## Companion project
 

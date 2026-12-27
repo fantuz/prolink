@@ -256,14 +256,22 @@ impl Medium {
 
     /// Read a mounted rekordbox medium.
     ///
-    /// Fails if it holds no `export.pdb`: serving a medium we cannot enumerate
-    /// would put an empty library on the network, and a deck told a medium has
-    /// no tracks has no reason to offer it (F24).
+    /// Fails if it holds no `export.pdb` inside the volume. Serving a medium
+    /// we cannot enumerate would put an empty library on the network, and a
+    /// deck told a medium has no tracks has no reason to offer it (F24).
     pub fn from_volume(volume: &Path, slot: ServedSlot) -> crate::Result<Self> {
-        let pdb = std::fs::read(volume.join(Self::PDB_PATH))
-            .map_err(crate::Error::io("reading export.pdb"))?;
+        let root = volume
+            .canonicalize()
+            .map_err(crate::Error::io("resolving the classic export root"))?;
+        let path = local_asset(&root, Self::PDB_PATH).ok_or_else(|| {
+            crate::Error::io("reading export.pdb")(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Choose a classic export with PIONEER/rekordbox/export.pdb inside the volume.",
+            ))
+        })?;
+        let pdb = std::fs::read(path).map_err(crate::Error::io("reading export.pdb"))?;
         let library = Library::parse(&pdb)?;
-        let settings = Self::read_settings(volume);
+        let settings = Self::read_settings(&root);
 
         let volume_name = volume
             .file_name()
@@ -274,7 +282,7 @@ impl Medium {
             slot,
             library,
             folders: None,
-            root: Some(volume.to_path_buf()),
+            root: Some(root),
             volume_name,
             created: String::new(),
             settings,
@@ -736,6 +744,40 @@ mod tests {
             assert!(read_local_asset(&root, "/outside").is_none());
         }
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classic_catalog_must_stay_inside_the_volume() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let parent = plain_stick("classic-volume", 0, 4);
+        let volume = parent.join("export");
+        let catalog = volume.join(Medium::PDB_PATH);
+        fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        symlink(parent.join("cover.jpg"), &catalog).unwrap();
+
+        for result in [
+            Medium::open(&volume, ServedSlot::USB),
+            Medium::from_volume(&volume, ServedSlot::USB),
+        ] {
+            assert!(matches!(
+                result,
+                Err(crate::Error::Io {
+                    context: "reading export.pdb",
+                    ..
+                })
+            ));
+        }
+
+        fs::remove_file(&catalog).unwrap();
+        fs::write(&catalog, b"invalid").unwrap();
+        assert!(matches!(
+            Medium::from_volume(&volume, ServedSlot::USB),
+            Err(crate::Error::Medium(_))
+        ));
+        fs::remove_dir_all(parent).unwrap();
     }
 
     fn file_ids(medium: &Medium) -> Vec<u32> {
