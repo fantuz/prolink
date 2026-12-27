@@ -155,6 +155,20 @@ stapled filename and final digest.
 
 ### Release process
 
+The first Apple Silicon attempt uses `macos-15`. A rerun uses native
+`macos-26` for the same target. Intel stays on `macos-15-intel`. The
+[package workflow](../.github/workflows/package-cli.yml) and publisher
+have separate attempt counters. A package retry therefore leaves the
+publisher's first attempt on macOS 15. If a job times out waiting for a
+runner, wait for the run to finish and retry only that job. Retrying
+qualification alone reuses the signed artifact by ID.
+
+The Swift app still targets macOS 15.0. For Apple Silicon the bundle check
+also reads the minimum OS in both the launcher and the bundled CLI. A newer
+SDK is fine, but an unknown minimum or one above 15.0 fails the check.
+Record which OS actually ran the smoke tests. A pass on macOS 26 leaves
+runtime testing on macOS 15 unverified for that build.
+
 The [publisher](../.github/workflows/publish-cli.yml) accepts a successful
 push build of the current `fantuz/prolink` main commit and an unused
 version. Review the exact SHA, six native packages, source checks and

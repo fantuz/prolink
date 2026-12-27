@@ -41,7 +41,8 @@ jobs:
       github.event.workflow_run.head_sha == github.sha &&
       (inputs.target == 'x86_64-apple-darwin' || inputs.target == 'aarch64-apple-darwin')
     environment: apple-signing
-    runs-on: ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
+    # The publisher has its own attempt counter, independent of packaging.
+    runs-on: &mac_runner ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || github.run_attempt > 1 && 'macos-26' || 'macos-15' }}
     # Up to 45 minutes each for the ZIP pair and its separate disk image.
     timeout-minutes: 115
     outputs:
@@ -88,7 +89,7 @@ jobs:
   # Never run downloaded code on the runner with signing credentials.
   qualify:
     needs: sign
-    runs-on: ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: *mac_runner
     timeout-minutes: 20
     permissions:
       contents: read
