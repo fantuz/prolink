@@ -30,6 +30,7 @@ TARGETS = {
 APP_NAME = "ProlinkDesktop"
 MAC_APP = "Prolink Desktop.app"
 MAC_BUNDLE_ID = "com.github.fantuz.prolink-desktop"
+MAC_MINIMUM = "15.0"
 MAC_SMOKE_RESULT = b"PROLINK DESKTOP SMOKE OK\n"
 INSTALL_NAME = "Prolink Desktop"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\fantuz.ProlinkDesktop"
@@ -192,7 +193,7 @@ def mac_identity(version):
         "CFBundleDisplayName": INSTALL_NAME,
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
-        "LSMinimumSystemVersion": "15.0",
+        "LSMinimumSystemVersion": MAC_MINIMUM,
         "NSHighResolutionCapable": True,
         "NSLocalNetworkUsageDescription": (
             "Listen for DJ decks or share an export on the wired network you select."
@@ -208,7 +209,7 @@ def build_macos_bundle(app, arch, version, helpers, metadata):
         plistlib.dump(mac_identity(version), stream)
     sources = sorted((ROOT / "desktop" / "macos").glob("*.swift"))
     run("/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
-        "-target", f"{arch}-apple-macosx15.0", *sources, "-o", contents / "MacOS" / APP_NAME,
+        "-target", f"{arch}-apple-macosx{MAC_MINIMUM}", *sources, "-o", contents / "MacOS" / APP_NAME,
         timeout=240)
     # Never modify the CLI bytes when preparing the ad-hoc archive.
     shutil.copytree(helpers, resources / "helpers")
@@ -228,7 +229,7 @@ def check_macos_runtime(app):
             raise ValueError(f"Unexpected executable or link in app: {item}")
 
 
-def check_macos_dependencies(executable):
+def check_macos_dependencies(executable, arch):
     libraries = run("/usr/bin/otool", "-L", executable, capture=True).decode().splitlines()[1:]
     if not libraries:
         raise ValueError("Missing Mac dependency information")
@@ -238,6 +239,15 @@ def check_macos_dependencies(executable):
                 or re.fullmatch(r"@rpath/libswift[A-Za-z0-9_]+\.dylib", path))):
             raise ValueError(f"Unexpected Mac library: {path}")
     commands = run("/usr/bin/otool", "-l", executable, capture=True).decode()
+    if arch == "arm64":
+        # A newer SDK is fine. Both single-slice binaries must still load
+        # on the minimum system advertised in the app's Info.plist.
+        versions = re.findall(r"^[ \t]+minos[ \t]+(\d+(?:\.\d+){0,2})[ \t]*$", commands, re.MULTILINE)
+        if len(versions) != 1:
+            raise ValueError(f"Missing or ambiguous minimum macOS version: {executable}")
+        minimum = tuple(map(int, versions[0].split(".")))
+        if minimum > (*map(int, MAC_MINIMUM.split(".")), 0):
+            raise ValueError(f"Unsupported minimum macOS {versions[0]}: {executable}")
     for path in re.findall(r"^\s+path (.+?) \(offset \d+\)$", commands, re.MULTILINE):
         if path.rstrip("/") not in {"/usr/lib/swift", "@executable_path/../Frameworks"}:
             raise ValueError(f"Unexpected Mac runtime search path: {path}")
@@ -259,7 +269,7 @@ def verify_macos_bundle(app, arch, version, helpers, *, team=None):
             raise ValueError(f"Missing Finder executable: {executable}")
         if run("/usr/bin/lipo", "-archs", executable, capture=True).decode().split() != [arch]:
             raise ValueError(f"Wrong native architecture: {executable}")
-        check_macos_dependencies(executable)
+        check_macos_dependencies(executable, arch)
         run("/usr/bin/codesign", "--verify", "--strict", executable)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     signature = subprocess.run(

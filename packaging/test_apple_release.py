@@ -27,6 +27,24 @@ def member(bundle, name, contents, mode=stat.S_IFREG | 0o755):
 
 
 class SigningWorkflowTests(unittest.TestCase):
+    def test_only_apple_silicon_uses_the_retry_image(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        package = (workflows / "package-cli.yml").read_text(encoding="utf-8")
+        worker = (workflows / "apple-release.yml").read_text(encoding="utf-8")
+        # The matrix keeps its original first-attempt labels. No extra jobs.
+        self.assertIn("os: macos-15, target: aarch64-apple-darwin", package)
+        self.assertIn("os: macos-15-intel, target: x86_64-apple-darwin", package)
+        retry = "github.run_attempt > 1 && 'macos-26'"
+        self.assertIn(f"matrix.target == 'aarch64-apple-darwin' && {retry} || matrix.os", package)
+        sign, qualify = worker.split("\n  qualify:\n")
+        self.assertIn("runs-on: &mac_runner", sign)
+        self.assertIn(
+            f"inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || {retry} || 'macos-15'", sign
+        )
+        self.assertIn("runs-on: *mac_runner", qualify)
+        self.assertIn("    needs: sign\n", qualify)
+        self.assertNotIn("secrets.", qualify)
+
     def test_both_callers_forward_only_the_required_environment_secrets(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
         caller = (workflows / "publish-cli.yml").read_text(encoding="utf-8")
@@ -368,20 +386,32 @@ class SigningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bundled runtime"):
                 desktop.check_macos_runtime(root)
 
+    def test_apple_silicon_rejects_a_higher_or_unknown_minimum_os(self):
+        system = b"Helper:\n\t/usr/lib/libSystem.B.dylib (x)\n"
+        supported = ("11.0", "14.6.1", "15.0", "15.0.0")
+        for version in (*supported, "15.0.1", "15.1", "26.0", "unknown", "", "14.0\n    minos 15.0"):
+            commands = f"      cmd LC_BUILD_VERSION\n    minos {version}\n      sdk 26.0\n".encode()
+            with self.subTest(version=version), patch.object(desktop, "run", side_effect=[system, commands]):
+                if version in supported:
+                    desktop.check_macos_dependencies("helper", "arm64")
+                else:
+                    with self.assertRaisesRegex(ValueError, "minimum macOS"):
+                        desktop.check_macos_dependencies("helper", "arm64")
+
     def test_mac_binaries_accept_system_libraries_and_reject_external_paths(self):
         system = b"Launcher:\n\t/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI (x)\n"
         system += b"\t@rpath/libswiftCore.dylib (x)\n\t/usr/lib/libSystem.B.dylib (x)\n"
         paths = b"  path /usr/lib/swift (offset 12)\n"
         with patch.object(desktop, "run", side_effect=[system, paths]):
-            desktop.check_macos_dependencies("launcher")
+            desktop.check_macos_dependencies("launcher", "x86_64")
         for library in [b"/opt/homebrew/lib/brew.dylib", b"/usr/local/lib/tk.dylib",
                         b"@rpath/libpython.dylib", b"/usr/lib/../local/lib/libfoo.dylib"]:
             with self.subTest(library=library), patch.object(desktop, "run", return_value=system + library):
                 with self.assertRaisesRegex(ValueError, "Unexpected Mac library"):
-                    desktop.check_macos_dependencies("helper")
+                    desktop.check_macos_dependencies("helper", "x86_64")
         with patch.object(desktop, "run", side_effect=[system, paths + b"  path /usr/local/lib (offset 12)\n"]):
             with self.assertRaisesRegex(ValueError, "search path"):
-                desktop.check_macos_dependencies("launcher")
+                desktop.check_macos_dependencies("launcher", "x86_64")
 
     def test_signature_requires_team_runtime_and_secure_timestamp(self):
         signer = "ABCDEFGHIJ"

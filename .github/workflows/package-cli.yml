@@ -31,7 +31,9 @@ concurrency:
 jobs:
   package:
     name: Package ${{ matrix.target }} (${{ matrix.mode }})
-    runs-on: ${{ matrix.os }}
+    # Keep the same target and artifact names. A targeted rerun can use
+    # the other native Apple Silicon image without another matrix row.
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && github.run_attempt > 1 && 'macos-26' || matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
