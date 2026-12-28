@@ -11,7 +11,7 @@ build as the portable ZIP for its platform; it does not download a helper.
 
 ## Getting started on Mac
 
-Open the DMG for your processor, drag **Prolink Desktop** to **Applications**
+Open the universal DMG on either processor, drag **Prolink Desktop** to **Applications**
 and eject the image. You can also extract the ZIP. Keep the app intact.
 It includes the Rust helper and needs no Homebrew, Python or Tcl/Tk setup.
 
@@ -27,6 +27,19 @@ Opening a role does not start LINK. Launch options still work, for example
 | Review the wired source | Share export → Review sharing… | Share export → Start sharing |
 | Browse test data | Load demo | Try demo |
 | Open a folder or read a track | Open selection or Test track load | Open / test load |
+
+### If the Mac window does not appear
+
+Check which copy you opened. Version 0.8.4 used a bundled Python/Tk launcher.
+Quit the old copy in Activity Monitor before starting the native app in
+Applications. Avoid opening both versions together. A normal first launch
+shows the window before validating the helper and starts no LINK traffic.
+
+If the app stops responding, select **ProlinkDesktop** in Activity Monitor and
+choose **Sample Process** from its More menu. Note the app version, macOS
+version, processor and whether a window appeared. Remove private paths and
+names before sharing a sample. If ordinary Quit fails, force quit that copy
+only. When sharing, check the decks before disconnecting media.
 
 ## Check an export offline
 

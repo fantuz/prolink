@@ -3,6 +3,7 @@
 // Accessibility permission, window titles, or access to signing credentials.
 import AppKit
 import CoreGraphics
+import Darwin
 
 private struct Failure: Error, CustomStringConvertible {
     let description: String
@@ -86,7 +87,7 @@ enum LaunchCheck {
         guard app.isTerminated else { throw Failure("Normal Quit did not finish in eight seconds.") }
         print(String(format: "Finder launch %.2f s, idle CPU %.1f%% of one core, Quit %.2f s",
                      launch, percent, now - requested))
-        guard (0..<25).contains(percent) else { throw Failure("Unexpected CPU use at idle.") }
+        guard percent >= 0 && percent < 25 else { throw Failure("Unexpected CPU use at idle.") }
     }
 
     static func main() async {

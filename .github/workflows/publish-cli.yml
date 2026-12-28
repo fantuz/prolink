@@ -78,15 +78,13 @@ jobs:
             test "$row" = "completed:success"
           done
 
-  intel:
+  mac:
     needs: plan
     if: needs.plan.outputs.tag != ''
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/apple-release.yml
-    with:
-      target: x86_64-apple-darwin
     # The reusable workflow needs explicit grants even for environment secrets.
     secrets:
       APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -97,26 +95,8 @@ jobs:
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
 
-  arm:
-    needs: plan
-    if: needs.plan.outputs.tag != ''
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/apple-release.yml
-    with:
-      target: aarch64-apple-darwin
-    secrets:
-      APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGN_ID: ${{ secrets.APPLE_SIGN_ID }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-
   publish:
-    needs: [plan, intel, arm]
+    needs: [plan, mac]
     if: needs.plan.outputs.tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -132,23 +112,17 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      - name: Require both qualified Mac artifact IDs
+      - name: Require the universal package tested by both native jobs
         env:
-          INTEL_ID: ${{ needs.intel.outputs.artifact }}
-          ARM_ID: ${{ needs.arm.outputs.artifact }}
+          ARTIFACT_ID: ${{ needs.mac.outputs.artifact }}
         run: |
-          [[ "$INTEL_ID" =~ ^[1-9][0-9]*$ && "$ARM_ID" =~ ^[1-9][0-9]*$ && "$INTEL_ID" != "$ARM_ID" ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           test "v$(cat VERSION)" = "$RELEASE_TAG"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.intel.outputs.artifact }}
-          path: signed/x86_64-apple-darwin
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.arm.outputs.artifact }}
-          path: signed/aarch64-apple-darwin
+          artifact-ids: ${{ needs.mac.outputs.artifact }}
+          path: signed/universal-apple-darwin
           merge-multiple: true
       - name: Download and verify the CLI and Desktop matrix
         env:

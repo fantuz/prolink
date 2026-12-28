@@ -33,7 +33,7 @@ jobs:
     name: Package ${{ matrix.target }} (${{ matrix.mode }})
     # Keep the same target and artifact names. A targeted rerun can use
     # the other native Apple Silicon image without another matrix row.
-    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && github.run_attempt > 1 && 'macos-26' || matrix.os }}
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && 'macos-26' || matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -65,6 +65,7 @@ jobs:
         run: |
           python -m unittest discover -s packaging -p test_verify_release.py
           python -m unittest discover -s packaging -p test_apple_release.py
+          python -m unittest discover -s packaging -p test_macos_universal.py
           # The Apple keychain step against stand-in tools; on the two Macs
           # also its helpers against the real system tools. Skipped on Windows.
           python -m unittest discover -s packaging -p test_apple_keychain.py

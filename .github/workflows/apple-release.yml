@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Sign and qualify a Prolink Mac release
+name: Sign and qualify the universal Prolink Mac release
 
 on:
   workflow_call:
-    inputs:
-      target:
-        required: true
-        type: string
     secrets:
       APPLE_CERTIFICATE_P12: {required: true}
       APPLE_CERTIFICATE_PASSWORD: {required: true}
@@ -27,7 +23,7 @@ permissions:
 env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
   PACKAGE_RUN: ${{ github.event.workflow_run.id }}
-  TARGET: ${{ inputs.target }}
+  TARGET: universal-apple-darwin
 
 jobs:
   sign:
@@ -38,11 +34,9 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.path == '.github/workflows/package-cli.yml' &&
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_sha == github.sha &&
-      (inputs.target == 'x86_64-apple-darwin' || inputs.target == 'aarch64-apple-darwin')
+      github.event.workflow_run.head_sha == github.sha
     environment: apple-signing
-    # The publisher has its own attempt counter, independent of packaging.
-    runs-on: &mac_runner ${{ inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || github.run_attempt > 1 && 'macos-26' || 'macos-15' }}
+    runs-on: macos-15-intel
     # Up to 45 minutes each for the ZIP pair and its separate disk image.
     timeout-minutes: 115
     outputs:
@@ -55,7 +49,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.10'
-      - name: Recheck the release tip and fetch only the tested package pair
+      - name: Verify the tip and join both native pairs before loading signing credentials
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -65,8 +59,12 @@ jobs:
           tag="v$(cat VERSION)"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq "map(select(.ref == \"refs/tags/$tag\")) | length")" = 0
-          gh run download "$PACKAGE_RUN" --name "prolink-$TARGET-live-$RELEASE_SHA" --dir cli
-          gh run download "$PACKAGE_RUN" --name "prolink-desktop-$TARGET-$RELEASE_SHA" --dir desktop-in
+          for cpu in x86_64-apple-darwin aarch64-apple-darwin; do
+            for name in "prolink-$cpu-live-$RELEASE_SHA" "prolink-desktop-$cpu-$RELEASE_SHA"; do
+              gh run download "$PACKAGE_RUN" --name "$name" --dir "incoming/$name"
+            done
+          done
+          python3 -B packaging/apple_release.py join "$TARGET" "$RELEASE_SHA"
       - name: Require Developer ID, Apple acceptance and stapled Desktop and DMG tickets
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -80,7 +78,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: signed
         with:
-          name: signed-${{ inputs.target }}-${{ github.run_attempt }}
+          name: signed-universal-apple-darwin-${{ github.run_attempt }}
           path: signed/
           if-no-files-found: error
           compression-level: 0
@@ -89,11 +87,22 @@ jobs:
   # Never run downloaded code on the runner with signing credentials.
   qualify:
     needs: sign
-    runs-on: *mac_runner
+    name: Verify ${{ matrix.arch }} launch and tickets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x86_64, os: macos-15-intel}
+          - {arch: arm64, os: macos-15}
+    runs-on: >-
+      ${{ matrix.arch == 'arm64' &&
+          (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          'macos-26' || matrix.os }}
     timeout-minutes: 20
     permissions:
       contents: read
     env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
       ARTIFACT_ID: ${{ needs.sign.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

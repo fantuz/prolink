@@ -11,7 +11,8 @@ umask 077
    ${GITHUB_EVENT_NAME:-} == workflow_run &&
    ${RELEASE_SHA:-} =~ ^[0-9a-f]{40}$ && ${GITHUB_SHA:-} == "$RELEASE_SHA" &&
    $(git rev-parse HEAD) == "$RELEASE_SHA" && ${1:-} == python3 &&
-   ${2:-} == -B && ${3:-} == packaging/apple_release.py && ${4:-} == sign ]] || {
+   ${2:-} == -B && ${3:-} == packaging/apple_release.py && ${4:-} == sign &&
+   ${5:-} == universal-apple-darwin && ${6:-} == "$RELEASE_SHA" && $# == 6 ]] || {
     echo 'A reviewed prolink release on main is required.' >&2
     exit 1
 }

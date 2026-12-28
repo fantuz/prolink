@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Sign one Mac CPU's ZIPs and disk image. Only the separate qualify job runs them."""
+"""Join tested Intel and Apple Silicon builds. Only native qualification runs the signed code."""
 
 import argparse
 from contextlib import contextmanager
@@ -22,8 +22,9 @@ import zipfile
 
 from desktop import package_desktop as desktop
 import package_cli
+import macos_universal as universal
 
-TARGETS = ("x86_64-apple-darwin", "aarch64-apple-darwin")
+TARGETS = tuple(universal.ARCHES.values())
 RECEIPT = "macos-receipt.json"
 RESOURCES = "Contents/Resources"
 HELPER = f"{RESOURCES}/helpers/prolink"
@@ -105,12 +106,14 @@ def unpack_app(archive, directory):
     return app
 
 
-def replace_cli(original, signed, helper):
-    """Replace only bin/prolink, retaining vendored sources, build records and file modes."""
+def replace_cli(original, signed, helper, record=None):
+    """Preserve vendored sources and include both native build records in a joined ZIP."""
     with zipfile.ZipFile(original) as source, zipfile.ZipFile(signed, "x") as result:
         for info in source.infolist():
             if info.filename == "bin/prolink":
                 package_cli.add_file(result, helper, info.filename, executable=True)
+            elif info.filename == "BUILD.json" and record is not None:
+                result.writestr(copy.copy(info), json.dumps(record, indent=2) + "\n")
             else:
                 with source.open(info) as src, result.open(copy.copy(info), "w") as dst:
                     shutil.copyfileobj(src, dst)
@@ -146,7 +149,9 @@ def verify_pair(folder, sha, version, target, originals=None):
     evidence = json.loads((folder / RECEIPT).read_bytes())
     submission = submission_id(evidence["id"])
     inputs = evidence["input_sha256"]
-    require(isinstance(inputs, dict) and set(inputs) == {cli_name, app_name}
+    joined = target == universal.TARGET
+    expected_names = {n for cpu in TARGETS for n in names(sha, version, cpu)} if joined else {cli_name, app_name}
+    require(isinstance(inputs, dict) and set(inputs) == expected_names
             and all(re.fullmatch("[0-9a-f]{64}", value) for value in inputs.values()),
             "Invalid digests of the tested packages")
     check_bundle_paths(app)
@@ -168,13 +173,17 @@ def verify_pair(folder, sha, version, target, originals=None):
         require(isinstance(ticket, dict) and ticket.get("id") != submission,
                 "Expected a separate disk image submission")
         expected["dmg"] = image_receipt(image, ticket.get("id"))
+    if joined:
+        expected["slices"] = universal.verify_products(cli, app, originals, sha, version)
     require(evidence == expected, "Apple receipt mismatch")
-    require(inputs[cli_name] != evidence["cli_sha256"] and inputs[app_name] != evidence["desktop_sha256"],
+    require(evidence["cli_sha256"] not in inputs.values() and evidence["desktop_sha256"] not in inputs.values(),
             "Signing did not replace both ad-hoc inputs")
     if originals is not None:
-        require(evidence["input_sha256"] == {p.name: desktop.digest(p) for p in originals},
+        paths = [p for pair in originals for p in pair] if joined else originals
+        require(evidence["input_sha256"] == {p.name: desktop.digest(p) for p in paths},
                 "Apple receipt does not match the tested packages")
-        check_sources(originals[0], cli)
+        if not joined:
+            check_sources(originals[0], cli)
     return evidence
 
 
@@ -292,10 +301,45 @@ def prepare_inputs(target, sha, version, work, cli_dir, desktop_dir):
     return original_cli, original_app, app, helper
 
 
+def native_pairs(sha, version):
+    return [(Path("incoming") / f"prolink-{cpu}-live-{sha}" / cli,
+             Path("incoming") / f"prolink-desktop-{cpu}-{sha}" / app)
+            for cpu in TARGETS for cli, app in [names(sha, version, cpu)]]
+
+
+def join_release(sha, version, work, stage):
+    """No signing identity, keychain, notary access or downloaded program execution."""
+    pairs = native_pairs(sha, version)
+    native = {}
+    for (arch, cpu), (cli, desktop_zip) in zip(universal.ARCHES.items(), pairs, strict=True):
+        folder = work / arch
+        folder.mkdir()
+        _, _, native[arch], _ = prepare_inputs(cpu, sha, version, folder, cli.parent, desktop_zip.parent)
+    record, _ = universal.inspect_inputs(pairs, sha, version)
+    stage.mkdir()
+    app, helper = universal.join_app(native, stage / "Submit")
+    desktop.check_macos_runtime(app)
+    (stage / "BUILD.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    (stage / "input.json").write_text(json.dumps(
+        {p.name: desktop.digest(p) for pair in pairs for p in pair}), encoding="ascii")
+    print("Joined and verified both native launchers and CLI executables before signing")
+
+
 def sign_release(target, sha, version, work, out):
-    original_cli, original_app, app, helper = prepare_inputs(
-        target, sha, version, work, Path("cli"), Path("desktop-in"))
-    arch = desktop.TARGETS[target][0]
+    require(target == universal.TARGET, "Only the verified universal package may be signed")
+    stage = Path("joined").resolve()
+    app, helper = stage / "Submit" / desktop.MAC_APP, stage / "Submit" / "prolink"
+    pairs = native_pairs(sha, version)
+    inputs = json.loads((stage / "input.json").read_bytes())
+    record = json.loads((stage / "BUILD.json").read_bytes())
+    require(inputs == {p.name: desktop.digest(p) for pair in pairs for p in pair}
+            and record["source_commit"] == sha and record["target"] == target,
+            "Prepared build identity changed")
+    for binary, path in (("launcher", app / universal.LAUNCHER), ("prolink", helper)):
+        require(universal.slices(path.read_bytes()) ==
+                {arch: record["tested_slices"][arch][binary] for arch in universal.ARCHES},
+                "Prepared slices changed before signing")
+    arch = "universal"
     cli_name, app_name = names(sha, version, target)
     sign(helper, identifier="com.github.fantuz.prolink")
     hashes = {"prolink": desktop.digest(helper)}
@@ -311,7 +355,7 @@ def sign_release(target, sha, version, work, out):
     desktop.run("/usr/bin/xcrun", "stapler", "validate", app)
     out.mkdir()
     signed_cli, signed_app = out / cli_name, out / app_name
-    replace_cli(original_cli, signed_cli, helper)
+    replace_cli(pairs[0][0], signed_cli, helper, record)
     desktop.run("/usr/bin/ditto", "-c", "-k", "--keepParent", app, signed_app)
     reopened = unpack_app(signed_app, work / "Check")
     desktop.run("/usr/bin/xcrun", "stapler", "validate", reopened)
@@ -321,12 +365,13 @@ def sign_release(target, sha, version, work, out):
         "status": "Accepted", "signing": "Developer ID Application", "stapled": desktop.MAC_APP,
         "cli_sha256": desktop.digest(signed_cli), "desktop_sha256": desktop.digest(signed_app),
         "helper_sha256": hashes["prolink"],
-        "input_sha256": {p.name: desktop.digest(p) for p in (original_cli, original_app)},
+        "input_sha256": inputs,
+        "slices": universal.verify_products(signed_cli, signed_app, None, sha, version),
     }
     if requires_dmg(version):
         evidence["dmg"] = sign_image(reopened, signed_app.with_suffix(".dmg"), work)
     (out / RECEIPT).write_text(json.dumps(evidence, indent=2) + "\n", encoding="ascii")
-    verify_pair(out, sha, version, target, (original_cli, original_app))
+    verify_pair(out, sha, version, target, pairs)
 
 
 def qualify(target, sha, version, work, folder):
@@ -339,7 +384,7 @@ def qualify(target, sha, version, work, folder):
     team = desktop.verify_developer_id(helper)
     # Only this job, on a new Mac without the protected environment, runs code.
     package_cli.check_archive(folder / cli_name, work, [(helper, False)], wired=False)
-    arch = desktop.TARGETS[target][0]
+    arch = "universal" if target == universal.TARGET else desktop.TARGETS[target][0]
     helpers = {"prolink": evidence["helper_sha256"]}
     app = desktop.qualify_macos_archive(folder / app_name, work, arch, version, helpers, team=team)
     if requires_dmg(version):
@@ -348,17 +393,26 @@ def qualify(target, sha, version, work, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("preflight", "sign", "qualify"))
-    parser.add_argument("target", choices=TARGETS)
+    parser.add_argument("operation", choices=("preflight", "join", "sign", "qualify"))
+    parser.add_argument("target", choices=(*TARGETS, universal.TARGET))
     parser.add_argument("sha")
     args = parser.parse_args()
-    require(sys.platform == "darwin" and platform.machine() == desktop.TARGETS[args.target][0],
-            "Native Mac required")
+    if args.operation == "preflight":
+        require(args.target in TARGETS, "Expected native inputs")
+        cpu = desktop.TARGETS[args.target][0]
+    else:
+        require(args.target == universal.TARGET, "Expected a universal Mac release")
+        cpu = os.environ["EXPECTED_ARCH"] if args.operation == "qualify" else "x86_64"
+    require(sys.platform == "darwin" and cpu in universal.ARCHES and platform.machine() == cpu,
+            "Wrong native Mac runner")
     version = Path("VERSION").read_text(encoding="ascii").strip()
     require(re.fullmatch(r"\d+\.\d+\.\d+", version) and re.fullmatch("[0-9a-f]{40}", args.sha)
             and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == args.sha,
             "Unexpected release revision")
     with tempfile.TemporaryDirectory(prefix="prolink-apple-") as path:
+        if args.operation == "join":
+            join_release(args.sha, version, Path(path), Path("joined").resolve())
+            return
         if args.operation == "preflight":
             work = Path(path)
             _, _, app, helper = prepare_inputs(args.target, args.sha, version, work, Path("dist"), Path("desktop-dist"))

@@ -65,11 +65,12 @@ Choose **Prolink Desktop** for a graphical app. These links download the latest 
 | System | Intel / AMD 64-bit | Arm64 |
 | --- | --- | --- |
 | Windows | [x64 installer](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-pc-windows-msvc-setup.exe) | [Arm64 installer](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-pc-windows-msvc-setup.exe) |
-| macOS | [Intel ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-apple-darwin.zip) | [Apple silicon ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-apple-darwin.zip) |
 | Linux | [x86-64 tar.gz](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-x86_64-unknown-linux-gnu.tar.gz) | [Arm64 tar.gz](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-aarch64-unknown-linux-gnu.tar.gz) |
 
-For Macs, the [latest release table](https://github.com/fantuz/prolink/releases/latest)
-also lists **macOS DMG** when available. Both formats contain the same Desktop app.
+**macOS 15 or later** · [Universal DMG](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-universal-apple-darwin.dmg) · [Universal app ZIP](https://github.com/fantuz/prolink/releases/latest/download/Prolink-Desktop-universal-apple-darwin.zip) · [Universal CLI](https://github.com/fantuz/prolink/releases/latest/download/prolink-universal-apple-darwin.zip)
+
+The same download runs natively on Intel and Apple Silicon. Older versions
+have separate downloads in their [release tables](https://github.com/fantuz/prolink/releases).
 
 For terminal use, choose a **portable CLI ZIP** under [Releases → Assets](https://github.com/fantuz/prolink/releases). Check the download against `SHA256SUMS`. GitHub's **Source code** archives are for developers.
 
@@ -162,7 +163,7 @@ version-free name, so scripts can fetch
   account from the release's Desktop column. Setup adds a Start menu shortcut
   and uninstall entry. It does not add a system service or modify firewall rules.
 - **macOS 15+ on Intel or Apple Silicon** uses SwiftUI from v0.8.5. Open the
-  matching DMG and drag **Prolink Desktop.app** to **Applications**, then
+  universal DMG and drag **Prolink Desktop.app** to **Applications**, then
   eject the image. The ZIP contains the same app. Desktop runs without
   Homebrew, Python or Tcl/Tk. The Homebrew formula is optional for CLI users.
   Starting with v0.8.4, both the release app and

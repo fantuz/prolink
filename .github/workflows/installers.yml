@@ -53,7 +53,10 @@ jobs:
 
   unix:
     name: install.sh (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ matrix.os == 'macos-15' &&
+          (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          'macos-26' || matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false

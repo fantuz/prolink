@@ -15,7 +15,7 @@ CONFIG = {
     "script": "packaging/apple-keychain.sh", "library": "packaging/apple_signing_lib.sh",
     "repository": "fantuz/prolink", "ref": "refs/heads/main", "signer": "python3",
     "environment": {"GITHUB_EVENT_NAME": "workflow_run", "RELEASE_SHA": "c" * 40},
-    "arguments": ["python3", "-B", "packaging/apple_release.py", "sign", "aarch64-apple-darwin", "c" * 40],
+    "arguments": ["python3", "-B", "packaging/apple_release.py", "sign", "universal-apple-darwin", "c" * 40],
     "refused": [{"GITHUB_REF": "refs/heads/feature"}, {"GITHUB_REF": "refs/tags/v1.0.0"},
                 {"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"GITHUB_EVENT_NAME": "pull_request"},
                 {"RELEASE_SHA": "d" * 40}, {"RELEASE_SHA": "short"}, {"APPLE_API_KEY_P8": ""}],
