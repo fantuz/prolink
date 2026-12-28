@@ -95,9 +95,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
         Task {
             do {
-                try await Task.detached {
-                    try Helper(Control()).validate()
-                }.value
+                try await session.validateStartup()
                 session.navigate(options.initial)
                 session.validated = true
                 if options.smoke {
@@ -115,13 +113,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     private func present(_ window: NSWindow) {
         if window.isMiniaturized { window.deminiaturize(nil) }
+        // A saved frame can point at a display that is no longer connected.
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) }) {
+            window.center()
+        }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         if !window.isVisible { window.orderFrontRegardless() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let mainWindow, !flag { present(mainWindow) }
+        if let mainWindow { present(mainWindow) }
         return false
     }
 

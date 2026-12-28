@@ -78,6 +78,27 @@ final class Session: ObservableObject {
         failed = false
     }
 
+    // Validation also owns a child process. Quit must cancel and reap it,
+    // including a Quit received while its --version call is still starting.
+    func validateStartup() async throws {
+        let owner = Control()
+        control = owner
+        busy = true
+        defer { finish() }
+        try await Task.detached { try Helper(owner).validate() }.value
+        try check(!owner.cancelled, "Cancelled.")
+    }
+
+    private func finish() {
+        busy = false
+        stopping = false
+        service = nil
+        control = nil
+        let reply = onStopped
+        onStopped = nil
+        reply?()
+    }
+
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
@@ -134,12 +155,7 @@ final class Session: ObservableObject {
                     status += " Check the decks before unplugging."
                 }
             }
-            busy = false
-            stopping = false
-            self.service = nil
-            control = nil
-            onStopped?()
-            onStopped = nil
+            finish()
         }
     }
 

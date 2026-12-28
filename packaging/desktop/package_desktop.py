@@ -286,6 +286,14 @@ def verify_macos_bundle(app, arch, version, helpers, *, team=None):
     return launcher
 
 
+def normal_launch(app, stage):
+    """Test the no-arguments launch and normal Quit, independently of in-app smoke mode."""
+    observer = stage / "ProlinkLaunchCheck"
+    run("/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
+        ROOT / "packaging/desktop/LaunchCheck.swift", "-o", observer, timeout=120)
+    run(observer, app, timeout=55)
+
+
 def finder_smoke(app, result):
     """Do not trust `open`'s status alone; require the app's own evidence."""
     result.parent.mkdir(mode=0o700)
@@ -317,8 +325,8 @@ def qualify_macos_archive(release, stage, arch, version, helpers, *, team=None):
         run("/usr/bin/xcrun", "stapler", "validate", app)
         run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
     before = bundle_tree(app)
-    # Test Launch Services before a direct launch can register another instance
-    # with the same bundle ID. Require separate proof for both invocations.
+    # Use a genuine first launch before a smoke invocation can register a copy.
+    normal_launch(app, stage)
     finder_smoke(app, stage / "Finder Launch Evidence" / "completion.txt")
     direct = stage / "direct-completion.txt"
     run(launcher, "--smoke-test", "--smoke-result", direct, cwd=launcher.parent, timeout=35)
