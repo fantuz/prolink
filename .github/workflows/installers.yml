@@ -52,11 +52,11 @@ jobs:
       - run: python3 -m unittest discover -s packaging -p test_homebrew_formula.py
 
   unix:
-    name: install.sh (${{ matrix.os }})
+    name: install.sh (${{ matrix.os == 'macos-15-intel' && 'macOS Intel' || matrix.os == 'macos-15' && 'macOS Apple Silicon' || matrix.os }})
     runs-on: >-
-      ${{ matrix.os == 'macos-15' &&
-          (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
-          'macos-26' || matrix.os }}
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          (matrix.os == 'macos-15-intel' && 'macos-26-intel' ||
+           matrix.os == 'macos-15' && 'macos-26') || matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -70,6 +70,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check and record the native Mac runner
+        if: startsWith(matrix.os, 'macos-')
+        run: python3 -B packaging/macos_runner.py ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
       - name: Install, run, uninstall
         run: |
           set -eu

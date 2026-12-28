@@ -36,8 +36,10 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_sha == github.sha
     environment: apple-signing
-    runs-on: macos-15-intel
-    # Up to 45 minutes each for the ZIP pair and its separate disk image.
+    runs-on: >-
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          'macos-26-intel' || 'macos-15-intel' }}
+    # Allow up to 45 minutes each for the ZIP pair and the disk image.
     timeout-minutes: 115
     outputs:
       artifact: ${{ steps.signed.outputs.artifact-id }}
@@ -46,6 +48,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      - name: Check and record the native Mac runner
+        run: python3 -B packaging/macos_runner.py x86_64
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.10'
@@ -95,9 +99,9 @@ jobs:
           - {arch: x86_64, os: macos-15-intel}
           - {arch: arm64, os: macos-15}
     runs-on: >-
-      ${{ matrix.arch == 'arm64' &&
-          (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
-          'macos-26' || matrix.os }}
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          (matrix.os == 'macos-15-intel' && 'macos-26-intel' ||
+           matrix.os == 'macos-15' && 'macos-26') || matrix.os }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -109,6 +113,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+      - name: Check and record the native Mac runner
+        run: python3 -B packaging/macos_runner.py ${{ matrix.arch }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.10'

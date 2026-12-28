@@ -27,23 +27,72 @@ def member(bundle, name, contents, mode=stat.S_IFREG | 0o755):
 
 
 class SigningWorkflowTests(unittest.TestCase):
-    def test_only_apple_silicon_uses_the_retry_image(self):
+    def test_native_retry_selection(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        package = (workflows / "package-cli.yml").read_text(encoding="utf-8")
-        worker = (workflows / "apple-release.yml").read_text(encoding="utf-8")
-        # The matrix keeps its original first-attempt labels. No extra jobs.
+
+        def job(file, key):
+            source = (workflows / (file + ".yml")).read_text(encoding="utf-8")
+            return re.split(r"^  [\w-]+:$", source.split(f"\n  {key}:\n", 1)[1], 1, flags=re.M)[0]
+
+        package = job("package-cli", "package")
+        sign = job("apple-release", "sign")
+        qualify = job("apple-release", "qualify")
         self.assertIn("os: macos-15, target: aarch64-apple-darwin", package)
         self.assertIn("os: macos-15-intel, target: x86_64-apple-darwin", package)
-        sign, qualify = worker.split("\n  qualify:\n")
-        self.assertIn("runs-on: macos-15-intel", sign)
         self.assertIn("arch: arm64, os: macos-15", qualify)
         self.assertIn("arch: x86_64, os: macos-15-intel", qualify)
-        for step in (package, qualify):
-            self.assertIn("'macos-26' || matrix.os", step)
-            self.assertEqual(set(re.findall(r"endsWith\(github.run_attempt, '(\d)'\)", step)), set("02468"))
+        self.assertIn("'macos-26-intel' || 'macos-15-intel'", sign)
+        for step in (package, qualify, sign, job("ci", "portability"), job("offline-cli", "offline-cli"),
+                     job("installers", "unix"), job("homebrew", "brew")):
+            selector = step.split("runs-on: ", 1)[1].split("\n    timeout-minutes:", 1)[0]
+            self.assertEqual(re.findall(r"endsWith\(github.run_attempt, '(\d)'\)", selector), list("02468"))
+            self.assertIn("packaging/macos_runner.py", step)
+            self.assertNotIn("macos-latest", selector)
+            if step != sign:
+                self.assertIn("matrix.os == 'macos-15-intel' && 'macos-26-intel'", selector)
+                self.assertIn("|| matrix.os", selector)
+                if "macos-15," in step or "'macos-15'" in step.split("matrix:", 1)[1]:
+                    self.assertIn("matrix.os == 'macos-15' && 'macos-26'", selector)
+        self.assertLess(sign.index("packaging/macos_runner.py"), sign.index("apple_release.py join"))
         self.assertLess(sign.index("apple_release.py join"), sign.index("bash packaging/apple-keychain.sh"))
         self.assertIn("    needs: sign\n", qualify)
         self.assertNotIn("secrets.", qualify)
+
+    def test_native_mac_guard(self):
+        import macos_runner
+
+        for version in ("15.7.3", "26.1"):
+            for cpu in ("arm64", "x86_64"):
+                message = macos_runner.describe(cpu, version, cpu, False)
+                self.assertIn(version, message)
+                self.assertIn(cpu, message)
+        self.assertIn("Intel", macos_runner.describe("x86_64", "15.3", "x86_64", False))
+        for actual in (("26.1", "arm64", False), ("14.6", "x86_64", False),
+                       ("26.1", "x86_64", True), ("", "x86_64", False)):
+            with self.assertRaises(ValueError):
+                macos_runner.describe("x86_64", *actual)
+
+    def test_native_translation_query_only_allows_an_absent_key(self):
+        import errno
+        import macos_runner
+
+        with patch.object(macos_runner.ctypes, "CDLL") as lib, patch.object(macos_runner.ctypes, "get_errno") as err:
+            lib.return_value.sysctlbyname.return_value = -1
+            err.return_value = errno.ENOENT
+            self.assertFalse(macos_runner.is_translated())
+            err.return_value = errno.EPERM
+            with self.assertRaises(PermissionError):
+                macos_runner.is_translated()
+
+    def test_manual_image_build_does_not_cancel_or_publish_a_main_build(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        package = (workflows / "package-cli.yml").read_text(encoding="utf-8")
+        self.assertIn("options: [auto, '15', '26']", package)
+        self.assertIn("inputs.macos_image == '26'", package)
+        self.assertIn("inputs.macos_image != '15'", package)
+        self.assertIn("group: package-cli-${{ github.event_name }}-${{ github.ref }}", package)
+        publisher = (workflows / "publish-cli.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.workflow_run.event == 'push'", publisher)
 
     def test_one_caller_forwards_only_the_required_environment_secrets(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"

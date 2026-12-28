@@ -145,9 +145,26 @@ archives, the hashes of each tested slice, and the final signed slice hashes.
 
 ### Release process
 
-Each Mac builds and tests its own binaries. The Intel runner uses
-`macos-15-intel`. Apple Silicon uses `macos-15` on odd attempts and
-`macos-26` on even attempts. Each workflow has a separate counter.
+Each Mac builds and tests its own binaries. For a job that timed out
+without a runner or any steps, retry just that job after the run stops.
+Check the logs before retrying any failure that ran code. Do not resubmit
+a signed product when only the independent verification jobs need a retry.
+
+| Workflow attempt | Native Intel | Native Apple Silicon |
+| --- | --- | --- |
+| First and later odd attempts | `macos-15-intel` | `macos-15` |
+| Even attempts | `macos-26-intel` | `macos-26` |
+
+GitHub counts attempts per workflow, including retries of a different job.
+No extra matrix rows or automatic retries are scheduled. The Mac check
+reports the actual OS and CPU in the job summary and rejects translation.
+The signing job always uses native Intel. Both native verification jobs
+test the same signed artifact without access to the signing environment.
+
+To reproduce a result, run **Package Rust CLI** manually with
+`macos_image` set to `15` or `26` to pin both Mac jobs, including retries.
+This builds the usual six packages in a separate concurrency group. It cannot
+cancel a push build or trigger release signing.
 The minimum OS check covers both executables and both slices. A macOS 26
 run alone does not establish runtime coverage on macOS 15.
 
