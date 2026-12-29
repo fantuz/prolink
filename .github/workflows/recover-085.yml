@@ -29,9 +29,11 @@ jobs:
     if: >-
       github.repository == 'fantuz/prolink' &&
       github.ref == 'refs/heads/codex/prolink-085-macos27-recovery' &&
-      github.event.created == true
+      github.event.before == '5104f49e76a0d3d0c69d5e154294317ea28e4745'
     # Standard native Apple Silicon runner, with a separate toolchain image.
     runs-on: xcode-27
+    outputs:
+      attempt: ${{ steps.accepted.outputs.attempt }}
     timeout-minutes: 25
     permissions:
       actions: read
@@ -61,6 +63,7 @@ jobs:
           print('macOS', version, 'on Apple Silicon (arm64), native execution')
           PY
       - &accepted
+        id: accepted
         name: Check all original results and fetch the immutable signed artifact
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,8 +85,9 @@ jobs:
           assert "v" + Path("VERSION").read_text().strip() == tag == "v0.8.5"
           assert api("git/ref/heads/main")["object"]["sha"] == sha
           assert api("git/ref/" + os.environ["GITHUB_REF"][5:])["object"]["sha"] == tip
-          recovery = api("commits/" + tip)
-          assert [parent["sha"] for parent in recovery["parents"]] == [sha]
+          recovery = api("compare/" + sha + "..." + tip)
+          assert recovery["status"] == "ahead" and recovery["merge_base_commit"]["sha"] == sha
+          assert [c["sha"] for c in recovery["commits"]] == ["5104f49e76a0d3d0c69d5e154294317ea28e4745", tip]
           assert [(f["filename"], f["status"]) for f in recovery["files"]] == [
               (".github/workflows/recover-085.yml", "added")]
           assert not any(x["ref"] == "refs/tags/" + tag for x in api("git/matching-refs/tags/" + tag))
@@ -111,7 +115,10 @@ jobs:
           previous = api(origin)
           assert previous["head_sha"] == sha and previous["head_branch"] == "main"
           assert previous["path"] == ".github/workflows/publish-cli.yml" and previous["event"] == "workflow_run"
-          assert previous["run_attempt"] == 31 and previous["status"] == "completed" and previous["conclusion"] == "failure"
+          attempt = str(previous["run_attempt"])
+          if os.environ["DESTINATION"] != "signed":
+              assert os.environ["ORIGIN_ATTEMPT"] == attempt
+          assert previous["status"] == "completed" and previous["conclusion"] == "failure"
           jobs = {j["name"]: j for j in api(origin + "/jobs?per_page=100")["jobs"]}
           for name in ["plan", "mac / sign", "mac / Verify x86_64 launch and tickets"]:
               assert jobs[name]["conclusion"] == "success"
@@ -125,9 +132,11 @@ jobs:
           assert signed["id"] == artifact and signed["workflow_run"]["head_sha"] == sha and not signed["expired"]
           assert signed["digest"] == "sha256:" + os.environ["SIGNED_SHA256"]
           print("Verified main, the only workflow change, all six tested platforms, Intel qualification and the original signing job")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print("attempt=" + attempt, file=output)
           Path("recovery-inputs.json").write_text(json.dumps(dict(
               repository="https://github.com/fantuz/prolink", sourceCommit=sha, recoveryCommit=tip,
-              releaseTag=tag, inputRun=pkg, inputs=inputs, signingRun=release, signedID=artifact,
+              releaseTag=tag, inputRun=pkg, inputs=inputs, signingRun=release, originalAttempt=attempt, signedID=artifact,
               signedDigest=signed["digest"], intelJob=intel["id"], recoveryRun=os.environ["GITHUB_RUN_ID"],
               recoveryAttempt=os.environ["GITHUB_RUN_ATTEMPT"]), indent=2))
 
@@ -164,6 +173,7 @@ jobs:
       id-token: write
       attestations: write
     env:
+      ORIGIN_ATTEMPT: ${{ needs.qualify.outputs.attempt }}
       DESTINATION: signed/universal-apple-darwin
     steps:
       - *source
@@ -198,7 +208,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
-          test "$(gh api "repos/$GH_REPO/actions/runs/$SIGNING_RUN" --jq '[.status,.run_attempt] | join(":")')" = "completed:31"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$SIGNING_RUN" --jq '[.status,.run_attempt] | join(":")')" = "completed:$ORIGIN_ATTEMPT"
           test "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" --jq 'length')" = 0
           test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v0.8.5")] | length')" = 0
           shopt -s nullglob
