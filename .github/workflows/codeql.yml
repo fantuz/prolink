@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Advanced setup for fantuz/prolink. No Apple signing or release environment.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * 2'
+  workflow_dispatch:
+    inputs:
+      swift_only:
+        description: Scan only Swift
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  security-events: write
+
+# A Swift-only run must never displace a full scan.
+concurrency:
+  group: prolink-codeql-${{ github.event_name }}-${{ github.ref }}-${{ inputs.swift_only || false }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  other-languages:
+    name: Analyze (${{ matrix.language }})
+    if: github.event_name != 'workflow_dispatch' || !inputs.swift_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, python, ruby, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: '/language:${{ matrix.language }}'
+          wait-for-processing: true
+
+  swift-scope:
+    # A PR checkout is the proposed merge. Its first parent is the base.
+    # Missing history or a multi-commit push gets a full scan.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      scan: ${{ steps.select.outputs.scan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          scan=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == push ]] &&
+             [[ -n "$BASE" && "$BASE" == "$(git rev-parse --verify HEAD^1 2>/dev/null || true)" ]] &&
+             git diff --quiet HEAD^1 HEAD -- '*.swift' '.github/workflows/codeql.yml' 'packaging/macos_runner.py'; then
+            scan=false
+          fi
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+
+  swift:
+    needs: swift-scope
+    if: needs.swift-scope.outputs.scan == 'true'
+    name: Analyze (swift)
+    # Match the Mac package. Alternate native Intel images on individual retries.
+    runs-on: >-
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          'macos-26-intel' || 'macos-15-intel' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show selected toolchain
+        run: |
+          python3 -B packaging/macos_runner.py x86_64
+          xcodebuild -version
+          xcrun swiftc --version
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: swift
+          build-mode: manual
+      - name: Compile the app, offline checks and normal launch observer
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the real compiler selected by Xcode. Match package_desktop.py.
+          compiler="$(xcrun --find swiftc)"
+          SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export SDKROOT
+          flags=(-swift-version 5 -parse-as-library -target x86_64-apple-macosx15.0)
+          "$compiler" "${flags[@]}" -O -module-name ProlinkDesktop \
+            desktop/macos/*.swift -o "$RUNNER_TEMP/ProlinkDesktop"
+          "$compiler" "${flags[@]}" -module-name ProlinkChecks \
+            desktop/macos/{Reports,Runner,Helper}.swift desktop/macos/tests/Checks.swift \
+            -o "$RUNNER_TEMP/ProlinkChecks"
+          "$compiler" "${flags[@]}" -module-name ProlinkLaunchCheck \
+            packaging/desktop/LaunchCheck.swift -o "$RUNNER_TEMP/ProlinkLaunchCheck"
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: '/language:swift'
+          wait-for-processing: true
+      - name: Lint Swift sources without rewriting them
+        run: xcrun swift format lint --recursive desktop/macos packaging/desktop/LaunchCheck.swift
