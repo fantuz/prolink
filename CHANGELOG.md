@@ -13,10 +13,13 @@ by [`work_log/`](work_log/README.md).
 
 ### Desktop and installation
 
-- The macOS 15+ app uses SwiftUI for Share / Monitor, Test Deck and
-  Virtual CDJ. Each native build ships the same Rust CLI as its standalone
-  download. The release workflow verifies a separate notarized DMG for
-  Intel and Apple Silicon alongside the ZIPs.
+- On macOS 15 or later, use SwiftUI for Share / Monitor, Test Deck and
+  Virtual CDJ. Ship one universal app, CLI and disk image. Verify the native
+  builds before signing and test the same signed result on both CPUs.
+- Restore an off-screen window, bring it forward on reopen and cancel the
+  startup helper when quitting. Check a real first launch, idle CPU and Quit.
+- Preserve CPU-specific stable links and support both manifest formats in
+  the Homebrew generator. See the [release notes](releases/v0.8.5.md).
 - Windows C++ bridge builds keep media selection explicit. A drive letter
   cannot become an automatic mount identity. Unix device IDs are unchanged.
 

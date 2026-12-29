@@ -27,42 +27,89 @@ def member(bundle, name, contents, mode=stat.S_IFREG | 0o755):
 
 
 class SigningWorkflowTests(unittest.TestCase):
-    def test_only_apple_silicon_uses_the_retry_image(self):
+    def test_native_retry_selection(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        package = (workflows / "package-cli.yml").read_text(encoding="utf-8")
-        worker = (workflows / "apple-release.yml").read_text(encoding="utf-8")
-        # The matrix keeps its original first-attempt labels. No extra jobs.
+
+        def job(file, key):
+            source = (workflows / (file + ".yml")).read_text(encoding="utf-8")
+            return re.split(r"^  [\w-]+:$", source.split(f"\n  {key}:\n", 1)[1], 1, flags=re.M)[0]
+
+        package = job("package-cli", "package")
+        sign = job("apple-release", "sign")
+        qualify = job("apple-release", "qualify")
         self.assertIn("os: macos-15, target: aarch64-apple-darwin", package)
         self.assertIn("os: macos-15-intel, target: x86_64-apple-darwin", package)
-        retry = "github.run_attempt > 1 && 'macos-26'"
-        self.assertIn(f"matrix.target == 'aarch64-apple-darwin' && {retry} || matrix.os", package)
-        sign, qualify = worker.split("\n  qualify:\n")
-        self.assertIn("runs-on: &mac_runner", sign)
-        self.assertIn(
-            f"inputs.target == 'x86_64-apple-darwin' && 'macos-15-intel' || {retry} || 'macos-15'", sign
-        )
-        self.assertIn("runs-on: *mac_runner", qualify)
+        self.assertIn("arch: arm64, os: macos-15", qualify)
+        self.assertIn("arch: x86_64, os: macos-15-intel", qualify)
+        self.assertIn("'macos-26-intel' || 'macos-15-intel'", sign)
+        for step in (package, qualify, sign, job("ci", "portability"), job("offline-cli", "offline-cli"),
+                     job("installers", "unix"), job("homebrew", "brew")):
+            selector = step.split("runs-on: ", 1)[1].split("\n    timeout-minutes:", 1)[0]
+            self.assertEqual(re.findall(r"endsWith\(github.run_attempt, '(\d)'\)", selector), list("02468"))
+            self.assertIn("packaging/macos_runner.py", step)
+            self.assertNotIn("macos-latest", selector)
+            if step != sign:
+                self.assertIn("matrix.os == 'macos-15-intel' && 'macos-26-intel'", selector)
+                self.assertIn("|| matrix.os", selector)
+                if "macos-15," in step or "'macos-15'" in step.split("matrix:", 1)[1]:
+                    self.assertIn("matrix.os == 'macos-15' && 'macos-26'", selector)
+        self.assertLess(sign.index("packaging/macos_runner.py"), sign.index("apple_release.py join"))
+        self.assertLess(sign.index("apple_release.py join"), sign.index("bash packaging/apple-keychain.sh"))
         self.assertIn("    needs: sign\n", qualify)
         self.assertNotIn("secrets.", qualify)
 
-    def test_both_callers_forward_only_the_required_environment_secrets(self):
+    def test_native_mac_guard(self):
+        import macos_runner
+
+        for version in ("15.7.3", "26.1"):
+            for cpu in ("arm64", "x86_64"):
+                message = macos_runner.describe(cpu, version, cpu, False)
+                self.assertIn(version, message)
+                self.assertIn(cpu, message)
+        self.assertIn("Intel", macos_runner.describe("x86_64", "15.3", "x86_64", False))
+        for actual in (("26.1", "arm64", False), ("14.6", "x86_64", False),
+                       ("26.1", "x86_64", True), ("", "x86_64", False)):
+            with self.assertRaises(ValueError):
+                macos_runner.describe("x86_64", *actual)
+
+    def test_native_translation_query_only_allows_an_absent_key(self):
+        import errno
+        import macos_runner
+
+        with patch.object(macos_runner.ctypes, "CDLL") as lib, patch.object(macos_runner.ctypes, "get_errno") as err:
+            lib.return_value.sysctlbyname.return_value = -1
+            err.return_value = errno.ENOENT
+            self.assertFalse(macos_runner.is_translated())
+            err.return_value = errno.EPERM
+            with self.assertRaises(PermissionError):
+                macos_runner.is_translated()
+
+    def test_manual_image_build_does_not_cancel_or_publish_a_main_build(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        package = (workflows / "package-cli.yml").read_text(encoding="utf-8")
+        self.assertIn("options: [auto, '15', '26']", package)
+        self.assertIn("inputs.macos_image == '26'", package)
+        self.assertIn("inputs.macos_image != '15'", package)
+        self.assertIn("group: package-cli-${{ github.event_name }}-${{ github.ref }}", package)
+        publisher = (workflows / "publish-cli.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.workflow_run.event == 'push'", publisher)
+
+    def test_one_caller_forwards_only_the_required_environment_secrets(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
         caller = (workflows / "publish-cli.yml").read_text(encoding="utf-8")
         worker = (workflows / "apple-release.yml").read_text(encoding="utf-8")
-        intel = caller.split("\n  intel:\n", 1)[1].split("\n  arm:\n", 1)[0]
-        arm = caller.split("\n  arm:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        job = caller.split("\n  mac:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertEqual(caller.count("uses: ./.github/workflows/apple-release.yml"), 1)
+        self.assertIn("needs: [plan, mac]", caller)
         required = set(re.findall(r"^      (APPLE_\w+): \{required: true\}$", worker, re.M))
         consumed = set(re.findall(r"secrets\.(APPLE_\w+)", worker))
         self.assertEqual(len(consumed), 7)
         self.assertEqual(required, consumed)
         self.assertIn("    environment: apple-signing\n", worker)
         # Environment approval alone does not forward a reusable workflow's secrets.
-        for name, job in (("intel", intel), ("arm", arm)):
-            with self.subTest(job=name):
-                self.assertIn("    uses: ./.github/workflows/apple-release.yml\n", job)
-                self.assertIn("    secrets:\n", job)
-                forwarded = re.findall(r"^      (\w+): \$\{\{ secrets\.(\w+) \}\}$", job, re.M)
-                self.assertCountEqual(forwarded, [(key, key) for key in required])
+        self.assertIn("    secrets:\n", job)
+        forwarded = re.findall(r"^      (\w+): \$\{\{ secrets\.(\w+) \}\}$", job, re.M)
+        self.assertCountEqual(forwarded, [(key, key) for key in required])
 
 
 class MacReleaseFixture(unittest.TestCase):
@@ -219,7 +266,7 @@ class MacReleaseTests(MacReleaseFixture):
 
 
 class DiskImageTests(MacReleaseFixture):
-    tag = "v0.8.5"  # Synthetic next release. Never change the ZIP-only v0.8.4 fixture.
+    tag = "v0.8.5"  # The superseded two-CPU candidate must never be published.
 
     def test_native_qualification_cannot_skip_the_disk_image(self):
         folder = self.signed / self.arm
@@ -235,38 +282,6 @@ class DiskImageTests(MacReleaseFixture):
             verify.assert_called_once_with(next(folder.glob("*.dmg")), work / desktop.MAC_APP, work,
                                            "arm64", self.version, {"prolink": digest(work / "prolink")},
                                            team="ABCDEFGHIJ")
-
-    def test_mac_downloads_include_the_signed_zip_and_both_disk_image_names(self):
-        self.publish()
-        out = self.matrix.outgoing
-        report = json.loads((out / "release-manifest.json").read_bytes())
-        notes = (out / "NOTES.md").read_text(encoding="utf-8")
-        sums = out / "SHA256SUMS"
-        for package in report["desktop_packages"]:
-            target = package["target"]
-            self.assertIn(package["url"], notes)
-            if target not in apple.TARGETS:
-                self.assertNotIn("disk_image", package)
-                continue
-            image = package["disk_image"]
-            self.assertEqual(image["asset"], f"Prolink-Desktop-{self.version}-{target}.dmg")
-            self.assertEqual(image["stable_asset"], f"Prolink-Desktop-{target}.dmg")
-            self.assertEqual(image["sha256"], package["apple_notarization"]["dmg"]["sha256"])
-            self.assertEqual(image["size_bytes"], (out / image["asset"]).stat().st_size)
-            self.assertIn(f'[macOS DMG]({image["url"]})', notes)
-            for name in (image["asset"], image["stable_asset"]):
-                self.assertEqual(digest(out / name), image["sha256"])
-                self.assertIn(f'{image["sha256"]}  {name}', sums.read_text().splitlines())
-        response = Path("release.json")
-        assets = [{"name": p.name, "digest": "sha256:" + digest(p), "state": "uploaded"}
-                  for p in out.iterdir() if p.name != "NOTES.md"]
-        self.assertEqual(len(assets), 30)
-        response.write_text(json.dumps({"assets": assets}))
-        verify_assets(response, sums)
-        next(a for a in assets if a["name"].endswith(".dmg"))["digest"] = "sha256:" + "0" * 64
-        response.write_text(json.dumps({"assets": assets}))
-        with self.assertRaisesRegex(ValueError, "digest mismatch"):
-            verify_assets(response, sums)
 
     def test_missing_changed_or_unaccepted_disk_image_blocks_release(self):
         folder = self.signed / self.intel
@@ -287,15 +302,13 @@ class DiskImageTests(MacReleaseFixture):
             apple.verify_pair(folder, self.sha, self.version, self.intel)
         image.unlink()
         with self.assertRaisesRegex(ValueError, "Unexpected signed"):
-            self.publish()
+            apple.verify_pair(folder, self.sha, self.version, self.intel)
 
-    def test_all_four_apple_submissions_are_distinct(self):
-        arm = self.signed / self.arm / apple.RECEIPT
-        intel = self.signed / self.intel / apple.RECEIPT
-        record = json.loads(arm.read_bytes())
-        record["dmg"]["id"] = json.loads(intel.read_bytes())["id"]
-        arm.write_text(json.dumps(record))
-        with self.assertRaisesRegex(ValueError, "Duplicate Apple"):
+    def test_two_thin_packages_cannot_replace_the_universal_release(self):
+        # Even two valid native archive and DMG ticket pairs are insufficient.
+        for cpu in apple.TARGETS:
+            apple.verify_pair(self.signed / cpu, self.sha, self.version, cpu)
+        with self.assertRaisesRegex(ValueError, "single universal"):
             self.publish()
 
 
@@ -401,7 +414,10 @@ class SigningTests(unittest.TestCase):
     def test_mac_binaries_accept_system_libraries_and_reject_external_paths(self):
         system = b"Launcher:\n\t/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI (x)\n"
         system += b"\t@rpath/libswiftCore.dylib (x)\n\t/usr/lib/libSystem.B.dylib (x)\n"
-        paths = b"  path /usr/lib/swift (offset 12)\n"
+        paths = b"  cmd LC_VERSION_MIN_MACOSX\n cmdsize 16\n version 10.12\n  path /usr/lib/swift (offset 12)\n"
+        with patch.object(desktop, "run", side_effect=[system, paths.replace(b"10.12", b"15.1")]):
+            with self.assertRaisesRegex(ValueError, "minimum macOS"):
+                desktop.check_macos_dependencies("launcher", "x86_64")
         with patch.object(desktop, "run", side_effect=[system, paths]):
             desktop.check_macos_dependencies("launcher", "x86_64")
         for library in [b"/opt/homebrew/lib/brew.dylib", b"/usr/local/lib/tk.dylib",

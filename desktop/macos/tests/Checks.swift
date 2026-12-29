@@ -130,6 +130,13 @@ enum Checks {
         try rejects { _ = try runner.run(executable, ["overflow"]) }
         try rejects { _ = try runner.run(executable, ["partial"], service: .virtual(count: false)) }
         try rejects { _ = try runner.run(executable, ["timeout"], timeout: 0.1) }
+        // Quit during the initial version check must not wait for its timeout.
+        let startup = Control()
+        let begin = ProcessInfo.processInfo.systemUptime
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { startup.cancel() }
+        try rejects { _ = try Runner(control: startup).run(executable, ["timeout"], timeout: 5) }
+        try check(startup.cancelled && ProcessInfo.processInfo.systemUptime - begin < 3,
+                  "Startup cancellation left a helper running.")
         // Closing the owner's pipe must let the child report a clean eject.
         let control = runner.control
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { control.cancel() }

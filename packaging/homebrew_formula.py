@@ -36,7 +36,8 @@ def load(manifest_path, sums_path):
     packages = {package["target"]: package for package in manifest["packages"]}
     chosen = {}
     for _, _, target in PLATFORMS:
-        package = packages.get(target)
+        universal = target.endswith("-apple-darwin") and "universal-apple-darwin" in packages
+        package = packages.get("universal-apple-darwin" if universal else target)
         if package is None:
             raise ValueError(f"Release has no package for {target}")
         if sums.get(package["asset"]) != package["sha256"]:

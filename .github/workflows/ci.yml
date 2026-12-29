@@ -126,19 +126,22 @@ jobs:
   portability:
     # The macOS socket branch (IP_BOUND_IF) used to be compiled by nobody; a
     # type check is cheap and catches the break before the next capture session.
-    name: cargo check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: cargo check (macOS Intel)
+    runs-on: >-
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) &&
+          matrix.os == 'macos-15-intel' && 'macos-26-intel' || matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # The macOS socket code is the same on Intel and Apple Silicon, and
-        # Intel runners are far easier to get; Package builds the arm64 binary.
+        # Package Rust CLI also tests the Apple Silicon socket code.
         os: [macos-15-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check and record the native Mac runner
+        run: python3 -B packaging/macos_runner.py x86_64
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.97.1

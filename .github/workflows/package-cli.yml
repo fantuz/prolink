@@ -3,6 +3,12 @@ name: Package Rust CLI
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_image:
+        description: 'Mac image for this manual build (both CPUs, no publication)'
+        type: choice
+        default: auto
+        options: [auto, '15', '26']
   push:
     branches: [main]
     paths: &package_paths
@@ -25,15 +31,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: package-cli-${{ github.workflow }}-${{ github.ref }}
+  group: package-cli-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   package:
     name: Package ${{ matrix.target }} (${{ matrix.mode }})
-    # Keep the same target and artifact names. A targeted rerun can use
-    # the other native Apple Silicon image without another matrix row.
-    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && github.run_attempt > 1 && 'macos-26' || matrix.os }}
+    # Preserve CPU and artifact names. Manual builds can pin either image.
+    runs-on: >-
+      ${{ (inputs.macos_image == '26' || (inputs.macos_image != '15' &&
+           (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') || endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')))) &&
+          (matrix.os == 'macos-15-intel' && 'macos-26-intel' ||
+           matrix.os == 'macos-15' && 'macos-26') || matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -50,6 +59,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check and record the native Mac runner
+        if: startsWith(matrix.os, 'macos-')
+        run: python3 -B packaging/macos_runner.py ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Use a published native build on every packaged target (including Windows Arm64).
@@ -65,6 +77,7 @@ jobs:
         run: |
           python -m unittest discover -s packaging -p test_verify_release.py
           python -m unittest discover -s packaging -p test_apple_release.py
+          python -m unittest discover -s packaging -p test_macos_universal.py
           # The Apple keychain step against stand-in tools; on the two Macs
           # also its helpers against the real system tools. Skipped on Windows.
           python -m unittest discover -s packaging -p test_apple_keychain.py

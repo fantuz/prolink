@@ -9,6 +9,8 @@ import shutil
 import sys
 import zipfile
 
+import macos_universal as universal
+
 MATRIX = (
     ("Linux x64", "x86_64-unknown-linux-gnu", "live"),
     ("Linux Arm64", "aarch64-unknown-linux-gnu", "live"),
@@ -70,6 +72,9 @@ def verify_desktop(folder, sha, version, target, helpers):
     if "darwin" in target:
         require(build.get("macos_finder_launch_verified") is True,
                 f"Missing macOS Finder launch evidence: {target}")
+        if tuple(map(int, version.split("."))) >= (0, 8, 5):
+            require(build.get("macos_normal_launch_idle_quit_verified") is True,
+                    f"Missing normal Mac launch, idle CPU and Quit evidence: {target}")
     require(build.get("helpers") == helpers, f"Desktop did not bundle the same CLI helper(s): {target}")
     return archive, line, sha256, size
 
@@ -82,14 +87,18 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
         folders.update(f"prolink-desktop-{target}-{sha}" for _, target, _ in MATRIX)
     require({entry.name for entry in incoming.iterdir()} == folders, "Unexpected artifact set")
     version = tag.removeprefix("v")
+    joined = tuple(map(int, version.split("."))) >= (0, 8, 5)
+    native_pairs = []
     if tuple(map(int, version.split("."))) >= (0, 8, 4):
-        require(desktop and signed is not None, "Both signed Mac packages are required")
+        require(desktop and signed is not None, "A universal signed Mac package is required"
+                if joined else "Both signed Mac packages are required")
     submissions = set()
     if signed is not None:
         from apple_release import TARGETS, requires_dmg, verify_pair
+        signed_targets = {universal.TARGET} if joined else set(TARGETS)
         require(desktop and signed.is_dir() and not signed.is_symlink()
-                and {p.name for p in signed.iterdir()} == set(TARGETS),
-                "Expected exactly two signed Mac artifact directories")
+                and {p.name for p in signed.iterdir()} == signed_targets,
+                "Expected a single universal artifact" if joined else "Expected exactly two signed Mac artifact directories")
     notes_path = Path("releases", f"{tag}.md")
     notes = notes_path.read_text(encoding="utf-8")
     require(bool(notes.strip()), "Missing curated release notes")
@@ -149,12 +158,19 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
             if signed is not None and target in TARGETS:
                 # Use only downloads that passed the credential-free native job.
                 # Keep the original package set intact for cross-checks and retries.
+                if joined:
+                    native_pairs.append((archive, desktop_asset))
+                    if len(native_pairs) < len(TARGETS):
+                        continue
+                    target, label = universal.TARGET, "macOS Intel + Apple Silicon"
+                    filename = f"prolink-{target}-{mode}-{sha[:12]}.zip"
                 folder = signed / target
-                receipt = verify_pair(folder, sha, version, target, (archive, desktop_asset))
+                originals = native_pairs if joined else (archive, desktop_asset)
+                receipt = verify_pair(folder, sha, version, target, originals)
                 for ticket in [receipt] + ([receipt["dmg"]] if "dmg" in receipt else []):
                     require(ticket["id"] not in submissions, "Duplicate Apple submission")
                     submissions.add(ticket["id"])
-                archive, desktop_asset = folder / filename, folder / desktop_asset.name
+                archive, desktop_asset = folder / filename, folder / desktop_filename(version, target)
                 sha256, desktop_hash = receipt["cli_sha256"], receipt["desktop_sha256"]
                 size = desktop_asset.stat().st_size
                 line = f"{sha256}  {filename}\n"
@@ -206,10 +222,21 @@ def prepare(sha, tag, incoming, outgoing, *, desktop=False, signed=None):
                     "sha256": image_hash, "size_bytes": image.stat().st_size,
                 }
                 desktop_links = f"[macOS DMG]({image_url}) · {desktop_links}"
+                if joined:
+                    # Older installers and pinned links use CPU-specific stable names.
+                    # These are copies of the same signed bytes, never extra builds.
+                    for item, source in ((packages[-1], archive), (desktops[-1], desktop_asset),
+                                         (desktops[-1]["disk_image"], image)):
+                        item["legacy_assets"] = []
+                        for cpu in TARGETS:
+                            old = item["stable_asset"].replace(universal.TARGET, cpu)
+                            shutil.copyfile(source, outgoing / old)
+                            entries.append(f"{item['sha256']}  {old}\n")
+                            item["legacy_assets"].append(old)
             cli_link += f" {desktop_links} |"
         links.append(cli_link)
     if signed is not None:
-        require(len(submissions) == len(TARGETS) * (2 if requires_dmg(version) else 1),
+        require(len(submissions) == len(signed_targets) * (2 if requires_dmg(version) else 1),
                 "Expected distinct Apple submissions for every archive set")
     manifest = outgoing / "release-manifest.json"
     manifest.write_text(json.dumps({

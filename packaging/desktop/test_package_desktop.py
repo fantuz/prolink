@@ -11,7 +11,7 @@ import zipfile
 
 from package_desktop import (
     MAC_APP, MAC_SMOKE_RESULT, asset_name, build_macos_bundle, bundle_tree, digest, finder_smoke, get_helpers,
-    windows_machine, windows_setup_step, write_windows_includes,
+    normal_launch, windows_machine, windows_setup_step, write_windows_includes,
 )
 
 
@@ -23,6 +23,17 @@ MAC = "aarch64-apple-darwin"
 
 
 class PackageDesktopTest(unittest.TestCase):
+    def test_normal_open_uses_an_independent_observer_and_propagates_failure(self):
+        stage = Path("Relocated Folder")
+        app = stage / MAC_APP
+        with patch("package_desktop.run", side_effect=[None, subprocess.TimeoutExpired("open", 55)]) as run:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                normal_launch(app, stage)
+        compiler, probe = run.call_args_list
+        self.assertIn("swiftc", compiler.args)
+        self.assertEqual(probe.args, (stage / "ProlinkLaunchCheck", app))
+        self.assertEqual(probe.kwargs["timeout"], 55)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -16,9 +16,9 @@ A package job alone creates no tag or release.
 
 The release publisher checks all six packages and exact-commit CI before
 creating a stable tag and release. The public `release-manifest.json` uses
-`schema_version: 1`. Its `packages` list identifies each download by Rust
-target and mode and records the asset URL, size, SHA-256 and binary versions.
-The manifest and all six ZIPs are covered by `SHA256SUMS`; the publisher
+`schema_version: 1`. Its `packages` list identifies each download by target
+and mode and records the asset URL, size, SHA-256 and binary versions.
+The checksums cover the manifest and every published download. The publisher
 also compares uploaded release asset digests before publishing.
 
 From 0.6.0 every package is also uploaded under a version-free name,
@@ -107,22 +107,14 @@ app with the ZIP. Neither command submits code to Apple.
 
 ## Verify a Mac release
 
-Starting with v0.8.4 the Intel and Apple Silicon release ZIPs contain a
-Developer ID signed CLI and a notarized **Prolink Desktop.app**. Each CPU
-has one Apple submission covering the app and the standalone CLI. The app
-includes its stapled ticket. The standalone executable relies on macOS
-looking up its notarization online. Older releases and ordinary CI builds
-retain their original signing status.
-
-Releases after v0.8.4 also provide a compressed, read-only disk image for
-each CPU. Choose **macOS DMG** in the release table for Intel
-(`x86_64-apple-darwin`) or Apple Silicon (`aarch64-apple-darwin`). The DMG
-contains the same stapled app as the Desktop ZIP. Verify its SHA-256 against
-the same release's `SHA256SUMS`. To check the signed image before opening it,
-set `image` to the downloaded filename, for example the Intel stable alias.
+From version 0.8.5, the release provides one universal Desktop ZIP, CLI ZIP
+and read-only DMG for Intel and Apple Silicon. Version 0.8.4 has separate
+signed ZIPs for each CPU. The universal app and disk image each carry a
+ticket. The CLI relies on the system's online lookup. Always compare your
+downloads against the SHA-256 values from the same release.
 
 ```sh
-image=Prolink-Desktop-x86_64-apple-darwin.dmg
+image=Prolink-Desktop-universal-apple-darwin.dmg
 shasum -a 256 "$image"
 codesign --verify --strict "$image"
 xcrun stapler validate "$image"
@@ -144,30 +136,44 @@ codesign --verify --strict bin/prolink
 cmp bin/prolink "Prolink Desktop.app/Contents/Resources/helpers/prolink"
 ```
 
-The manifest records each Mac pair under
-`desktop_packages[].apple_notarization`. Both the CLI and Desktop digests
-must match the signed downloads. The submission ID for Intel differs from
-the one for Apple Silicon. Stable file names carry exactly the same bytes
-as the corresponding versioned files. Each Mac entry with a DMG adds
-`disk_image` for its URL, file names, size and SHA-256. The separate
-`apple_notarization.dmg` ticket records its submission ID, acceptance,
-stapled filename and final digest.
+The manifest has one `universal-apple-darwin` row in each package list.
+The old CPU-specific stable URLs remain byte-identical aliases under
+`legacy_assets`. The app and CLI share a submission in
+`desktop_packages[].apple_notarization`. The DMG has a separate submission
+under `apple_notarization.dmg`. The receipt binds the four native input
+archives, the hashes of each tested slice, and the final signed slice hashes.
 
 ### Release process
 
-The first Apple Silicon attempt uses `macos-15`. A rerun uses native
-`macos-26` for the same target. Intel stays on `macos-15-intel`. The
-[package workflow](../.github/workflows/package-cli.yml) and publisher
-have separate attempt counters. A package retry therefore leaves the
-publisher's first attempt on macOS 15. If a job times out waiting for a
-runner, wait for the run to finish and retry only that job. Retrying
-qualification alone reuses the signed artifact by ID.
+Each Mac builds and tests its own binaries. For a job that timed out
+without a runner or any steps, retry just that job after the run stops.
+Check the logs before retrying any failure that ran code. Do not resubmit
+a signed product when only the independent verification jobs need a retry.
 
-The Swift app still targets macOS 15.0. For Apple Silicon the bundle check
-also reads the minimum OS in both the launcher and the bundled CLI. A newer
-SDK is fine, but an unknown minimum or one above 15.0 fails the check.
-Record which OS actually ran the smoke tests. A pass on macOS 26 leaves
-runtime testing on macOS 15 unverified for that build.
+| Workflow attempt | Native Intel | Native Apple Silicon |
+| --- | --- | --- |
+| First and later odd attempts | `macos-15-intel` | `macos-15` |
+| Even attempts | `macos-26-intel` | `macos-26` |
+
+GitHub counts attempts per workflow, including retries of a different job.
+No extra matrix rows or automatic retries are scheduled. The Mac check
+reports the actual OS and CPU in the job summary and rejects translation.
+The signing job always uses native Intel. Both native verification jobs
+test the same signed artifact without access to the signing environment.
+
+To reproduce a result, run **Package Rust CLI** manually with
+`macos_image` set to `15` or `26` to pin both Mac jobs, including retries.
+This builds the usual six packages in a separate concurrency group. It cannot
+cancel a push build or trigger release signing.
+The minimum OS check covers both executables and both slices. A macOS 26
+run alone does not establish runtime coverage on macOS 15.
+
+The normal launch observer opens a fresh relocated app without arguments.
+It requires a regular foreground app with a visible window within 20 seconds.
+After three seconds to settle, the app must average less than 25% of one
+core for six seconds and respond to Quit within eight seconds. These are
+regression thresholds, not an advertised performance measurement. The
+separate in-app smoke test exercises helper validation and all roles.
 
 The [publisher](../.github/workflows/publish-cli.yml) accepts a successful
 push build of the current `fantuz/prolink` main commit and an unused
@@ -182,7 +188,7 @@ for the two architectures. Restrict the `apple-signing` environment to the
 | `APPLE_SIGN_ID`, `APPLE_TEAM_ID` | Signing certificate SHA-1 fingerprint and Apple team ID |
 | `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, `APPLE_API_KEY_P8` | App Store Connect issuer, key ID and the private key: Base64 of the `.p8` file, or its PEM text |
 
-Both publisher jobs forward the seven secret names explicitly. The
+The single publisher job forwards the seven secret names explicitly. The
 [reusable workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)
 requires each name. Keep the values in the protected environment. A missing
 grant fails workflow validation, and the keychain script also rejects empty
@@ -208,7 +214,11 @@ certificate as part of a renewal: Apple stops software signed with a revoked
 Developer ID certificate from being installed or launched. A team can hold
 five Developer ID Application certificates.
 
-Only the signing step on each protected runner receives these values.
+Before the signing step receives any Apple secrets, the Intel runner compares
+the source archives and bundle resources, checks both build identities and
+uses `lipo` to combine the two tested launchers and the two tested CLIs.
+It compares each slice with its native executable. The protected signing
+step alone receives the credentials.
 It uses a temporary keychain, signs the CLI once and installs those same
 bytes in the app. It checks the SwiftUI bundle and signs the outer app,
 requires Apple acceptance and verifies the ticket after extraction.
@@ -216,18 +226,18 @@ For each DMG the job copies that extracted app, adds the Applications link,
 signs the image with Developer ID and submits the image itself to Apple.
 Only after acceptance does the job staple the image and record its digest.
 
-A fresh runner without signing credentials tests that artifact's CLI,
+A fresh runner for each CPU tests the same artifact without credentials, including the CLI,
 Gatekeeper assessment, relocated Finder launch and tamper rejection.
 It validates both tickets and checks Gatekeeper on the DMG and the app on
 the read-only volume. All app files, helper hashes, build provenance and
 symlink targets must match the ZIP. Pull request CI exercises image creation,
 mount, tree comparison and detach using the test app without credentials.
-Publication checks the original builds and both qualified artifact IDs
+Publication checks both original builds and the one artifact ID qualified on both CPUs
 before producing the final manifest, aliases, checksums and attestations.
 
 If a runner never starts, retry only that job. If a submission times out,
 check its status with Apple before submitting again. A missing ticket,
-failed launch, changed input digest or missing CPU blocks both uploads.
+failed launch, changed input digest or missing CPU blocks publication.
 Keep the current release in place until the complete new set passes.
 
 ## Native Prolink Desktop packages (preview, CI artifacts only)

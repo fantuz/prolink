@@ -48,7 +48,8 @@ def digest(path):
 
 
 def asset_name(version, target):
-    return f"Prolink-Desktop-{version}-{target}{TARGETS[target][2]}"
+    suffix = ".zip" if target == "universal-apple-darwin" else TARGETS[target][2]
+    return f"Prolink-Desktop-{version}-{target}{suffix}"
 
 
 def get_helpers(directory, headers, target, version, commit, stage):
@@ -230,7 +231,7 @@ def check_macos_runtime(app):
 
 
 def check_macos_dependencies(executable, arch):
-    libraries = run("/usr/bin/otool", "-L", executable, capture=True).decode().splitlines()[1:]
+    libraries = run("/usr/bin/otool", "-arch", arch, "-L", executable, capture=True).decode().splitlines()[1:]
     if not libraries:
         raise ValueError("Missing Mac dependency information")
     for line in libraries:
@@ -238,16 +239,15 @@ def check_macos_dependencies(executable, arch):
         if (".." in Path(path).parts or not (path.startswith(("/System/Library/", "/usr/lib/"))
                 or re.fullmatch(r"@rpath/libswift[A-Za-z0-9_]+\.dylib", path))):
             raise ValueError(f"Unexpected Mac library: {path}")
-    commands = run("/usr/bin/otool", "-l", executable, capture=True).decode()
-    if arch == "arm64":
-        # A newer SDK is fine. Both single-slice binaries must still load
-        # on the minimum system advertised in the app's Info.plist.
-        versions = re.findall(r"^[ \t]+minos[ \t]+(\d+(?:\.\d+){0,2})[ \t]*$", commands, re.MULTILINE)
-        if len(versions) != 1:
-            raise ValueError(f"Missing or ambiguous minimum macOS version: {executable}")
-        minimum = tuple(map(int, versions[0].split(".")))
-        if minimum > (*map(int, MAC_MINIMUM.split(".")), 0):
-            raise ValueError(f"Unsupported minimum macOS {versions[0]}: {executable}")
+    commands = run("/usr/bin/otool", "-arch", arch, "-l", executable, capture=True).decode()
+    # Older Intel deployment targets still use LC_VERSION_MIN_MACOSX.
+    versions = re.findall(r"^[ \t]+minos[ \t]+(\d+(?:\.\d+){0,2})[ \t]*$", commands, re.MULTILINE)
+    versions += re.findall(r"cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+(?:\.\d+){0,2})\s", commands)
+    if len(versions) != 1:
+        raise ValueError(f"Missing or ambiguous minimum macOS version: {executable}")
+    minimum = tuple(map(int, versions[0].split(".")))
+    if minimum > (*map(int, MAC_MINIMUM.split(".")), 0):
+        raise ValueError(f"Unsupported minimum macOS {versions[0]}: {executable}")
     for path in re.findall(r"^\s+path (.+?) \(offset \d+\)$", commands, re.MULTILINE):
         if path.rstrip("/") not in {"/usr/lib/swift", "@executable_path/../Frameworks"}:
             raise ValueError(f"Unexpected Mac runtime search path: {path}")
@@ -258,7 +258,8 @@ def verify_macos_bundle(app, arch, version, helpers, *, team=None):
     run("/usr/bin/plutil", "-lint", plist)
     with plist.open("rb") as stream:
         info = plistlib.load(stream)
-    if any(info.get(key) != value for key, value in mac_identity(version).items()):
+    if (any(info.get(key) != value for key, value in mac_identity(version).items())
+            or info.get("LSUIElement") or info.get("LSBackgroundOnly")):
         raise ValueError("Unexpected Finder bundle identity or version")
     check_macos_runtime(app)
     launcher = app / "Contents" / "MacOS" / APP_NAME
@@ -267,10 +268,12 @@ def verify_macos_bundle(app, arch, version, helpers, *, team=None):
     for executable in (launcher, *(helper_dir / name for name in helpers)):
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise ValueError(f"Missing Finder executable: {executable}")
-        if run("/usr/bin/lipo", "-archs", executable, capture=True).decode().split() != [arch]:
+        actual = run("/usr/bin/lipo", "-archs", executable, capture=True).decode().split()
+        if sorted(actual) != (["arm64", "x86_64"] if arch == "universal" else [arch]):
             raise ValueError(f"Wrong native architecture: {executable}")
-        check_macos_dependencies(executable, arch)
-        run("/usr/bin/codesign", "--verify", "--strict", executable)
+        for cpu in actual:
+            check_macos_dependencies(executable, cpu)
+        run("/usr/bin/codesign", "--verify", "--all-architectures", "--strict", executable)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     signature = subprocess.run(
         ["/usr/bin/codesign", "--display", "--verbose=4", str(app)],
@@ -284,6 +287,14 @@ def verify_macos_bundle(app, arch, version, helpers, *, team=None):
         for name in helpers:
             verify_developer_id(helper_dir / name, team)
     return launcher
+
+
+def normal_launch(app, stage):
+    """Test the no-arguments launch and normal Quit, independently of in-app smoke mode."""
+    observer = stage / "ProlinkLaunchCheck"
+    run("/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-parse-as-library",
+        ROOT / "packaging/desktop/LaunchCheck.swift", "-o", observer, timeout=120)
+    run(observer, app, timeout=55)
 
 
 def finder_smoke(app, result):
@@ -317,8 +328,8 @@ def qualify_macos_archive(release, stage, arch, version, helpers, *, team=None):
         run("/usr/bin/xcrun", "stapler", "validate", app)
         run("/usr/sbin/spctl", "--assess", "--type", "execute", app)
     before = bundle_tree(app)
-    # Test Launch Services before a direct launch can register another instance
-    # with the same bundle ID. Require separate proof for both invocations.
+    # Use a genuine first launch before a smoke invocation can register a copy.
+    normal_launch(app, stage)
     finder_smoke(app, stage / "Finder Launch Evidence" / "completion.txt")
     direct = stage / "direct-completion.txt"
     run(launcher, "--smoke-test", "--smoke-result", direct, cwd=launcher.parent, timeout=35)
@@ -553,6 +564,7 @@ def build(target, cli_dir, out, compiler):
             manifest["windows_install_upgrade_uninstall_verified"] = True
         if suffix == ".zip":
             manifest["macos_finder_launch_verified"] = True
+            manifest["macos_normal_launch_idle_quit_verified"] = True
         shutil.copyfile(release, out / published_name)
         (out / "DESKTOP-BUILD.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (out / "SHA256SUMS").write_bytes(f"{sha256}  {published_name}\n".encode("ascii"))

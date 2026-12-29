@@ -144,6 +144,11 @@ trap 'rm -rf "$work"' EXIT INT TERM
 say "fetching SHA256SUMS for $VERSION"
 fetch "$base/SHA256SUMS" "$work/SHA256SUMS" || die "could not download $base/SHA256SUMS"
 
+# Older releases have separate native ZIPs. Prefer the universal one when available.
+if [ "$os" = Darwin ] && grep -q '  prolink-universal-apple-darwin\.zip$' "$work/SHA256SUMS"; then
+	target=universal-apple-darwin
+fi
+
 # Prefer the version-free alias (0.6.0+); fall back to the versioned name
 # that older releases publish (prolink-<target>-live-<commit>.zip).
 asset="prolink-$target.zip"
