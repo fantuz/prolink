@@ -297,6 +297,7 @@ fn doctor_reads_an_encrypted_onelibrary_read_only() -> Result<(), Box<dyn std::e
                  playlist_id_parent INTEGER NOT NULL);
              INSERT INTO content VALUES (1, 'present', '/Contents/Artist/present.mp3');
              INSERT INTO content VALUES (2, 'missing', '/Contents/Artist/missing.mp3');
+             INSERT INTO content VALUES (3, 'unsafe', '../outside.mp3');
              INSERT INTO playlist VALUES (1, 1, 'Set', NULL, 0, 0);",
         )?;
     }
@@ -307,17 +308,34 @@ fn doctor_reads_an_encrypted_onelibrary_read_only() -> Result<(), Box<dyn std::e
     let (_, report) = fixture.check()?;
     let field = |pointer: &str| report.pointer(pointer).cloned();
     assert_eq!(field("/one_library_inspected"), Some(true.into()));
-    assert_eq!(field("/one_library_tracks"), Some(2.into()));
+    assert_eq!(field("/one_library_tracks"), Some(3.into()));
     assert_eq!(field("/one_library_playlists"), Some(1.into()));
-    let codes: Vec<_> = report
+    let findings = report
         .pointer("/findings")
         .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|finding| finding.pointer("/code").and_then(serde_json::Value::as_str))
-        .collect();
-    assert!(codes.contains(&"one_library_track_missing"), "{codes:?}");
-    assert!(!codes.contains(&"one_library_unreadable"), "{codes:?}");
+        .ok_or("expected doctor findings")?;
+    let finding = |code: &str| {
+        findings
+            .iter()
+            .find(|item| item.get("code").and_then(serde_json::Value::as_str) == Some(code))
+    };
+    let missing = finding("one_library_track_missing").ok_or("expected missing track")?;
+    assert_eq!(
+        missing
+            .get("relative_path")
+            .and_then(serde_json::Value::as_str),
+        Some("Contents/Artist/missing.mp3")
+    );
+    let unsafe_path = finding("one_library_unsafe_path").ok_or("expected unsafe path warning")?;
+    assert_eq!(
+        unsafe_path
+            .get("severity")
+            .and_then(serde_json::Value::as_str),
+        Some("warning")
+    );
+    assert!(unsafe_path.get("relative_path").is_none());
+    assert!(!report.to_string().contains("outside.mp3"));
+    assert!(finding("one_library_unreadable").is_none());
     assert_eq!(
         std::fs::read(&database)?,
         before,
