@@ -9,6 +9,10 @@ by [`work_log/`](work_log/README.md).
 
 ## Unreleased
 
+- `doctor` keeps the OneLibrary warning when it rejects a track path and
+  omits that path from the report. Tools reading schema 1 can still use
+  the other findings and the catalog counts (#88).
+
 ## 0.8.5 (fantuz fork)
 
 ### Desktop and installation

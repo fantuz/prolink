@@ -401,7 +401,7 @@ pub fn check(root: &Path, check_analysis: bool) -> Report {
             Severity::Info,
             "one_library_detected",
             if cfg!(feature = "onelibrary") {
-                "OneLibrary is present; it is opened read-only and its track files are checked below."
+                "Prolink detected OneLibrary and attempted a read-only inspection."
             } else {
                 "OneLibrary is present by filename. Its contents were not opened or validated."
             },
@@ -547,7 +547,7 @@ fn check_one_library(root: &Path, path: &Path, report: &mut Report) {
         ));
     }
     for file in &summary.paths {
-        let mut issue = match relative_path(file) {
+        let issue = match relative_path(file) {
             Ok(relative) if local_file(root, relative).is_ok() => continue,
             Ok(relative) => {
                 let mut issue = Finding::new(
@@ -564,9 +564,6 @@ fn check_one_library(root: &Path, path: &Path, report: &mut Report) {
                 "A OneLibrary track path is not a safe path inside the export.",
             ),
         };
-        if issue.relative_path.is_none() {
-            issue.relative_path = Some(file.as_str());
-        }
         report.add(issue);
     }
 }
