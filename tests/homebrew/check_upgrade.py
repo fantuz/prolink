@@ -142,7 +142,11 @@ def check(root):
         print("Verified unchanged Desktop window preference and independent Desktop offline launch before and after")
     finally:
         if cellar.exists():
-            desktop.run("brew", "uninstall", package)
+            # Auto-cleanup is off. Homebrew can retain both versions and a
+            # plain uninstall removes just the most recent keg.
+            require(not cellar.is_symlink() and all(p.name in PINS and not p.is_symlink()
+                                                    for p in cellar.iterdir()), "Unexpected keg in test cellar")
+            desktop.run("brew", "uninstall", "--force", package)
         desktop.run("brew", "untap", tap)
 
 
