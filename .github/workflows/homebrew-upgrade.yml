@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Homebrew upgrade
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/homebrew-upgrade.yml'
+      - 'tests/homebrew/**'
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: Upgrade Prolink in place (${{ matrix.arch }})
+    runs-on: >-
+      ${{ (endsWith(github.run_attempt, '0') || endsWith(github.run_attempt, '2') || endsWith(github.run_attempt, '4') ||
+          endsWith(github.run_attempt, '6') || endsWith(github.run_attempt, '8')) && matrix.retry || matrix.os }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, os: macos-26, retry: macos-15}
+          - {arch: x86_64, os: macos-15-intel, retry: macos-26-intel}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Confirm a native runner and fetch both published tap revisions
+        run: |
+          python3 -B packaging/macos_runner.py ${{ matrix.arch }}
+          git fetch --no-tags --depth=1 origin a551739f9d4cbe49faef36798873f2287b947dd6 f58a6f258d265e38116198f22a3db5fd18b31f8b
+      - name: Verify Prolink export, settings and Desktop across the CLI upgrade
+        env:
+          BREW_TEST_RUNNER: ${{ runner.environment }}
+        run: python3 -u -B tests/homebrew/check_upgrade.py
